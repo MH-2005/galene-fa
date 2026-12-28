@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -28,6 +29,28 @@ var Directory, DataDirectory string
 var UseMDNS bool
 var UDPMin, UDPMax uint16
 var udpMux ice.UDPMux
+
+var totalClients atomic.Int64
+var globalMaxClients atomic.Int64
+
+// SetGlobalMaxClients configures the server-wide concurrent non-op client cap.
+// Values <= 0 disable the global cap. Safe to call concurrently (lock-free).
+func SetGlobalMaxClients(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	globalMaxClients.Store(int64(limit))
+}
+
+// GlobalMaxClients returns the current global concurrent client limit.
+func GlobalMaxClients() int {
+	return int(globalMaxClients.Load())
+}
+
+// TotalClients returns the live count of connected non-system clients across all groups.
+func TotalClients() int {
+	return int(totalClients.Load())
+}
 
 var ErrUsernameRequired = errors.New("username required")
 
@@ -610,7 +633,16 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 	clients := g.getClientsUnlocked(nil)
 
-	if !slices.Contains(c.Permissions(), "system") {
+	isSystem := slices.Contains(c.Permissions(), "system")
+	reserved := false
+	committed := false
+	defer func() {
+		if reserved && !committed {
+			totalClients.Add(-1)
+		}
+	}()
+
+	if !isSystem {
 		username, perms, err := g.description.GetPermission(
 			g.name, creds,
 		)
@@ -620,7 +652,8 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 		c.Init(username, perms)
 
-		if !slices.Contains(perms, "op") {
+		isOp := slices.Contains(perms, "op")
+		if !isOp {
 			if g.locked != nil {
 				m := *g.locked
 				if m == "" {
@@ -663,10 +696,25 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 			}
 		}
 
-		if !slices.Contains(perms, "op") &&
+		if !isOp &&
 			g.description.MaxClients > 0 {
 			if len(g.clients) >= g.description.MaxClients {
 				return nil, UserError("too many users")
+			}
+		}
+
+		if !isOp {
+			if limit := globalMaxClients.Load(); limit > 0 {
+				for {
+					cur := totalClients.Load()
+					if cur >= limit {
+						return nil, UserError("ظرفیت کل سرور تکمیل است. لطفاً کمی بعد دوباره تلاش کنید.")
+					}
+					if totalClients.CompareAndSwap(cur, cur+1) {
+						reserved = true
+						break
+					}
+				}
 			}
 		}
 	}
@@ -677,6 +725,11 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 	if g.clients[id] != nil {
 		return nil, ProtocolError("duplicate client id")
 	}
+	if !isSystem && !reserved {
+		totalClients.Add(1)
+		reserved = true
+	}
+	committed = true
 	g.clients[id] = c
 	g.timestamp = time.Now()
 
@@ -763,6 +816,9 @@ func DelClient(c Client) {
 		return
 	}
 	delete(g.clients, c.Id())
+	if !slices.Contains(c.Permissions(), "system") {
+		totalClients.Add(-1)
+	}
 	g.timestamp = time.Now()
 	clients := g.getClientsUnlocked(nil)
 	g.mu.Unlock()

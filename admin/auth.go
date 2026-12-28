@@ -1,0 +1,237 @@
+package admin
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	sessionCookieName = "galene_admin_session"
+	sessionTTL        = 8 * time.Hour
+	maxSessions       = 64
+
+	rateWindow  = 60 * time.Second
+	maxFailures = 5
+)
+
+type session struct {
+	id        string
+	username  string
+	csrfToken string
+	expiresAt time.Time
+}
+
+type attemptWindow struct {
+	fails   int
+	resetAt time.Time
+}
+
+func randomHex(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	// Trust proxy header only when peer is loopback (e.g., local Nginx)
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			return realIP
+		}
+	}
+	return host
+}
+
+func (m *Manager) checkRateLimit(ip string) (bool, int) {
+	now := time.Now()
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+
+	// Prune expired buckets opportunistically when map grows
+	if len(m.attempts) > 256 {
+		for k, v := range m.attempts {
+			if now.After(v.resetAt) {
+				delete(m.attempts, k)
+			}
+		}
+	}
+
+	w, ok := m.attempts[ip]
+	if !ok || now.After(w.resetAt) {
+		return true, 0
+	}
+	if w.fails >= maxFailures {
+		secs := int(time.Until(w.resetAt).Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		return false, secs
+	}
+	return true, 0
+}
+
+func (m *Manager) recordLoginFailure(ip string) {
+	now := time.Now()
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	w, ok := m.attempts[ip]
+	if !ok || now.After(w.resetAt) {
+		m.attempts[ip] = &attemptWindow{fails: 1, resetAt: now.Add(rateWindow)}
+		return
+	}
+	w.fails++
+}
+
+func (m *Manager) clearLoginFailures(ip string) {
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	delete(m.attempts, ip)
+}
+
+func (m *Manager) createSession(username string) (*session, error) {
+	id, err := randomHex(32)
+	if err != nil {
+		return nil, err
+	}
+	csrf, err := randomHex(24)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	s := &session{
+		id:        id,
+		username:  username,
+		csrfToken: csrf,
+		expiresAt: now.Add(sessionTTL),
+	}
+
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+
+	// Clean expired and enforce maxSessions cap
+	for k, existing := range m.sessions {
+		if now.After(existing.expiresAt) {
+			delete(m.sessions, k)
+		}
+	}
+	if len(m.sessions) >= maxSessions {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, existing := range m.sessions {
+			if oldestKey == "" || existing.expiresAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = existing.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(m.sessions, oldestKey)
+		}
+	}
+	m.sessions[id] = s
+	return s, nil
+}
+
+func (m *Manager) getSession(r *http.Request) *session {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	now := time.Now()
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	s, ok := m.sessions[c.Value]
+	if !ok {
+		return nil
+	}
+	if now.After(s.expiresAt) {
+		delete(m.sessions, c.Value)
+		return nil
+	}
+	return s
+}
+
+func (m *Manager) deleteSession(id string) {
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	delete(m.sessions, id)
+}
+
+func (m *Manager) deleteOtherSessions(keepID string) {
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	for k := range m.sessions {
+		if k != keepID {
+			delete(m.sessions, k)
+		}
+	}
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, id string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    id,
+		Path:     "/admin/",
+		HttpOnly: true,
+		Secure:   isHTTPS(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/admin/",
+		HttpOnly: true,
+		Secure:   isHTTPS(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+}
+
+func checkMutatingHeaders(r *http.Request) bool {
+	if r.Header.Get("X-Requested-With") != "SkyroomAdmin" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		// Origin must match host (strip scheme)
+		o := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+		if idx := strings.IndexByte(o, '/'); idx >= 0 {
+			o = o[:idx]
+		}
+		if !strings.EqualFold(o, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyCSRF(s *session, r *http.Request) bool {
+	if s == nil {
+		return false
+	}
+	got := r.Header.Get("X-CSRF-Token")
+	if len(got) != len(s.csrfToken) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.csrfToken)) == 1
+}

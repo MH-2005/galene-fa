@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jech/galene/admin"
 	"github.com/jech/galene/diskwriter"
 	"github.com/jech/galene/group"
 	"github.com/jech/galene/ice"
@@ -25,7 +26,7 @@ import (
 
 func main() {
 	var cpuprofile, memprofile, mutexprofile, httpAddr string
-	var udpRange string
+	var udpRange, adminUser, adminPass string
 
 	flag.StringVar(&httpAddr, "http", ":8443", "web server `address`")
 	flag.StringVar(&webserver.StaticRoot, "static", "./static/",
@@ -53,6 +54,10 @@ func main() {
 		"built-in TURN server `address` (\"\" to disable)")
 	flag.BoolVar(&turnserver.AllowPrivatePeer, "turn-private", false,
 		"allow TURN relaying to private addresses")
+	flag.StringVar(&adminUser, "admin-user", os.Getenv("GALENE_ADMIN_USER"),
+		"initial super-admin `username` (env GALENE_ADMIN_USER)")
+	flag.StringVar(&adminPass, "admin-pass", os.Getenv("GALENE_ADMIN_PASS"),
+		"initial super-admin `password` (env GALENE_ADMIN_PASS)")
 	flag.Parse()
 
 	if udpRange != "" {
@@ -138,6 +143,15 @@ func main() {
 	// causes the built-in server to start if required
 	ice.Update()
 	defer turnserver.Stop()
+
+	adminMgr, err := admin.New(
+		group.DataDirectory, group.Directory, webserver.StaticRoot,
+		adminUser, adminPass,
+	)
+	if err != nil {
+		log.Fatalf("Admin init: %v", err)
+	}
+	webserver.AdminHandler = adminMgr.Handler()
 
 	err = webserver.Serve(httpAddr, group.DataDirectory)
 	if err != nil {

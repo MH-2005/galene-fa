@@ -34,6 +34,9 @@ var staticRoot *os.Root
 
 var Insecure bool
 
+// AdminHandler serves /admin/ when configured by the main binary.
+var AdminHandler http.Handler
+
 func Serve(address string, dataDir string) error {
 	var err error
 	staticRoot, err = os.OpenRoot(StaticRoot)
@@ -51,6 +54,13 @@ func Serve(address string, dataDir string) error {
 	http.HandleFunc("/ws", wsHandler)
 	http.HandleFunc("/public-groups.json", publicHandler)
 	http.HandleFunc("/galene-api/", apiHandler)
+	http.HandleFunc("/admin",
+		func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
+		})
+	if AdminHandler != nil {
+		http.Handle("/admin/", AdminHandler)
+	}
 
 	s := &http.Server{
 		Addr:              address,
