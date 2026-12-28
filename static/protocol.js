@@ -431,6 +431,7 @@ ServerConnection.prototype.connect = function(url) {
                 sc.username = null;
                 sc.permissions = [];
                 sc.slidesToken = null;
+                sc.slidesViewToken = null;
                 sc.rtcConfiguration = null;
             } else if(m.kind === 'join' || m.kind == 'change') {
                 if(m.kind === 'join' && sc.group) {
@@ -443,6 +444,7 @@ ServerConnection.prototype.connect = function(url) {
                 sc.username = m.username;
                 sc.permissions = m.permissions || [];
                 sc.slidesToken = m.slidesToken || null;
+                sc.slidesViewToken = m.slidesViewToken || null;
                 sc.rtcConfiguration = m.rtcConfiguration || null;
             }
             if(sc.onjoined)

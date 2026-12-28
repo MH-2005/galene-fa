@@ -24,6 +24,9 @@
     /** @type {CanvasRenderingContext2D|null} */
     let scratchCtx = null;
 
+    /** @type {Set<string>} */
+    const loadingSlideUrls = new Set();
+
     function isValidSlideUrl(url) {
         return typeof url === 'string' && SLIDE_URL_RE.test(url);
     }
@@ -35,19 +38,33 @@
         if (cached) {
             return cached.complete && cached.naturalWidth > 0 ? cached : null;
         }
-        const img = new Image();
-        img.decoding = 'async';
-        img.onload = function() {
-            const cur = slides[slideIndex];
-            if (cur && cur.bgImageUrl === url)
-                renderCurrentSlide(activeStroke);
+        if (loadingSlideUrls.has(url))
+            return null;
+        loadingSlideUrls.add(url);
+        const startLoad = function() {
+            const img = new Image();
+            img.decoding = 'async';
+            img.onload = function() {
+                loadingSlideUrls.delete(url);
+                if (slideImageCache.size >= 120) {
+                    const oldestKey = slideImageCache.keys().next().value;
+                    if (oldestKey) slideImageCache.delete(oldestKey);
+                }
+                slideImageCache.set(url, img);
+                const cur = slides[slideIndex];
+                if (cur && cur.bgImageUrl === url)
+                    renderCurrentSlide(activeStroke);
+            };
+            img.onerror = function() {
+                loadingSlideUrls.delete(url);
+            };
+            img.src = url;
         };
-        img.src = url;
-        if (slideImageCache.size >= 120) {
-            const oldestKey = slideImageCache.keys().next().value;
-            if (oldestKey) slideImageCache.delete(oldestKey);
+        if (typeof callbacks.ensureSlidesSession === 'function') {
+            Promise.resolve(callbacks.ensureSlidesSession()).then(startLoad, startLoad);
+        } else {
+            startLoad();
         }
-        slideImageCache.set(url, img);
         return null;
     }
 
@@ -92,7 +109,7 @@
     let slides = [];
     let slideIndex = 0;
 
-    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void, onUploadSlides?: (file: File) => Promise<{ deckId?: string, slides?: Array<string>, name?: string }|null> }} */
+    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void, onUploadSlides?: (file: File) => Promise<{ deckId?: string, slides?: Array<string>, name?: string }|null>, ensureSlidesSession?: () => Promise<void> }} */
     let callbacks = {};
 
     function emitVector(evt) {
@@ -635,11 +652,9 @@
             callbacks.onStopShare();
     }
 
-    function startVectorShare() {
-        if (isReadOnly || isVectorSharing)
-            return;
-        isVectorSharing = true;
+    function buildSnapshotPayload() {
         const slide = slides[slideIndex];
+        /** @type {any} */
         const payload = {
             action: 'open',
             slideIndex: slideIndex,
@@ -647,13 +662,23 @@
             bgImageUrl: slide && slide.bgImageUrl ? slide.bgImageUrl : '',
             slidesCount: slides.length,
         };
+        const urls = slides.slice(0, MAX_SLIDE_DECK).map(function(s) { return s.bgImageUrl || ''; });
+        if (urls.some(Boolean))
+            payload.slideUrls = urls;
         if (slide && slide.commands.length > 0 && slide.commands.length <= MAX_UNDO) {
             try {
                 if (JSON.stringify(slide.commands).length < 32768)
                     payload.commands = slide.commands;
             } catch (e) { /* skip snapshot if unserializable */ }
         }
-        emitVector(payload);
+        return payload;
+    }
+
+    function startVectorShare() {
+        if (isReadOnly || isVectorSharing)
+            return;
+        isVectorSharing = true;
+        emitVector(buildSnapshotPayload());
         syncToolbar();
     }
 
@@ -692,18 +717,30 @@
         if (!slide)
             return;
         if (evt.action === 'open') {
-            if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
-                slide.bg = evt.bg;
-            if (isValidSlideUrl(evt.bgImageUrl))
-                slide.bgImageUrl = evt.bgImageUrl;
-            else if (evt.bgImageUrl === '')
-                slide.bgImageUrl = null;
-            if (Array.isArray(evt.commands) && evt.commands.length > 0 && evt.commands.length <= MAX_UNDO) {
-                slide.commands = evt.commands.slice();
-                slide.redo = [];
-                slide.committedCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-                rebuildBaseLayer(slide);
+            if (Array.isArray(evt.slideUrls) && evt.slideUrls.length > 0 && evt.slideUrls.length <= MAX_SLIDE_DECK) {
+                slides = evt.slideUrls.map(function(u) {
+                    return newSlide(BG_WHITE, isValidSlideUrl(u) ? u : null);
+                });
+                const idx = (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < slides.length) ? evt.slideIndex : 0;
+                slideIndex = idx;
             }
+            const cur = slides[slideIndex];
+            if (!cur)
+                return;
+            if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
+                cur.bg = evt.bg;
+            if (isValidSlideUrl(evt.bgImageUrl))
+                cur.bgImageUrl = evt.bgImageUrl;
+            else if (evt.bgImageUrl === '')
+                cur.bgImageUrl = null;
+            if (Array.isArray(evt.commands) && evt.commands.length > 0 && evt.commands.length <= MAX_UNDO) {
+                cur.commands = evt.commands.slice();
+                cur.redo = [];
+                cur.committedCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+                rebuildBaseLayer(cur);
+            }
+            if (cur.bgImageUrl)
+                getSlideImage(cur.bgImageUrl);
             renderCurrentSlide(null);
             syncToolbar();
         } else if (evt.action === 'cmd' && evt.cmd) {
@@ -932,6 +969,7 @@
         startVectorShare: startVectorShare,
         stopVectorShare: stopVectorShare,
         applyRemoteEvent: applyRemoteEvent,
+        getSnapshotPayload: buildSnapshotPayload,
         loadDeck: loadDeck,
         uploadSlideFile: uploadSlideFile,
         openUploadDialog: function() {

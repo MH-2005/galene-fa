@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	crand "crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,6 +47,8 @@ var (
 	convertOfficeToPDF = defaultConvertOfficeToPDF
 )
 
+const slidesViewCookieName = "fr_slides"
+
 func initSlidesDir(dataDir string) {
 	slidesDir = filepath.Join(dataDir, "slides")
 	if err := os.MkdirAll(slidesDir, 0o750); err != nil {
@@ -56,11 +57,50 @@ func initSlidesDir(dataDir string) {
 }
 
 func safeGroupKey(groupName string) string {
-	if safeGroupKeyRe.MatchString(groupName) {
-		return groupName
+	return group.SafeGroupKey(groupName)
+}
+
+func slidesSessionHandler(w http.ResponseWriter, r *http.Request) {
+	groupName := parseGroupName("/slides-session/", r.URL.Path)
+	if groupName == "" || strings.Contains(groupName, "..") {
+		writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "نام اتاق معتبر نیست."})
+		return
 	}
-	h := sha256.Sum256([]byte(groupName))
-	return "g-" + hex.EncodeToString(h[:12])
+	gk := safeGroupKey(groupName)
+	cookiePath := "/slides/" + gk + "/"
+
+	switch r.Method {
+	case http.MethodPost:
+		tok := r.Header.Get("X-Slides-View-Token")
+		if !group.ValidateSlidesViewToken(groupName, tok) {
+			writeSlidesJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "نشست اتاق معتبر نیست."})
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     slidesViewCookieName,
+			Value:    tok,
+			Path:     cookiePath,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   isHTTPSRequest(r),
+			MaxAge:   int(slidesMaxAge.Seconds()),
+		})
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodDelete:
+		http.SetCookie(w, &http.Cookie{
+			Name:     slidesViewCookieName,
+			Value:    "",
+			Path:     cookiePath,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   isHTTPSRequest(r),
+			MaxAge:   -1,
+		})
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		methodNotAllowed(w, "POST, DELETE")
+	}
 }
 
 func writeSlidesJSON(w http.ResponseWriter, status int, payload any) {
@@ -290,6 +330,15 @@ func handleSlidesGet(w http.ResponseWriter, r *http.Request, rel string) {
 		http.NotFound(w, r)
 		return
 	}
+	ck, err := r.Cookie(slidesViewCookieName)
+	if err != nil || !group.ValidateSlidesViewTokenByKey(gk, ck.Value) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeSlidesJSON(w, http.StatusUnauthorized, map[string]any{
+			"ok":    false,
+			"error": "برای مشاهده تصویر اسلاید باید عضو فعال اتاق باشید.",
+		})
+		return
+	}
 	root, err := os.OpenRoot(slidesDir)
 	if err != nil {
 		http.NotFound(w, r)
@@ -311,7 +360,7 @@ func handleSlidesGet(w http.ResponseWriter, r *http.Request, rel string) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cache-Control", veryCachableCacheControl)
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeContent(w, r, filename, fi.ModTime(), f)
 }
 

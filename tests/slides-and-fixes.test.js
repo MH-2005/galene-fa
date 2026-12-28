@@ -65,8 +65,22 @@ test('feature: whiteboard supports PDF/PPTX deck background layers and slide URL
 
     const proto = read('static/protocol.js');
     assert.match(proto, /sc\.slidesToken = m\.slidesToken \|\| null;/);
+    assert.match(proto, /sc\.slidesViewToken = m\.slidesViewToken \|\| null;/);
 
     const nginx = read('deploy/nginx.conf');
     assert.match(nginx, /location \^~ \/slides\//);
     assert.match(nginx, /client_max_body_size 30m;/);
+
+    const df = read('Dockerfile');
+    assert.match(df, /poppler-utils/);
+    assert.match(df, /INSTALL_LIBREOFFICE/);
+
+    const gjs = read('static/galene.js');
+    assert.match(gjs, /getSnapshotPayload\(\)/);
+    assert.match(gjs, /ensureSlidesSession/);
+
+    const sw = read('static/sw.js');
+    assert.ok(sw.includes("'/slides-session/'"), 'sw.js must bypass /slides-session/');
+    assert.match(wb, /buildSnapshotPayload/);
+    assert.match(wb, /evt\.slideUrls/);
 });

@@ -22,6 +22,7 @@ const BYPASS_PREFIXES = [
     '/admin/api/',
     '/recordings/',
     '/slides/',
+    '/slides-session/',
     '/metrics',
     '/branding.json',
     '/public-groups.json',

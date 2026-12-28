@@ -61,6 +61,7 @@ func Serve(address string, dataDir string) error {
 	http.HandleFunc("/recordings/", recordingsHandler)
 	initSlidesDir(dataDir)
 	http.HandleFunc("/slides/", slidesHandler)
+	http.HandleFunc("/slides-session/", slidesSessionHandler)
 	http.HandleFunc("/ws", wsHandler)
 	http.HandleFunc("/public-groups.json", publicHandler)
 	http.HandleFunc("/galene-api/", apiHandler)

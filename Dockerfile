@@ -6,7 +6,9 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /fastroom .
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata \
+ARG INSTALL_LIBREOFFICE=false
+RUN apk add --no-cache ca-certificates tzdata poppler-utils \
+ && if [ "$INSTALL_LIBREOFFICE" = "true" ]; then apk add --no-cache libreoffice-impress font-noto-arabic; fi \
  && addgroup -g 1000 -S fastroom \
  && adduser -u 1000 -S -G fastroom fastroom
 WORKDIR /app

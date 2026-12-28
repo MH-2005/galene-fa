@@ -49,6 +49,8 @@ let privateTargetName = '';
 let unreadChatCount = 0;
 let pinnedLocalId = null;
 let whiteboardStreamId = null;
+let slidesSessionPromise = null;
+let slidesSessionToken = '';
 let statsPollTimer = null;
 let prevStatsSnapshot = null;
 let desiredCamAudio = false;
@@ -650,6 +652,8 @@ function gotClose(code, reason) {
     }
     stopLocalRecording();
     whiteboardStreamId = null;
+    slidesSessionPromise = null;
+    slidesSessionToken = '';
     desiredCamAudio = false;
     desiredCamVideo = false;
     lastPermissions = [];
@@ -3151,12 +3155,43 @@ function initUsersListDelegation() {
  * @param {string} id
  * @param {string} kind
  */
+function ensureSlidesSession() {
+    if(!serverConnection || !serverConnection.slidesViewToken || !group)
+        return Promise.resolve();
+    const tok = serverConnection.slidesViewToken;
+    if(slidesSessionPromise && slidesSessionToken === tok)
+        return slidesSessionPromise;
+    slidesSessionToken = tok;
+    const url = '/slides-session/' + group.split('/').map(encodeURIComponent).join('/');
+    slidesSessionPromise = fetch(url, {
+        method: 'POST',
+        headers: { 'X-Slides-View-Token': tok },
+        credentials: 'same-origin',
+    }).then(function(resp) {
+        if(!resp || !resp.ok) {
+            slidesSessionPromise = null;
+            slidesSessionToken = '';
+        }
+    }, function() {
+        slidesSessionPromise = null;
+        slidesSessionToken = '';
+    });
+    return slidesSessionPromise;
+}
+
 function gotUser(id, kind) {
     switch(kind) {
     case 'add':
         scheduleUserListFlush(id, true);
         if(SR_CORE.countAttendees(serverConnection.users) === 3)
             reconsiderSendParameters();
+        // Sync active whiteboard / PDF / PowerPoint slide snapshot directly to late joiners or reconnecting users
+        if(id && id !== serverConnection.id && window['SkyroomWhiteboard'] &&
+           typeof window['SkyroomWhiteboard'].isVectorSharing === 'function' &&
+           window['SkyroomWhiteboard'].isVectorSharing() &&
+           typeof window['SkyroomWhiteboard'].getSnapshotPayload === 'function') {
+            serverConnection.userMessage('wbvec', id, window['SkyroomWhiteboard'].getSnapshotPayload(), true);
+        }
         break;
     case 'delete':
         scheduleUserListFlush(id, true);
@@ -3336,6 +3371,8 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         setTitle((status && status.displayName) || capitalise(group));
         displayUsername();
         setButtonsVisibility();
+        if(serverConnection.slidesViewToken && group)
+            ensureSlidesSession();
         setChangePassword(pwAuth && !!groupStatus.canChangePassword &&
                           serverConnection.username);
         openSafariStream();
@@ -6333,10 +6370,12 @@ function initWhiteboardInstance() {
             if(serverConnection && serverConnection.socket)
                 serverConnection.userMessage('wbvec', '', evt, true);
         },
+        ensureSlidesSession: ensureSlidesSession,
         onUploadSlides: async function(file) {
             if(!serverConnection || !serverConnection.slidesToken || !group) {
                 throw new Error('دسترسی بارگذاری اسلاید در این اتاق فعال نیست.');
             }
+            await ensureSlidesSession();
             const form = new FormData();
             form.append('file', file);
             const url = '/slides/' + group.split('/').map(encodeURIComponent).join('/');

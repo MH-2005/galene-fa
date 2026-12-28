@@ -181,16 +181,55 @@ func TestSlidesUploadServeAndAuth(t *testing.T) {
 		t.Fatalf("unexpected upload payload: %+v", res)
 	}
 
-	// 4. Valid PNG GET succeeds with nosniff and image/png
+	// 4a. GET slide PNG without room session cookie rejected
+	unauthGet := httptest.NewRecorder()
+	slidesHandler(unauthGet, httptest.NewRequest(http.MethodGet, res.Slides[0], nil))
+	if unauthGet.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without room view cookie, got %d", unauthGet.Code)
+	}
+
+	// 4b. Exchange view token for HttpOnly cookie scoped to room slides path
+	viewTok := group.IssueSlidesViewToken("slides-test", client.id)
+	sessReq := httptest.NewRequest(http.MethodPost, "/slides-session/slides-test", nil)
+	sessReq.Header.Set("X-Slides-View-Token", viewTok)
+	sessRec := httptest.NewRecorder()
+	slidesSessionHandler(sessRec, sessReq)
+	if sessRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 from slides-session, got %d: %s", sessRec.Code, sessRec.Body.String())
+	}
+	cookies := sessRec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != slidesViewCookieName || !cookies[0].HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie, got %+v", slidesViewCookieName, cookies)
+	}
+
+	// 4c. Valid PNG GET with room cookie succeeds with nosniff, private cache, and image/png
 	getReq := httptest.NewRequest(http.MethodGet, res.Slides[0], nil)
+	getReq.AddCookie(cookies[0])
 	getRec := httptest.NewRecorder()
 	slidesHandler(getRec, getReq)
 	if getRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 serving slide PNG, got %d", getRec.Code)
+		t.Fatalf("expected 200 serving slide PNG with cookie, got %d", getRec.Code)
 	}
 	if getRec.Header().Get("Content-Type") != "image/png" || getRec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("unexpected PNG headers: %v", getRec.Header())
 	}
+	if getRec.Header().Get("Cache-Control") != "private, max-age=3600" {
+		t.Fatalf("expected private cache-control, got %q", getRec.Header().Get("Cache-Control"))
+	}
+
+	// 4d. After leaving room (token revoked), copied slide URL immediately returns 401
+	group.RevokeSlidesToken(client.id)
+	revokedGet := httptest.NewRequest(http.MethodGet, res.Slides[0], nil)
+	revokedGet.AddCookie(cookies[0])
+	revokedRec := httptest.NewRecorder()
+	slidesHandler(revokedRec, revokedGet)
+	if revokedRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after token revocation, got %d", revokedRec.Code)
+	}
+	// Re-issue tokens for remaining assertions
+	tok = group.IssueSlidesToken("slides-test", client.id)
+	viewTok2 := group.IssueSlidesViewToken("slides-test", client.id)
+	validCookie := &http.Cookie{Name: slidesViewCookieName, Value: viewTok2}
 
 	// 5. Path traversal rejected
 	travReq := httptest.NewRequest(http.MethodGet, "/slides/slides-test/"+res.DeckID+"/..%2f..%2fsecret.png", nil)
@@ -220,8 +259,10 @@ func TestSlidesUploadServeAndAuth(t *testing.T) {
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on deck delete, got %d: %s", delRec.Code, delRec.Body.String())
 	}
+	getAfterReq := httptest.NewRequest(http.MethodGet, res.Slides[0], nil)
+	getAfterReq.AddCookie(validCookie)
 	getAfter := httptest.NewRecorder()
-	slidesHandler(getAfter, httptest.NewRequest(http.MethodGet, res.Slides[0], nil))
+	slidesHandler(getAfter, getAfterReq)
 	if getAfter.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after delete, got %d", getAfter.Code)
 	}

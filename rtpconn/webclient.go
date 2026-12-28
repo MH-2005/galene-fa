@@ -144,6 +144,7 @@ type clientMessage struct {
 	Privileged       bool                     `json:"privileged,omitempty"`
 	Permissions      []string                 `json:"permissions,omitempty"`
 	SlidesToken      string                   `json:"slidesToken,omitempty"`
+	SlidesViewToken  string                   `json:"slidesViewToken,omitempty"`
 	Status           *group.Status            `json:"status,omitempty"`
 	Data             map[string]interface{}   `json:"data,omitempty"`
 	Group            string                   `json:"group,omitempty"`
@@ -1199,9 +1200,14 @@ func handleAction(c *webClient, a any) error {
 		}
 		perms := c.Permissions()
 		username := c.username
-		var slidesTok string
-		if a.group != "" && (slices.Contains(perms, "present") || slices.Contains(perms, "op")) {
-			slidesTok = group.IssueSlidesToken(a.group, c.id)
+		var slidesTok, slidesViewTok string
+		if a.group != "" {
+			slidesViewTok = group.IssueSlidesViewToken(a.group, c.id)
+			if slices.Contains(perms, "present") || slices.Contains(perms, "op") {
+				slidesTok = group.IssueSlidesToken(a.group, c.id)
+			} else {
+				group.RevokeSlidesUploadToken(c.id)
+			}
 		} else {
 			group.RevokeSlidesToken(c.id)
 		}
@@ -1212,6 +1218,7 @@ func handleAction(c *webClient, a any) error {
 			Username:         &username,
 			Permissions:      perms,
 			SlidesToken:      slidesTok,
+			SlidesViewToken:  slidesViewTok,
 			Status:           status,
 			Data:             data,
 			RTCConfiguration: ice.ICEConfiguration(),
@@ -1276,10 +1283,11 @@ func handleAction(c *webClient, a any) error {
 		status := g.Status(true, nil)
 		username := c.username
 		var slidesTok string
+		slidesViewTok := group.IssueSlidesViewToken(g.Name(), c.id)
 		if slices.Contains(perms, "present") || slices.Contains(perms, "op") {
 			slidesTok = group.IssueSlidesToken(g.Name(), c.id)
 		} else {
-			group.RevokeSlidesToken(c.id)
+			group.RevokeSlidesUploadToken(c.id)
 		}
 		c.write(clientMessage{
 			Type:             "joined",
@@ -1288,6 +1296,7 @@ func handleAction(c *webClient, a any) error {
 			Username:         &username,
 			Permissions:      perms,
 			SlidesToken:      slidesTok,
+			SlidesViewToken:  slidesViewTok,
 			Status:           &status,
 			RTCConfiguration: ice.ICEConfiguration(),
 		})
