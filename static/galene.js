@@ -59,6 +59,20 @@ let hiddenTabTimer = null;
 let pushToTalkActive = false;
 let audioOnlyMode = false;
 let audioSaverSuggested = false;
+let activeSpeakerLimit = false;
+/** @type {Map<string, number>} */
+let recentSpeakers = new Map();
+const VIRTUAL_USER_THRESHOLD = 120;
+const VIRTUAL_ROW_HEIGHT = 46;
+const VIRTUAL_OVERSCAN = 8;
+/** @type {Array<{ id: string, el: HTMLElement }>} */
+let virtualSortedRows = [];
+let virtualScrollBound = false;
+let virtualRenderScheduled = false;
+/** @type {Array<any>} */
+let qaItems = [];
+/** @type {Promise<any>|null} */
+let whiteboardLoadingPromise = null;
 const CHAT_DOM_MAX = 200;
 /** @type {Array<HTMLElement>} */
 let olderChatRows = [];
@@ -69,6 +83,13 @@ let activePoll = null;
 let localMediaRecorder = null;
 /** @type {Array<Blob>} */
 let localRecChunks = [];
+/** @type {any} */
+let localRecOpfsDir = null;
+/** @type {any} */
+let localRecOpfsWritable = null;
+let localRecOpfsName = '';
+/** @type {Promise<void>} */
+let localRecWriteChain = Promise.resolve();
 /** @type {AudioContext|null} */
 let localRecAudioCtx = null;
 /** @type {MediaStream|null} */
@@ -776,6 +797,8 @@ function setButtonsVisibility() {
     setVisibility('local-rec-btn', !!connected && (isOp || canPresent) && typeof window.MediaRecorder === 'function');
     setVisibility('reaction-btn', !!connected && canSendChat);
     setVisibility('poll-btn', !!connected && (isOp || canPresent));
+    setVisibility('qa-btn', !!connected);
+    setVisibility('qa-clear-btn', !!connected && isOp);
     setVisibility('raisehandbutton', !!connected);
 
     setVisibility('mediaoptions', canPresent);
@@ -1030,14 +1053,15 @@ document.getElementById('mediabutton').onclick = function(e) {
     presentFile();
 };
 
-document.getElementById('whiteboardbutton').onclick = function(e) {
+document.getElementById('whiteboardbutton').onclick = async function(e) {
     e.preventDefault();
-    if(!window['SkyroomWhiteboard'])
+    const wb = await ensureWhiteboardLoaded();
+    if(!wb)
         return;
-    if(window['SkyroomWhiteboard'].isOpen())
-        window['SkyroomWhiteboard'].close();
+    if(wb.isOpen())
+        wb.close();
     else
-        window['SkyroomWhiteboard'].open(true);
+        wb.open(true);
 };
 
 document.getElementById('recordbutton').onclick = function(e) {
@@ -1201,6 +1225,11 @@ function gotUpStats(stats) {
  * @param {boolean} value
  */
 function setActive(c, value) {
+    if(value && c && c.source) {
+        recentSpeakers.set(c.source, Date.now());
+        if(activeSpeakerLimit)
+            scheduleReconsiderDownRate();
+    }
     let peer = document.getElementById('peer-' + c.localId);
     if(peer) {
         if(value)
@@ -1408,13 +1437,17 @@ async function setSendParameters(c, bps, simulcast) {
         let p = s.getParameters();
         if((!p.encodings ||
             !simulcast && p.encodings.length !== 1) ||
-           (simulcast && p.encodings.length !== 2)) {
+           (simulcast && p.encodings.length !== 3)) {
             await replaceUpStream(c);
             return;
         }
         p.encodings.forEach(e => {
             if(!e.rid || e.rid === 'h')
                 e.maxBitrate = bps || unlimitedRate;
+            else if(e.rid === 'm')
+                e.maxBitrate = Math.max(simulcastRate * 2, Math.round((bps || 700000) * 0.45));
+            else if(e.rid === 'l')
+                e.maxBitrate = simulcastRate;
         });
         await s.setParameters(p);
     }
@@ -1549,8 +1582,13 @@ async function setUpStream(c, stream) {
                     maxBitrate: bps || unlimitedRate,
                 });
                 encodings.push({
-                    rid: 'l',
+                    rid: 'm',
                     scaleResolutionDownBy: 2,
+                    maxBitrate: Math.max(simulcastRate * 2, Math.round((bps || 700000) * 0.45)),
+                });
+                encodings.push({
+                    rid: 'l',
+                    scaleResolutionDownBy: 4,
                     maxBitrate: simulcastRate,
                 });
             } else {
@@ -1990,6 +2028,19 @@ function reconsiderDownRate(id) {
         low = old.force;
     } else if(old && old.offscreen && c.label === 'camera' && c.localId !== pinnedLocalId) {
         low = true;
+    } else if(activeSpeakerLimit && c.label === 'camera' && c.localId !== pinnedLocalId) {
+        const camIds = [];
+        for(let id in serverConnection.down) {
+            const st = serverConnection.down[id];
+            if(st && st.label === 'camera' && st.source)
+                camIds.push({ src: st.source, ts: recentSpeakers.get(st.source) || 0 });
+        }
+        if(camIds.length > 3) {
+            camIds.sort((a, b) => b.ts - a.ts);
+            const keep = new Set(camIds.slice(0, 3).map(x => x.src));
+            if(!keep.has(c.source))
+                low = true;
+        }
     } else {
         let media = /** @type {HTMLVideoElement} */
             (document.getElementById('media-' + c.localId));
@@ -2834,23 +2885,37 @@ function flushUserList() {
     });
     dirtyUserIds.clear();
 
-    // 2. Re-order only when sort key changed (move existing DOM nodes without recreation)
-    if (userListNeedsSort) {
-        userListNeedsSort = false;
-        const list = [];
-        userRows.forEach(function(entry, id) {
-            const info = serverConnection.users[id];
-            if (!info) return;
-            list.push({
-                id: id,
-                username: info.username || '',
-                permissions: info.permissions || [],
-                data: info.data || {},
-                raisedAt: raisedTimestamps.get(id) || 0,
-                el: entry.el,
-            });
+    // 2. Build sorted visible list & use Virtual Scroll when > VIRTUAL_USER_THRESHOLD
+    const list = [];
+    let visibleCount = 0;
+    userRows.forEach(function(entry, id) {
+        const info = serverConnection.users[id];
+        if (!info) return;
+        const hidden = entry.el.classList.contains('is-hidden');
+        if (!hidden) visibleCount++;
+        list.push({
+            id: id,
+            username: info.username || '',
+            permissions: info.permissions || [],
+            data: info.data || {},
+            raisedAt: raisedTimestamps.get(id) || 0,
+            el: entry.el,
+            hidden: hidden,
         });
+    });
+
+    if (userListNeedsSort || visibleCount > VIRTUAL_USER_THRESHOLD) {
+        userListNeedsSort = false;
         list.sort(function(a, b) { return SR_CORE.compareUsers(a, b, SR_I18N); });
+    }
+
+    if (visibleCount > VIRTUAL_USER_THRESHOLD) {
+        virtualSortedRows = list.filter(x => !x.hidden);
+        bindVirtualUserScroll(container);
+        renderVirtualUserWindow(container);
+    } else {
+        virtualSortedRows = [];
+        container.querySelectorAll('.sr-vs-spacer').forEach(sp => container.removeChild(sp));
         let cursor = container.firstElementChild;
         for (let i = 0; i < list.length; i++) {
             const node = list[i].el;
@@ -2863,18 +2928,47 @@ function flushUserList() {
 
     // 3. Empty search notice
     const emptyEl = document.getElementById('users-empty');
-    if (emptyEl) {
-        let visible = 0;
-        userRows.forEach(function(entry) {
-            if (!entry.el.classList.contains('is-hidden'))
-                visible++;
-        });
-        emptyEl.classList.toggle('invisible', visible > 0 || userRows.size === 0);
-    }
+    if (emptyEl)
+        emptyEl.classList.toggle('invisible', visibleCount > 0 || userRows.size === 0);
 
     updateAttendeeCounts();
     syncRecordingIndicator();
     syncRaiseHandButton();
+}
+
+function bindVirtualUserScroll(container) {
+    if (virtualScrollBound) return;
+    virtualScrollBound = true;
+    container.addEventListener('scroll', function() {
+        if (virtualSortedRows.length <= VIRTUAL_USER_THRESHOLD || virtualRenderScheduled)
+            return;
+        virtualRenderScheduled = true;
+        requestAnimationFrame(function() {
+            virtualRenderScheduled = false;
+            renderVirtualUserWindow(container);
+        });
+    }, { passive: true });
+}
+
+function renderVirtualUserWindow(container) {
+    const total = virtualSortedRows.length;
+    if (total === 0) return;
+    const viewH = container.clientHeight || 360;
+    const scrollTop = container.scrollTop || 0;
+    const start = Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN);
+    const end = Math.min(total, Math.ceil((scrollTop + viewH) / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN);
+    const frag = document.createDocumentFragment();
+    const topSp = document.createElement('div');
+    topSp.className = 'sr-vs-spacer';
+    topSp.style.height = (start * VIRTUAL_ROW_HEIGHT) + 'px';
+    frag.appendChild(topSp);
+    for (let i = start; i < end; i++)
+        frag.appendChild(virtualSortedRows[i].el);
+    const botSp = document.createElement('div');
+    botSp.className = 'sr-vs-spacer';
+    botSp.style.height = ((total - end) * VIRTUAL_ROW_HEIGHT) + 'px';
+    frag.appendChild(botSp);
+    container.replaceChildren(frag);
 }
 
 function scheduleUserListFlush(id, resort) {
@@ -3538,8 +3632,50 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         let allowed = privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0;
         if(!allowed)
             return;
-        if(window['SkyroomWhiteboard'] && typeof window['SkyroomWhiteboard'].applyRemoteEvent === 'function')
-            window['SkyroomWhiteboard'].applyRemoteEvent(message);
+        ensureWhiteboardLoaded().then(function(wb) {
+            if(wb && typeof wb.applyRemoteEvent === 'function')
+                wb.applyRemoteEvent(message);
+        });
+        break;
+    }
+    case 'qa': {
+        if(!message || !message.id || !message.text) return;
+        if(qaItems.some(q => q.id === message.id)) return;
+        qaItems.push({
+            id: String(message.id),
+            author: username || SR_I18N.strings.anonymous,
+            text: String(message.text).slice(0, 240),
+            votes: {},
+            answered: false,
+            createdAt: Date.now(),
+        });
+        renderQAList();
+        break;
+    }
+    case 'qa-vote': {
+        if(!message || !message.qid || !id) return;
+        const item = qaItems.find(q => q.id === message.qid);
+        if(!item) return;
+        if(item.votes[id]) delete item.votes[id];
+        else item.votes[id] = true;
+        renderQAList();
+        break;
+    }
+    case 'qa-answer': {
+        let sender = serverConnection && id ? serverConnection.users[id] : null;
+        let sp = (sender && sender.permissions) || [];
+        if(!(privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0)) return;
+        if(!message || !message.qid) return;
+        const item = qaItems.find(q => q.id === message.qid);
+        if(!item) return;
+        item.answered = !item.answered;
+        renderQAList();
+        break;
+    }
+    case 'qa-clear': {
+        if(!privileged) return;
+        qaItems = [];
+        renderQAList();
         break;
     }
     case 'reaction': {
@@ -5164,6 +5300,15 @@ document.getElementById('disconnectbutton').onclick = function(e) {
     if(aoi) aoi.setAttribute('href', '/icons.svg#icon-volume-2');
     stopLocalRecording();
     closeActivePollUI();
+    qaItems = [];
+    renderQAList();
+    recentSpeakers.clear();
+    activeSpeakerLimit = false;
+    let asb = document.getElementById('active-speaker-btn');
+    if(asb) {
+        asb.classList.remove('is-active');
+        asb.setAttribute('aria-pressed', 'false');
+    }
     let lf = document.getElementById('loginform');
     if(lf) lf.removeAttribute('data-token-ready');
 };
@@ -5805,19 +5950,60 @@ function startLocalRecording() {
         : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '');
     let rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
     localRecChunks = [];
+    localRecOpfsDir = null;
+    localRecOpfsWritable = null;
+    localRecOpfsName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+    localRecWriteChain = Promise.resolve();
     localRecAudioCtx = audioCtx;
     localRecStream = stream;
+
+    // Stream chunks to OPFS when available so multi-hour recordings do not exhaust browser RAM
+    const opfsReady = (navigator.storage && typeof navigator.storage.getDirectory === 'function')
+        ? navigator.storage.getDirectory().then(async function(dir) {
+            const fh = await dir.getFileHandle(localRecOpfsName, { create: true });
+            const wr = await fh.createWritable();
+            localRecOpfsDir = dir;
+            localRecOpfsWritable = wr;
+        }).catch(function() { /* fallback to in-memory Blob chunks */ })
+        : Promise.resolve();
+
     rec.ondataavailable = function(ev) {
-        if(ev.data && ev.data.size > 0) localRecChunks.push(ev.data);
+        if(!ev.data || ev.data.size === 0) return;
+        const chunk = ev.data;
+        localRecWriteChain = localRecWriteChain.then(async function() {
+            await opfsReady;
+            if(localRecOpfsWritable) {
+                await localRecOpfsWritable.write(chunk);
+            } else {
+                localRecChunks.push(chunk);
+            }
+        }).catch(function() {
+            localRecChunks.push(chunk);
+        });
     };
-    rec.onstop = function() {
-        let blob = new Blob(localRecChunks, { type: rec.mimeType || 'video/webm' });
+    rec.onstop = async function() {
+        await localRecWriteChain;
+        let blob = null;
+        if(localRecOpfsWritable && localRecOpfsDir) {
+            try {
+                await localRecOpfsWritable.close();
+                const fh = await localRecOpfsDir.getFileHandle(localRecOpfsName);
+                blob = await fh.getFile();
+            } catch(e) {
+                blob = localRecChunks.length > 0 ? new Blob(localRecChunks, { type: rec.mimeType || 'video/webm' }) : null;
+            }
+            try { await localRecOpfsDir.removeEntry(localRecOpfsName); } catch(e) { /* ignore */ }
+            localRecOpfsWritable = null;
+            localRecOpfsDir = null;
+        } else {
+            blob = new Blob(localRecChunks, { type: rec.mimeType || 'video/webm' });
+        }
         localRecChunks = [];
-        if(blob.size > 0) {
+        if(blob && blob.size > 0) {
             let url = URL.createObjectURL(blob);
             let a = document.createElement('a');
             a.href = url;
-            a.download = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+            a.download = localRecOpfsName;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -5879,9 +6065,115 @@ if(grPingBtn && grPingBadge) {
     });
 }
 
-// Initialize Whiteboard publishing & Vector Sync hooks
-if(window['SkyroomWhiteboard']) {
-    window['SkyroomWhiteboard'].init({
+// Active Speaker Limiting toggle
+let activeSpeakerBtn = document.getElementById('active-speaker-btn');
+if(activeSpeakerBtn) {
+    activeSpeakerBtn.addEventListener('click', function() {
+        activeSpeakerLimit = !activeSpeakerLimit;
+        activeSpeakerBtn.classList.toggle('is-active', activeSpeakerLimit);
+        activeSpeakerBtn.setAttribute('aria-pressed', activeSpeakerLimit ? 'true' : 'false');
+        if(serverConnection && serverConnection.socket)
+            reconsiderDownRate();
+        displaySuccess(activeSpeakerLimit
+            ? 'حالت سخنران فعال روشن شد (تمرکز کیفیت روی ۳ سخنران اخیر).'
+            : 'حالت سخنران فعال خاموش شد.');
+    });
+}
+
+// Independent Q&A panel (zero backend bloat)
+function renderQAList() {
+    const listEl = document.getElementById('qa-list');
+    const emptyEl = document.getElementById('qa-empty');
+    if(!listEl) return;
+    const perms = (serverConnection && serverConnection.permissions) || [];
+    const canMod = perms.indexOf('op') >= 0 || perms.indexOf('present') >= 0;
+    const sorted = qaItems.slice().sort(function(a, b) {
+        if(a.answered !== b.answered) return a.answered ? 1 : -1;
+        const va = Object.keys(a.votes).length;
+        const vb = Object.keys(b.votes).length;
+        if(va !== vb) return vb - va;
+        return a.createdAt - b.createdAt;
+    });
+    listEl.replaceChildren();
+    if(emptyEl) emptyEl.classList.toggle('invisible', sorted.length > 0);
+    sorted.forEach(function(q) {
+        const card = document.createElement('div');
+        card.className = 'sr-qa-item' + (q.answered ? ' is-answered' : '');
+        const p = document.createElement('p');
+        p.className = 'sr-qa-text';
+        p.textContent = q.text;
+        const meta = document.createElement('div');
+        meta.className = 'sr-qa-meta';
+        const author = document.createElement('span');
+        author.textContent = q.author + (q.answered ? ' • پاسخ داده شد' : '');
+        const actions = document.createElement('div');
+        actions.className = 'sr-qa-actions';
+        const voteBtn = document.createElement('button');
+        voteBtn.type = 'button';
+        const count = Object.keys(q.votes).length;
+        const voted = !!(serverConnection && q.votes[serverConnection.id]);
+        voteBtn.className = 'btn btn-sm ' + (voted ? 'btn-primary' : 'btn-ghost');
+        voteBtn.textContent = `▲ ${SR_I18N.toPersianDigits(count)}`;
+        voteBtn.addEventListener('click', function() {
+            if(!serverConnection || !serverConnection.socket) return;
+            serverConnection.userMessage('qa-vote', '', { qid: q.id });
+        });
+        actions.appendChild(voteBtn);
+        if(canMod) {
+            const ansBtn = document.createElement('button');
+            ansBtn.type = 'button';
+            ansBtn.className = 'btn btn-sm btn-ghost';
+            ansBtn.textContent = q.answered ? 'بازگشایی' : 'پاسخ داده شد';
+            ansBtn.addEventListener('click', function() {
+                if(!serverConnection || !serverConnection.socket) return;
+                serverConnection.userMessage('qa-answer', '', { qid: q.id });
+            });
+            actions.appendChild(ansBtn);
+        }
+        meta.appendChild(author);
+        meta.appendChild(actions);
+        card.appendChild(p);
+        card.appendChild(meta);
+        listEl.appendChild(card);
+    });
+}
+const qaBtn = document.getElementById('qa-btn');
+const qaModal = document.getElementById('qa-modal');
+if(qaBtn && qaModal) {
+    qaBtn.addEventListener('click', function() {
+        renderQAList();
+        qaModal.classList.remove('invisible');
+    });
+    const qaClose = document.getElementById('qa-modal-close');
+    if(qaClose) qaClose.addEventListener('click', function() { qaModal.classList.add('invisible'); });
+    const qaClear = document.getElementById('qa-clear-btn');
+    if(qaClear) {
+        qaClear.addEventListener('click', function() {
+            if(!serverConnection || !serverConnection.socket) return;
+            serverConnection.userMessage('qa-clear', '', {});
+        });
+    }
+    const qaForm = document.getElementById('qa-form');
+    if(qaForm) {
+        qaForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            if(!serverConnection || !serverConnection.socket) return;
+            const input = getInputElement('qa-input');
+            const text = input.value.trim();
+            if(!text) return;
+            serverConnection.userMessage('qa', '', { id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), text: text });
+            input.value = '';
+        });
+    }
+}
+
+// Lazy-load whiteboard.js only when first opened or when a presenter broadcasts wbvec
+function initWhiteboardInstance() {
+    const wb = window['SkyroomWhiteboard'];
+    if(!wb) return null;
+    if(wb._fastroomInited) return wb;
+    wb._fastroomInited = true;
+    wb.init({
         onError: function(err) {
             displayError(SR_I18N.translateError(err));
         },
@@ -5898,7 +6190,7 @@ if(window['SkyroomWhiteboard']) {
             c.onclose = async function(replace) {
                 if(!replace && whiteboardStreamId === c.id) {
                     whiteboardStreamId = null;
-                    window['SkyroomWhiteboard'].stopShare(true);
+                    wb.stopShare(true);
                 }
                 if(origClose)
                     await origClose.call(c, replace);
@@ -5917,6 +6209,26 @@ if(window['SkyroomWhiteboard']) {
             setButtonsVisibility();
         },
     });
+    return wb;
+}
+function ensureWhiteboardLoaded() {
+    if(window['SkyroomWhiteboard'])
+        return Promise.resolve(initWhiteboardInstance());
+    if(whiteboardLoadingPromise)
+        return whiteboardLoadingPromise;
+    whiteboardLoadingPromise = new Promise(function(resolve) {
+        const sc = document.createElement('script');
+        sc.src = '/whiteboard.js';
+        sc.async = true;
+        sc.onload = function() { resolve(initWhiteboardInstance()); };
+        sc.onerror = function() {
+            whiteboardLoadingPromise = null;
+            displayError('بارگذاری ماژول تخته سفید ناموفق بود.');
+            resolve(null);
+        };
+        document.head.appendChild(sc);
+    });
+    return whiteboardLoadingPromise;
 }
 
 // Initialize delegated incremental user list handlers

@@ -333,13 +333,22 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			CSV     string   `json:"csv"`
-			Classes []string `json:"classes"`
+			CSV     string          `json:"csv"`
+			Rows    []BulkJSONRow   `json:"rows"`
+			Classes []string        `json:"classes"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		res, err := m.BulkImport(req.CSV, req.Classes)
+		var (
+			res BulkImportResult
+			err error
+		)
+		if len(req.Rows) > 0 {
+			res, err = m.BulkImportRows(req.Rows, req.Classes)
+		} else {
+			res, err = m.BulkImport(req.CSV, req.Classes)
+		}
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -438,6 +447,19 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, rest string) {
 	parts := strings.Split(rest, "/")
+	if len(parts) == 3 && parts[2] == "offload" {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		remoteURL, err := m.OffloadRecordingToS3(parts[0], parts[1])
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"url": remoteURL})
+		return
+	}
 	if len(parts) != 2 {
 		writeErr(w, http.StatusBadRequest, "مسیر فایل ضبط نامعتبر است.")
 		return

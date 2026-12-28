@@ -108,6 +108,12 @@
     else
         wireThemeToggles();
 
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+        window.addEventListener('load', function() {
+            navigator.serviceWorker.register('/sw.js').catch(function() { /* non-fatal */ });
+        });
+    }
+
     if (typeof fetch === 'function') {
         fetch('/branding.json', { credentials: 'same-origin' })
             .then(function(r) { return r.ok ? r.json() : null; })

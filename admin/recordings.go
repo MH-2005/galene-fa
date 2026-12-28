@@ -25,6 +25,7 @@ type RecordingItem struct {
 type RecordingsSummary struct {
 	TotalFiles int             `json:"totalFiles"`
 	TotalBytes int64           `json:"totalBytes"`
+	S3Enabled  bool            `json:"s3Enabled"`
 	Items      []RecordingItem `json:"items"`
 }
 
@@ -72,7 +73,7 @@ func (m *Manager) SafeRecordingPath(slug, filename string) (string, error) {
 }
 
 func (m *Manager) ListRecordings(groupFilter string) (RecordingsSummary, error) {
-	sum := RecordingsSummary{Items: make([]RecordingItem, 0)}
+	sum := RecordingsSummary{S3Enabled: loadS3Config().enabled(), Items: make([]RecordingItem, 0)}
 	base := m.getRecordingsDir()
 	if base == "" {
 		return sum, nil

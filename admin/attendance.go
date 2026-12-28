@@ -38,22 +38,36 @@ func (m *Manager) attendancePath() string {
 	return m.dataDir + string(os.PathSeparator) + "attendance.json"
 }
 
+func (m *Manager) attendanceWALPath() string {
+	return m.dataDir + string(os.PathSeparator) + "attendance.ndjson"
+}
+
 func (m *Manager) loadAttendance() error {
 	b, err := os.ReadFile(m.attendancePath())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err == nil {
+		var af attendanceFile
+		if json.Unmarshal(b, &af) == nil {
+			for _, r := range af.Records {
+				r.Active = false
+				m.attendance = append(m.attendance, r)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	var af attendanceFile
-	if err := json.Unmarshal(b, &af); err != nil {
-		// Corrupted history file should not prevent server boot
-		return nil
-	}
-	for _, r := range af.Records {
-		r.Active = false
-		m.attendance = append(m.attendance, r)
+	// Replay any append-only WAL entries written after the last snapshot
+	if wb, werr := os.ReadFile(m.attendanceWALPath()); werr == nil && len(wb) > 0 {
+		for _, line := range strings.Split(string(wb), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var r AttendanceRecord
+			if json.Unmarshal([]byte(line), &r) == nil {
+				r.Active = false
+				m.attendance = append(m.attendance, r)
+			}
+		}
 	}
 	if len(m.attendance) > maxAttendanceRecords {
 		m.attendance = m.attendance[len(m.attendance)-maxAttendanceRecords:]
@@ -98,41 +112,98 @@ func (m *Manager) startAttendanceFlusher() {
 		for {
 			select {
 			case <-ticker.C:
-				_ = m.FlushAttendance()
+				_ = m.FlushAttendanceWAL(false)
 			case <-m.attStop:
-				_ = m.FlushAttendance()
+				_ = m.FlushAttendanceWAL(true)
 				return
 			}
 		}
 	}()
 }
 
-// FlushAttendance persists dirty attendance history outside join/leave hot paths.
+// FlushAttendance persists and compacts attendance history into attendance.json.
 func (m *Manager) FlushAttendance() error {
+	return m.FlushAttendanceWAL(true)
+}
+
+// FlushAttendanceWAL appends newly completed records to attendance.ndjson in O(Δ)
+// and compacts into attendance.json when compact=true or WAL grows past 200 entries.
+func (m *Manager) FlushAttendanceWAL(compact bool) error {
 	m.attMu.Lock()
-	if !m.attDirty {
+	if !m.attDirty && len(m.attPendingWAL) == 0 && !(compact && m.attWALCount > 0) {
 		m.attMu.Unlock()
 		return nil
 	}
+	shouldCompact := compact || m.attWALCount+len(m.attPendingWAL) >= 200
+	if !shouldCompact {
+		pending := append([]AttendanceRecord(nil), m.attPendingWAL...)
+		m.attPendingWAL = nil
+		m.attDirty = false
+		m.attMu.Unlock()
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := m.appendAttendanceWALBatch(pending); err != nil {
+			m.attMu.Lock()
+			m.attPendingWAL = append(pending, m.attPendingWAL...)
+			m.attDirty = true
+			m.attMu.Unlock()
+			return err
+		}
+		m.attMu.Lock()
+		m.attWALCount += len(pending)
+		m.attMu.Unlock()
+		return nil
+	}
+
 	snapshot := make([]AttendanceRecord, 0, len(m.attendance))
 	for _, r := range m.attendance {
 		if !r.Active {
 			snapshot = append(snapshot, r)
 		}
 	}
+	prevPending := m.attPendingWAL
+	m.attPendingWAL = nil
 	m.attDirty = false
+	m.attWALCount = 0
 	m.attMu.Unlock()
 
 	if len(snapshot) > maxAttendanceRecords {
 		snapshot = snapshot[len(snapshot)-maxAttendanceRecords:]
 	}
+	// Compact snapshot atomically and truncate WAL
 	if err := atomicWriteJSON(m.attendancePath(), attendanceFile{Records: snapshot}, 0600); err != nil {
 		m.attMu.Lock()
+		m.attPendingWAL = append(prevPending, m.attPendingWAL...)
 		m.attDirty = true
 		m.attMu.Unlock()
 		return err
 	}
+	_ = os.Remove(m.attendanceWALPath())
 	return nil
+}
+
+// appendAttendanceWALBatch appends completed records to attendance.ndjson without rewriting history.
+func (m *Manager) appendAttendanceWALBatch(recs []AttendanceRecord) error {
+	var buf bytes.Buffer
+	for _, rec := range recs {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	f, err := os.OpenFile(m.attendanceWALPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(buf.Bytes())
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
 }
 
 func attKey(groupName, clientID string) string {
@@ -190,6 +261,7 @@ func (m *Manager) RecordClientEvent(kind, groupName, clientID, username string, 
 				t := now
 				m.attendance[i].LeftAt = &t
 				m.attendance[i].DurationSec = dur
+				m.attPendingWAL = append(m.attPendingWAL, m.attendance[i])
 				break
 			}
 		}
@@ -241,6 +313,8 @@ func (m *Manager) ClearAttendance(groupFilter string) error {
 		}
 	}
 	m.attendance = kept
+	m.attPendingWAL = nil
+	m.attWALCount = 0
 	m.attDirty = true
 	m.attMu.Unlock()
 	return m.FlushAttendance()

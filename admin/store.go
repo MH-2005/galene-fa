@@ -130,6 +130,8 @@ type Manager struct {
 	attMu            sync.Mutex
 	attendance       []AttendanceRecord
 	attendanceActive map[string]AttendanceRecord
+	attPendingWAL    []AttendanceRecord
+	attWALCount      int
 	attDirty         bool
 	attStop          chan struct{}
 	attDone          chan struct{}
@@ -235,7 +237,7 @@ func ValidateUsername(u string) error {
 	if n < 2 || n > 64 {
 		return ErrInvalidUsername
 	}
-	if strings.HasPrefix(u, ".") || strings.ContainsAny(u, "/\\\r\n\t\x00") {
+	if strings.HasPrefix(u, ".") || strings.ContainsAny(u, "/\\:\r\n\t\x00") {
 		return ErrInvalidUsername
 	}
 	if strings.TrimSpace(u) != u {

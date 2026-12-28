@@ -502,6 +502,74 @@ type BulkImportResult struct {
 	Rows         []BulkRowPreview `json:"rows"`
 }
 
+// BulkJSONRow represents a single client-parsed user row submitted as JSON.
+type BulkJSONRow struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	DisplayName string `json:"displayName"`
+	Role        string `json:"role"`
+}
+
+// BulkImportRows validates client-parsed JSON rows and commits them atomically.
+func (m *Manager) BulkImportRows(rows []BulkJSONRow, targetClasses []string) (BulkImportResult, error) {
+	touched := make(map[string]bool, len(targetClasses))
+	for _, slug := range targetClasses {
+		if err := ValidateSlug(slug); err != nil {
+			return BulkImportResult{}, err
+		}
+		touched[slug] = true
+	}
+
+	m.mu.RLock()
+	existing := make(map[string]bool, len(m.users))
+	for k := range m.users {
+		existing[k] = true
+	}
+	m.mu.RUnlock()
+
+	seen := make(map[string]bool, len(rows))
+	preview := BulkPreviewResult{Rows: make([]BulkRowPreview, 0, len(rows))}
+	for i, r := range rows {
+		uname := strings.TrimSpace(r.Username)
+		pass := strings.TrimSpace(r.Password)
+		dname := strings.TrimSpace(r.DisplayName)
+		if dname == "" {
+			dname = uname
+		}
+		role := strings.ToLower(strings.TrimSpace(r.Role))
+		if role == "" {
+			role = "message"
+		}
+		row := BulkRowPreview{
+			Line:        i + 1,
+			Username:    uname,
+			DisplayName: dname,
+			Role:        role,
+			plainPass:   pass,
+		}
+		switch {
+		case ValidateUsername(uname) != nil:
+			row.Error = ErrInvalidUsername.Error()
+		case existing[uname] || seen[uname]:
+			row.Error = "نام کاربری تکراری است"
+		case ValidatePassword(pass, 4) != nil:
+			row.Error = ValidatePassword(pass, 4).Error()
+		case !validRole(role):
+			row.Error = "نقش نامعتبر (op / present / message / observe)"
+		default:
+			row.Valid = true
+			seen[uname] = true
+		}
+		if row.Valid {
+			preview.ValidCount++
+		} else {
+			preview.InvalidCount++
+		}
+		preview.Rows = append(preview.Rows, row)
+	}
+	return m.bulkImportFromPreview(preview, touched)
+}
+
 // BulkImport hashes valid rows with bounded concurrency (= GOMAXPROCS) and
 // writes data/users.json + all target groups/*.json in one atomic sync pass.
 func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportResult, error) {
@@ -514,6 +582,10 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 	}
 
 	preview := m.ParseBulkCSV(rawCSV)
+	return m.bulkImportFromPreview(preview, touched)
+}
+
+func (m *Manager) bulkImportFromPreview(preview BulkPreviewResult, touched map[string]bool) (BulkImportResult, error) {
 	validRows := make([]BulkRowPreview, 0, preview.ValidCount)
 	for _, row := range preview.Rows {
 		if row.Valid {

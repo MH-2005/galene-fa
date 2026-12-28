@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/common.css"/>
     <link rel="stylesheet" href="/skyroom.css"/>
     <link rel="stylesheet" href="/third-party/toastify/toastify.css"/>
+    <link rel="manifest" href="/manifest.json"/>
     <script src="/theme-init.js"></script>
   </head>
 
@@ -191,6 +192,16 @@
           <!-- Quick Poll (op & present) -->
           <button id="poll-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="نظرسنجی زنده" aria-label="نظرسنجی زنده">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+          </button>
+
+          <!-- Independent Q&A Panel -->
+          <button id="qa-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="پرسش و پاسخ" aria-label="پرسش و پاسخ">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info"></use></svg>
+          </button>
+
+          <!-- Active Speaker Limiting Toggle -->
+          <button id="active-speaker-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="محدودسازی خودکار به سخنران فعال" aria-label="حالت سخنران فعال" aria-pressed="false">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
           </button>
 
           <!-- Audio-Only Data Saver Mode -->
@@ -809,6 +820,29 @@
       </div>
     </div>
 
+    <!-- Independent Q&A Modal -->
+    <div id="qa-modal" class="sr-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="qa-modal-title">
+      <div class="sr-modal">
+        <div class="sr-modal-header">
+          <h2 id="qa-modal-title">پرسش و پاسخ (Q&amp;A)</h2>
+          <div class="sr-qa-head-actions">
+            <button id="qa-clear-btn" type="button" class="btn btn-sm btn-danger invisible">پاکسازی</button>
+            <button id="qa-modal-close" type="button" class="sr-tool-btn sr-tool-btn-icon" aria-label="بستن">
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+            </button>
+          </div>
+        </div>
+        <div class="sr-modal-body">
+          <form id="qa-form" class="sr-qa-form">
+            <input id="qa-input" type="text" class="form-control bidi" maxlength="240" placeholder="سوال خود را مطرح کنید..." required/>
+            <button id="qa-submit-btn" type="submit" class="btn btn-primary btn-sm">ارسال</button>
+          </form>
+          <div id="qa-list" class="sr-qa-list"></div>
+          <p id="qa-empty" class="sr-login-hint">هنوز سوالی ثبت نشده است.</p>
+        </div>
+      </div>
+    </div>
+
     <!-- Video Controls Templates -->
     <div id="videocontrols-template" class="invisible">
       <div class="video-controls">
@@ -853,7 +887,6 @@
     <script src="/filter.js" defer></script>
     <script src="/camera-test.js" defer></script>
     <script src="/skyroom-shell.js" defer></script>
-    <script src="/whiteboard.js" defer></script>
     <script src="/galene.js" defer></script>
   </body>
 </html>

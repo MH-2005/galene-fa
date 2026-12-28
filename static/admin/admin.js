@@ -982,6 +982,15 @@
                 dl.appendChild(makeIcon('icon-download'));
                 const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
                 acts.appendChild(dl);
+                if (sum && sum.s3Enabled) {
+                    acts.appendChild(makeBtn('انتقال به S3', 'btn-ghost', 'icon-upload', async function() {
+                        if (!window.confirm('فایل «' + it.filename + '» به فضای S3/MinIO آپلود شود؟')) return;
+                        try {
+                            await api('POST', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename) + '/offload');
+                            showToast('فایل ضبط با موفقیت به فضای ابری منتقل شد.', 'success');
+                        } catch (e) { showToast(e.message, 'error'); }
+                    }));
+                }
                 acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
                     if (!window.confirm('فایل ضبط «' + it.filename + '» حذف شود؟')) return;
                     try {
@@ -1243,7 +1252,62 @@
         $('open-bulk-btn').addEventListener('click', openBulkModal);
         $('bulk-modal-close').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         $('bulk-modal-cancel').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
+        let parsedBulkValidRows = [];
+        function parseCSVLineClient(line) {
+            const out = [];
+            let cur = '';
+            let inQuotes = false;
+            for (let i = 0; i < line.length; i++) {
+                const ch = line[i];
+                if (inQuotes) {
+                    if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+                    else if (ch === '"') inQuotes = false;
+                    else cur += ch;
+                } else {
+                    if (ch === '"') inQuotes = true;
+                    else if (ch === ',') { out.push(cur); cur = ''; }
+                    else cur += ch;
+                }
+            }
+            out.push(cur);
+            return out;
+        }
+        function parseBulkCSVClient(raw) {
+            const clean = String(raw || '').replace(/^\uFEFF/, '');
+            const lines = clean.split(/\r?\n/);
+            const existing = new Set((STATE.allUsers || []).map(u => u.username));
+            const seen = new Set();
+            const validRoles = { op: true, present: true, message: true, observe: true };
+            const rows = [];
+            let validCount = 0, invalidCount = 0, seenFirst = false;
+            for (let idx = 0; idx < lines.length; idx++) {
+                const rawLine = lines[idx];
+                if (!rawLine.trim()) continue;
+                const rec = parseCSVLineClient(rawLine);
+                if (rec.length === 0 || (rec.length === 1 && !rec[0].trim())) continue;
+                const uname = (rec[0] || '').trim();
+                if (!seenFirst) {
+                    seenFirst = true;
+                    if (uname.toLowerCase() === 'username') continue;
+                }
+                const pass = (rec[1] || '').trim();
+                const dname = (rec[2] || '').trim() || uname;
+                const role = ((rec[3] || '').trim() || 'message').toLowerCase();
+                let err = '';
+                const unameLen = Array.from(uname).length;
+                const passLen = Array.from(pass).length;
+                if (unameLen < 2 || unameLen > 64 || uname.startsWith('.') || /[\r\n\t\x00:\/\\]/.test(uname)) err = 'نام کاربری نامعتبر است';
+                else if (existing.has(uname) || seen.has(uname)) err = 'نام کاربری تکراری است';
+                else if (passLen < 4 || new TextEncoder().encode(pass).length > 72) err = 'رمز عبور نامعتبر است (حداقل ۴ کاراکتر)';
+                else if (!validRoles[role]) err = 'نقش نامعتبر (op / present / message / observe)';
+                const valid = err === '';
+                if (valid) { validCount++; seen.add(uname); } else { invalidCount++; }
+                rows.push({ line: idx + 1, username: uname, password: pass, displayName: dname, role: role, valid: valid, error: err });
+            }
+            return { rows: rows, validCount: validCount, invalidCount: invalidCount };
+        }
         function resetBulkPreview() {
+            parsedBulkValidRows = [];
             $('bulk-summary').textContent = '';
             $('bulk-preview-wrap').classList.add('invisible');
             $('bulk-preview-tbody').replaceChildren();
@@ -1261,30 +1325,29 @@
             };
             reader.readAsText(f, 'UTF-8');
         });
-        $('bulk-preview-btn').addEventListener('click', async function() {
-            try {
-                const res = await api('POST', '/admin/api/users/bulk-preview', { csv: $('bulk-csv').value });
-                $('bulk-summary').textContent =
-                    'معتبر: ' + i18n.toPersianDigits(res.validCount) +
-                    ' | نامعتبر/تکراری: ' + i18n.toPersianDigits(res.invalidCount);
-                const tbody = $('bulk-preview-tbody');
-                tbody.replaceChildren();
-                (res.rows || []).forEach(function(row) {
-                    const tr = document.createElement('tr');
-                    const c1 = document.createElement('td'); c1.textContent = i18n.toPersianDigits(row.line);
-                    const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = row.username || '—';
-                    const c3 = document.createElement('td'); c3.textContent = row.displayName || '—';
-                    const c4 = document.createElement('td'); c4.textContent = (ROLE_LABELS[row.role] || {}).text || row.role || '—';
-                    const c5 = document.createElement('td');
-                    c5.appendChild(makePill(row.valid ? 'معتبر' : (row.error || 'خطا'), row.valid ? 'is-green' : 'is-red'));
-                    tr.append(c1, c2, c3, c4, c5);
-                    tbody.appendChild(tr);
-                });
-                $('bulk-preview-wrap').classList.remove('invisible');
-                $('bulk-commit-btn').disabled = res.validCount === 0;
-            } catch (err) {
-                showToast(err.message, 'error');
-            }
+        $('bulk-preview-btn').addEventListener('click', function() {
+            const res = parseBulkCSVClient($('bulk-csv').value);
+            parsedBulkValidRows = res.rows.filter(r => r.valid).map(r => ({
+                username: r.username, password: r.password, displayName: r.displayName, role: r.role,
+            }));
+            $('bulk-summary').textContent =
+                'معتبر: ' + i18n.toPersianDigits(res.validCount) +
+                ' | نامعتبر/تکراری: ' + i18n.toPersianDigits(res.invalidCount);
+            const tbody = $('bulk-preview-tbody');
+            tbody.replaceChildren();
+            res.rows.forEach(function(row) {
+                const tr = document.createElement('tr');
+                const c1 = document.createElement('td'); c1.textContent = i18n.toPersianDigits(row.line);
+                const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = row.username || '—';
+                const c3 = document.createElement('td'); c3.textContent = row.displayName || '—';
+                const c4 = document.createElement('td'); c4.textContent = (ROLE_LABELS[row.role] || {}).text || row.role || '—';
+                const c5 = document.createElement('td');
+                c5.appendChild(makePill(row.valid ? 'معتبر' : (row.error || 'خطا'), row.valid ? 'is-green' : 'is-red'));
+                tr.append(c1, c2, c3, c4, c5);
+                tbody.appendChild(tr);
+            });
+            $('bulk-preview-wrap').classList.remove('invisible');
+            $('bulk-commit-btn').disabled = res.validCount === 0;
         });
         $('bulk-commit-btn').addEventListener('click', async function() {
             const targetClasses = [];
@@ -1293,7 +1356,7 @@
             });
             try {
                 const res = await api('POST', '/admin/api/users/bulk-import', {
-                    csv: $('bulk-csv').value,
+                    rows: parsedBulkValidRows,
                     classes: targetClasses,
                 });
                 showToast(i18n.toPersianDigits(res.imported) + ' کاربر با موفقیت ثبت و همگام‌سازی شدند.', 'success');

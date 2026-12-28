@@ -1,0 +1,11 @@
+{
+  "name": "فَست‌روم — سامانه جلسات و آموزش آنلاین",
+  "short_name": "فَست‌روم",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e1116",
+  "theme_color": "#0d9488",
+  "description": "پلتفرم سبک برگزاری کلاس، وبینار و جلسه آنلاین فارسی"
+}

@@ -1,6 +1,7 @@
 package rtpconn
 
 import (
+	"bytes"
 	crand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -2219,8 +2220,32 @@ func (c *webClient) write(m clientMessage) error {
 	}
 }
 
+var broadcastBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func marshalBroadcastMessage(m clientMessage) ([]byte, error) {
+	buf := broadcastBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer broadcastBufPool.Put(buf)
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
+		return nil, err
+	}
+	raw := buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out, nil
+}
+
 func broadcast(cs []group.Client, m clientMessage) error {
-	b, err := json.Marshal(m)
+	b, err := marshalBroadcastMessage(m)
 	if err != nil {
 		return err
 	}
