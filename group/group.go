@@ -841,6 +841,7 @@ func DelClient(c Client) {
 	g.mu.Unlock()
 
 	c.Joined(g.Name(), "leave")
+	RevokeSlidesToken(c.Id())
 	if !slices.Contains(c.Permissions(), "system") && OnClientEvent != nil {
 		OnClientEvent("leave", g.Name(), c.Id(), c.Username(), c.Permissions())
 	}

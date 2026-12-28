@@ -82,6 +82,8 @@
         const pairs = [
             ['room-menu-btn', 'room-menu-dropdown'],
             ['chat-menu-btn', 'chat-menu-dropdown'],
+            ['tools-menu-btn', 'tools-menu-dropdown'],
+            ['reaction-btn', 'reaction-popover'],
         ];
         pairs.forEach(function(pair) {
             const btn = document.getElementById(pair[0]);
@@ -282,6 +284,15 @@
         // Dropdowns
         bindDropdown('room-menu-btn', 'room-menu-dropdown');
         bindDropdown('chat-menu-btn', 'chat-menu-dropdown');
+        bindDropdown('tools-menu-btn', 'tools-menu-dropdown');
+        const toolsDrop = document.getElementById('tools-menu-dropdown');
+        if (toolsDrop) {
+            toolsDrop.addEventListener('click', function(e) {
+                const target = /** @type {HTMLElement} */(e.target);
+                if (target.closest && target.closest('.sr-dropdown-item'))
+                    closeAllDropdowns();
+            });
+        }
         document.addEventListener('click', closeAllDropdowns);
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {

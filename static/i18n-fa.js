@@ -114,6 +114,7 @@
         'this username is taken': 'این نام کاربری قبلاً رزرو شده است.',
         'invalid username': 'نام واردشده مجاز نیست (از / یا \\ یا نقطه در ابتدای نام استفاده نکنید).',
         'already recording': 'ضبط جلسه هم‌اکنون فعال است.',
+        'write to disk: no usable tracks found': 'برای ضبط روی سرور، ابتدا میکروفون، وبکم، اشتراک صفحه یا «ضبط تصویری تخته» را فعال کنید.',
         'permission denied': 'دسترسی ارائه شما غیرفعال شد.',
         'kicked out': 'شما از اتاق اخراج شدید.',
         'you have been kicked out': 'شما از اتاق اخراج شدید.',
@@ -186,6 +187,8 @@
         // Pattern: Socket error / couldn't connect
         if (/socket error/i.test(s) || /couldn't connect/i.test(s))
             return 'خطا در برقراری ارتباط با سرور.';
+        if (/no usable tracks found/i.test(s))
+            return 'برای ضبط روی سرور، ابتدا میکروفون، وبکم، اشتراک صفحه یا «ضبط تصویری تخته» را فعال کنید.';
         if (/404|not found/i.test(s))
             return 'مورد درخواستی یافت نشد.';
         if (/401|unauthori[sz]ed/i.test(s))

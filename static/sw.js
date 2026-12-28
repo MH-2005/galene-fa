@@ -3,7 +3,7 @@
 
 'use strict';
 
-const CACHE_NAME = 'fastroom-shell-v1';
+const CACHE_NAME = 'fastroom-shell-v2';
 const SHELL_ASSETS = [
     '/common.css',
     '/skyroom.css',
@@ -21,6 +21,7 @@ const BYPASS_PREFIXES = [
     '/galene-api/',
     '/admin/api/',
     '/recordings/',
+    '/slides/',
     '/metrics',
     '/branding.json',
     '/public-groups.json',

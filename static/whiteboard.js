@@ -13,6 +13,56 @@
     const BG_WHITE = '#ffffff';
     const BG_BOARD = '#18362a';
     const MAX_UNDO = 40;
+    const MAX_SLIDE_DECK = 60;
+    const MAX_SLIDE_UPLOAD_BYTES = 25 * 1024 * 1024;
+    const SLIDE_URL_RE = /^\/slides\/[a-zA-Z0-9_-]{2,48}\/[a-f0-9]{32}\/slide-[0-9]{3}\.png$/;
+
+    /** @type {Map<string, HTMLImageElement>} */
+    const slideImageCache = new Map();
+    /** @type {HTMLCanvasElement|null} */
+    let scratchCanvas = null;
+    /** @type {CanvasRenderingContext2D|null} */
+    let scratchCtx = null;
+
+    function isValidSlideUrl(url) {
+        return typeof url === 'string' && SLIDE_URL_RE.test(url);
+    }
+
+    function getSlideImage(url) {
+        if (!isValidSlideUrl(url))
+            return null;
+        const cached = slideImageCache.get(url);
+        if (cached) {
+            return cached.complete && cached.naturalWidth > 0 ? cached : null;
+        }
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = function() {
+            const cur = slides[slideIndex];
+            if (cur && cur.bgImageUrl === url)
+                renderCurrentSlide(activeStroke);
+        };
+        img.src = url;
+        if (slideImageCache.size >= 120) {
+            const oldestKey = slideImageCache.keys().next().value;
+            if (oldestKey) slideImageCache.delete(oldestKey);
+        }
+        slideImageCache.set(url, img);
+        return null;
+    }
+
+    function drawContainImage(targetCtx, img) {
+        const iw = img.naturalWidth || img.width;
+        const ih = img.naturalHeight || img.height;
+        if (!iw || !ih)
+            return;
+        const scale = Math.min(CANVAS_W / iw, CANVAS_H / ih);
+        const dw = iw * scale;
+        const dh = ih * scale;
+        const dx = (CANVAS_W - dw) / 2;
+        const dy = (CANVAS_H - dh) / 2;
+        targetCtx.drawImage(img, dx, dy, dw, dh);
+    }
 
     /** @type {HTMLCanvasElement|null} */
     let canvas = null;
@@ -38,11 +88,11 @@
     let isReadOnly = false;
     let keepaliveTick = 0;
 
-    /** @type {Array<{ bg: string, committedCanvas: HTMLCanvasElement, committedCtx: CanvasRenderingContext2D, baseCanvas: HTMLCanvasElement, baseCtx: CanvasRenderingContext2D, commands: Array<any>, redo: Array<any> }>} */
+    /** @type {Array<{ bg: string, bgImageUrl: string|null, committedCanvas: HTMLCanvasElement, committedCtx: CanvasRenderingContext2D, baseCanvas: HTMLCanvasElement, baseCtx: CanvasRenderingContext2D, commands: Array<any>, redo: Array<any> }>} */
     let slides = [];
     let slideIndex = 0;
 
-    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void }} */
+    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void, onUploadSlides?: (file: File) => Promise<{ deckId?: string, slides?: Array<string>, name?: string }|null> }} */
     let callbacks = {};
 
     function emitVector(evt) {
@@ -74,11 +124,12 @@
         return { canvas: c, ctx: context };
     }
 
-    function newSlide(bg) {
+    function newSlide(bg, bgImageUrl) {
         const committed = makeLayer();
         const base = makeLayer();
         return {
             bg: bg || BG_WHITE,
+            bgImageUrl: isValidSlideUrl(bgImageUrl) ? bgImageUrl : null,
             committedCanvas: committed.canvas,
             committedCtx: /** @type {CanvasRenderingContext2D} */(committed.ctx),
             baseCanvas: base.canvas,
@@ -160,7 +211,7 @@
         }
     }
 
-    // O(1) composite on every pointermove: background + cached baseCanvas + optional activeStroke
+    // O(1) composite on every pointermove: background + optional slide image + cached baseCanvas + activeStroke
     function renderCurrentSlide(pendingStroke) {
         const slide = slides[slideIndex];
         if (!slide || !ctx)
@@ -170,27 +221,28 @@
         ctx.globalAlpha = 1;
         ctx.fillStyle = slide.bg;
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        if (slide.bgImageUrl) {
+            const bgImg = getSlideImage(slide.bgImageUrl);
+            if (bgImg)
+                drawContainImage(ctx, bgImg);
+        }
         if (pendingStroke && pendingStroke.tool === 'eraser') {
-            // Preview transparent erase on top of a quick scratch copy via live baseCanvas swap
-            ctx.drawImage(slide.baseCanvas, 0, 0);
-            ctx.restore();
-            ctx.save();
-            ctx.strokeStyle = slide.bg;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            ctx.lineWidth = Math.max(12, pendingStroke.size * 4);
-            ctx.beginPath();
-            ctx.moveTo(pendingStroke.points[0][0], pendingStroke.points[0][1]);
-            if (pendingStroke.points.length === 1) {
-                ctx.lineTo(pendingStroke.points[0][0] + 0.1, pendingStroke.points[0][1] + 0.1);
-            } else {
-                for (let i = 1; i < pendingStroke.points.length; i++) {
-                    ctx.lineTo(pendingStroke.points[i][0], pendingStroke.points[i][1]);
-                }
+            if (!scratchCanvas) {
+                const layer = makeLayer();
+                scratchCanvas = layer.canvas;
+                scratchCtx = layer.ctx;
             }
-            ctx.stroke();
-            ctx.restore();
-            return;
+            if (scratchCtx && scratchCanvas) {
+                scratchCtx.save();
+                scratchCtx.globalCompositeOperation = 'source-over';
+                scratchCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+                scratchCtx.drawImage(slide.baseCanvas, 0, 0);
+                scratchCtx.restore();
+                drawCommand(scratchCtx, pendingStroke);
+                ctx.drawImage(scratchCanvas, 0, 0);
+                ctx.restore();
+                return;
+            }
         }
         ctx.drawImage(slide.baseCanvas, 0, 0);
         ctx.restore();
@@ -424,7 +476,33 @@
         slideIndex = idx;
         renderCurrentSlide(null);
         if (!fromRemote)
-            emitVector({ action: 'slide', slideIndex: slideIndex });
+            emitVector({ action: 'slide', slideIndex: slideIndex, bgImageUrl: slides[slideIndex].bgImageUrl || '' });
+        syncToolbar();
+    }
+
+    function loadDeck(urls, deckId, fromRemote) {
+        const valid = (Array.isArray(urls) ? urls : []).filter(isValidSlideUrl).slice(0, MAX_SLIDE_DECK);
+        if (valid.length === 0)
+            return;
+        removeInlineTextInput();
+        slides = valid.map(function(u) { return newSlide(BG_WHITE, u); });
+        slideIndex = 0;
+        // Preload first 2 slides immediately for crisp presentation start
+        getSlideImage(valid[0]);
+        if (valid.length > 1)
+            getSlideImage(valid[1]);
+        renderCurrentSlide(null);
+        if (!fromRemote) {
+            if (!isReadOnly && !isVectorSharing)
+                isVectorSharing = true;
+            emitVector({
+                action: 'deck',
+                deckId: deckId || '',
+                slides: valid,
+                slideIndex: 0,
+                bg: BG_WHITE,
+            });
+        }
         syncToolbar();
     }
 
@@ -566,6 +644,7 @@
             action: 'open',
             slideIndex: slideIndex,
             bg: slide ? slide.bg : BG_WHITE,
+            bgImageUrl: slide && slide.bgImageUrl ? slide.bgImageUrl : '',
             slidesCount: slides.length,
         };
         if (slide && slide.commands.length > 0 && slide.commands.length <= MAX_UNDO) {
@@ -600,6 +679,10 @@
         }
         isReadOnly = true;
         open();
+        if (evt.action === 'deck' && Array.isArray(evt.slides)) {
+            loadDeck(evt.slides, evt.deckId, true);
+            return;
+        }
         if (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < 100) {
             while (evt.slideIndex >= slides.length)
                 slides.push(newSlide(BG_WHITE));
@@ -611,6 +694,10 @@
         if (evt.action === 'open') {
             if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
                 slide.bg = evt.bg;
+            if (isValidSlideUrl(evt.bgImageUrl))
+                slide.bgImageUrl = evt.bgImageUrl;
+            else if (evt.bgImageUrl === '')
+                slide.bgImageUrl = null;
             if (Array.isArray(evt.commands) && evt.commands.length > 0 && evt.commands.length <= MAX_UNDO) {
                 slide.commands = evt.commands.slice();
                 slide.redo = [];
@@ -650,6 +737,8 @@
             renderCurrentSlide(null);
             syncToolbar();
         } else if (evt.action === 'slide') {
+            if (isValidSlideUrl(evt.bgImageUrl))
+                slide.bgImageUrl = evt.bgImageUrl;
             renderCurrentSlide(null);
             syncToolbar();
         }
@@ -765,6 +854,14 @@
         bind('wb-next-slide', function() { if (!isReadOnly) loadSlide(slideIndex + 1, false); });
         bind('wb-add-slide', function() { if (!isReadOnly) addSlide(false); });
         bind('wb-download', downloadPNG);
+        const uploadBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-upload-slides-btn'));
+        const uploadInput = /** @type {HTMLInputElement|null} */(document.getElementById('wb-slides-input'));
+        if (uploadBtn && uploadInput) {
+            uploadBtn.addEventListener('click', function() {
+                if (isReadOnly) return;
+                uploadInput.click();
+            });
+        }
         bind('wb-share-btn', function() {
             if (isReadOnly) return;
             if (isVectorSharing)
@@ -790,6 +887,41 @@
         syncToolbar();
     }
 
+    async function uploadSlideFile(file) {
+        if (!file || isReadOnly)
+            return;
+        const lower = (file.name || '').toLowerCase();
+        if (!lower.endsWith('.pdf') && !lower.endsWith('.pptx') && !lower.endsWith('.ppt')) {
+            reportError('فقط فایل‌های PDF، PPTX و PPT پشتیبانی می‌شوند.');
+            return;
+        }
+        if (file.size > MAX_SLIDE_UPLOAD_BYTES) {
+            reportError('حجم فایل نباید بیشتر از ۲۵ مگابایت باشد.');
+            return;
+        }
+        if (!callbacks.onUploadSlides) {
+            reportError('قابلیت بارگذاری اسلاید فعال نیست.');
+            return;
+        }
+        const uploadBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-upload-slides-btn'));
+        const labelEl = uploadBtn ? uploadBtn.querySelector('span') : null;
+        const prevText = labelEl ? labelEl.textContent : '';
+        if (uploadBtn) uploadBtn.disabled = true;
+        if (labelEl) labelEl.textContent = 'در حال تبدیل...';
+        try {
+            const res = await callbacks.onUploadSlides(file);
+            if (res && Array.isArray(res.slides) && res.slides.length > 0) {
+                open(true);
+                loadDeck(res.slides, res.deckId || '', false);
+            }
+        } catch (err) {
+            reportError(err);
+        } finally {
+            if (uploadBtn) uploadBtn.disabled = false;
+            if (labelEl) labelEl.textContent = prevText || 'PDF / اسلاید';
+        }
+    }
+
     window['SkyroomWhiteboard'] = {
         init: init,
         open: open,
@@ -800,6 +932,12 @@
         startVectorShare: startVectorShare,
         stopVectorShare: stopVectorShare,
         applyRemoteEvent: applyRemoteEvent,
+        loadDeck: loadDeck,
+        uploadSlideFile: uploadSlideFile,
+        openUploadDialog: function() {
+            const inp = /** @type {HTMLInputElement|null} */(document.getElementById('wb-slides-input'));
+            if (inp && !isReadOnly) inp.click();
+        },
         setReadOnly: function(v) { isReadOnly = !!v; syncToolbar(); },
         startShare: startShare,
         stopShare: stopShare,

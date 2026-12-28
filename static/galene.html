@@ -157,22 +157,10 @@
             <span class="sr-tool-label">تخته سفید</span>
           </button>
 
-          <!-- Media Player (op & present; native file playback) -->
-          <button id="mediabutton" type="button" class="sr-tool-btn invisible" title="پخش فایل صوتی یا تصویری">
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play-media"></use></svg>
-            <span class="sr-tool-label">پخش مدیا</span>
-          </button>
-
           <!-- Record Session (op + record permission only — saves on server) -->
           <button id="recordbutton" type="button" class="sr-tool-btn invisible" title="ضبط جلسه روی سرور">
             <svg class="icon" aria-hidden="true"><use id="record-icon" href="/icons.svg#icon-record"></use></svg>
             <span id="record-label" class="sr-tool-label">ضبط</span>
-          </button>
-
-          <!-- Optional Local Browser Recording (zero server load) -->
-          <button id="local-rec-btn" type="button" class="sr-tool-btn invisible" title="ضبط محلی روی سیستم شما (بدون فشار روی سرور)">
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
-            <span id="local-rec-label" class="sr-tool-label">ضبط محلی</span>
           </button>
 
           <!-- Live Reaction Popover -->
@@ -180,7 +168,7 @@
             <button id="reaction-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="واکنش زنده" aria-label="واکنش زنده" aria-haspopup="true" aria-expanded="false" aria-controls="reaction-popover">
               <span aria-hidden="true">👍</span>
             </button>
-            <div id="reaction-popover" class="sr-dropdown sr-reaction-popover invisible" role="menu" aria-label="ارسال واکنش">
+            <div id="reaction-popover" class="sr-dropdown sr-dropdown-end sr-reaction-popover invisible" role="menu" aria-label="ارسال واکنش">
               <button type="button" class="sr-react-opt" data-emoji="👍" aria-label="تایید">👍</button>
               <button type="button" class="sr-react-opt" data-emoji="👏" aria-label="تشویق">👏</button>
               <button type="button" class="sr-react-opt" data-emoji="❤️" aria-label="لایک">❤️</button>
@@ -189,25 +177,59 @@
             </div>
           </div>
 
-          <!-- Quick Poll (op & present) -->
-          <button id="poll-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="نظرسنجی زنده" aria-label="نظرسنجی زنده">
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
-          </button>
+          <!-- Secondary Tools Dropdown (keeps header uncluttered at all widths) -->
+          <div class="sr-menu-wrap">
+            <button id="tools-menu-btn" type="button" class="sr-tool-btn" title="سایر ابزارها" aria-label="سایر ابزارها" aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu-dropdown">
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-layout-tabs"></use></svg>
+              <span class="sr-tool-label">ابزارها</span>
+              <svg class="icon icon-sm sr-hide-mobile" aria-hidden="true"><use href="/icons.svg#icon-chevron-down"></use></svg>
+            </button>
+            <div id="tools-menu-dropdown" class="sr-dropdown sr-dropdown-end invisible" role="menu" aria-label="ابزارهای جلسه">
+              <!-- Slides Upload (PDF / PowerPoint — op & present) -->
+              <button id="slides-upload-btn" type="button" class="sr-dropdown-item invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-upload"></use></svg>
+                <span>بارگذاری PDF / PowerPoint</span>
+              </button>
 
-          <!-- Independent Q&A Panel -->
-          <button id="qa-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="پرسش و پاسخ" aria-label="پرسش و پاسخ">
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info"></use></svg>
-          </button>
+              <!-- Media Player (op & present; native file playback) -->
+              <button id="mediabutton" type="button" class="sr-dropdown-item invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-play-media"></use></svg>
+                <span>پخش فایل صوتی / تصویری</span>
+              </button>
 
-          <!-- Active Speaker Limiting Toggle -->
-          <button id="active-speaker-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="محدودسازی خودکار به سخنران فعال" aria-label="حالت سخنران فعال" aria-pressed="false">
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
-          </button>
+              <!-- Optional Local Browser Recording (zero server load) -->
+              <button id="local-rec-btn" type="button" class="sr-dropdown-item invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+                <span id="local-rec-label">ضبط محلی</span>
+              </button>
 
-          <!-- Audio-Only Data Saver Mode -->
-          <button id="audio-only-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="حالت صرفه‌جویی (فقط صدا)" aria-label="حالت فقط صدا" aria-pressed="false">
-            <svg class="icon" aria-hidden="true"><use id="audio-only-icon" href="/icons.svg#icon-volume-2"></use></svg>
-          </button>
+              <!-- Quick Poll (op & present) -->
+              <button id="poll-btn" type="button" class="sr-dropdown-item invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+                <span>نظرسنجی زنده</span>
+              </button>
+
+              <!-- Independent Q&A Panel -->
+              <button id="qa-btn" type="button" class="sr-dropdown-item invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-info"></use></svg>
+                <span>پرسش و پاسخ</span>
+              </button>
+
+              <div class="sr-dropdown-sep"></div>
+
+              <!-- Active Speaker Limiting Toggle -->
+              <button id="active-speaker-btn" type="button" class="sr-dropdown-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+                <span>حالت سخنران فعال</span>
+              </button>
+
+              <!-- Audio-Only Data Saver Mode -->
+              <button id="audio-only-btn" type="button" class="sr-dropdown-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use id="audio-only-icon" href="/icons.svg#icon-volume-2"></use></svg>
+                <span>حالت صرفه‌جویی (فقط صدا)</span>
+              </button>
+            </div>
+          </div>
         </nav>
 
         <!-- End (RTL Left): Layout & Fullscreen Toggles -->
@@ -439,6 +461,11 @@
                 <span class="sr-tool-sep" aria-hidden="true"></span>
 
                 <div class="sr-wb-group">
+                  <input id="wb-slides-input" type="file" accept=".pdf,.pptx,.ppt" class="sr-visually-hidden"/>
+                  <button id="wb-upload-slides-btn" type="button" class="btn btn-sm btn-ghost" title="بارگذاری فایل PDF یا PowerPoint">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-upload"></use></svg>
+                    <span>PDF / اسلاید</span>
+                  </button>
                   <button id="wb-download" type="button" class="sr-tool-btn sr-tool-btn-icon" title="دانلود تصویر PNG">
                     <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
                   </button>

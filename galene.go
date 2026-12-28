@@ -181,6 +181,7 @@ func main() {
 			go func() {
 				group.Update()
 				token.Expire()
+				webserver.CleanupExpiredSlides()
 			}()
 		case <-slowTicker.C:
 			go relayTest()

@@ -59,6 +59,8 @@ func Serve(address string, dataDir string) error {
 				"/recordings/", http.StatusPermanentRedirect)
 		})
 	http.HandleFunc("/recordings/", recordingsHandler)
+	initSlidesDir(dataDir)
+	http.HandleFunc("/slides/", slidesHandler)
 	http.HandleFunc("/ws", wsHandler)
 	http.HandleFunc("/public-groups.json", publicHandler)
 	http.HandleFunc("/galene-api/", apiHandler)

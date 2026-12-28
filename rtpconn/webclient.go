@@ -143,6 +143,7 @@ type clientMessage struct {
 	Token            string                   `json:"token,omitempty"`
 	Privileged       bool                     `json:"privileged,omitempty"`
 	Permissions      []string                 `json:"permissions,omitempty"`
+	SlidesToken      string                   `json:"slidesToken,omitempty"`
 	Status           *group.Status            `json:"status,omitempty"`
 	Data             map[string]interface{}   `json:"data,omitempty"`
 	Group            string                   `json:"group,omitempty"`
@@ -1196,14 +1197,21 @@ func handleAction(c *webClient, a any) error {
 				data = g.Data()
 			}
 		}
-		perms := append([]string(nil), c.permissions...)
+		perms := c.Permissions()
 		username := c.username
+		var slidesTok string
+		if a.group != "" && (slices.Contains(perms, "present") || slices.Contains(perms, "op")) {
+			slidesTok = group.IssueSlidesToken(a.group, c.id)
+		} else {
+			group.RevokeSlidesToken(c.id)
+		}
 		err := c.write(clientMessage{
 			Type:             "joined",
 			Kind:             a.kind,
 			Group:            a.group,
 			Username:         &username,
 			Permissions:      perms,
+			SlidesToken:      slidesTok,
 			Status:           status,
 			Data:             data,
 			RTCConfiguration: ice.ICEConfiguration(),
@@ -1267,16 +1275,23 @@ func handleAction(c *webClient, a any) error {
 		perms := c.Permissions()
 		status := g.Status(true, nil)
 		username := c.username
+		var slidesTok string
+		if slices.Contains(perms, "present") || slices.Contains(perms, "op") {
+			slidesTok = group.IssueSlidesToken(g.Name(), c.id)
+		} else {
+			group.RevokeSlidesToken(c.id)
+		}
 		c.write(clientMessage{
 			Type:             "joined",
 			Kind:             "change",
 			Group:            g.Name(),
 			Username:         &username,
 			Permissions:      perms,
+			SlidesToken:      slidesTok,
 			Status:           &status,
 			RTCConfiguration: ice.ICEConfiguration(),
 		})
-		if !slices.Contains(c.permissions, "present") {
+		if !slices.Contains(perms, "present") {
 			up := getUpConns(c)
 			for _, u := range up {
 				err := delUpConn(
@@ -1641,7 +1656,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			Source:     m.Source,
 			Dest:       m.Dest,
 			Username:   m.Username,
-			Privileged: slices.Contains(c.permissions, "op"),
+			Privileged: slices.Contains(perms, "op"),
 			Time:       now.Format(time.RFC3339),
 			Kind:       m.Kind,
 			NoEcho:     m.NoEcho,

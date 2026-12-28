@@ -800,6 +800,7 @@ function setButtonsVisibility() {
     setVisibility('webcambutton', !!connected && canPresent);
     setVisibility('sharebutton', !!connected && canShare);
     setVisibility('whiteboardbutton', !!connected && canPresent);
+    setVisibility('slides-upload-btn', !!connected && canPresent);
     setVisibility('mediabutton', !!connected && canPresent && canFile());
     setVisibility('recordbutton', !!connected && canRecord);
     setVisibility('local-rec-btn', !!connected && (isOp || canPresent) && typeof window.MediaRecorder === 'function');
@@ -1077,6 +1078,22 @@ document.getElementById('recordbutton').onclick = function(e) {
     if(!serverConnection || !serverConnection.socket)
         return;
     let recording = SR_CORE.isRecordingActive(serverConnection.users);
+    if(!recording) {
+        let hasTrack = false;
+        let checkMap = function(map) {
+            for(let id in map) {
+                let st = map[id] && map[id].stream;
+                if(st && st.getTracks && st.getTracks().some(function(t) { return t.readyState === 'live'; }))
+                    return true;
+            }
+            return false;
+        };
+        hasTrack = checkMap(serverConnection.up) || checkMap(serverConnection.down);
+        if(!hasTrack) {
+            displayWarning('برای ضبط روی سرور، ابتدا میکروفون، وبکم، اشتراک صفحه یا «ضبط تصویری تخته» را فعال کنید.');
+            return;
+        }
+    }
     serverConnection.groupAction(recording ? 'unrecord' : 'record');
 };
 
@@ -2245,7 +2262,7 @@ function addCustomControls(media, container, c, toponly) {
         topcontrols.id = 'topcontrols-' + c.localId;
         container.appendChild(topcontrols);
     }
-    registerControlHandlers(c.localId, media, container);
+    registerControlHandlers(c.localId, media, container, c);
 }
 
 /**
@@ -2276,8 +2293,10 @@ function setVolumeButton(muted, button, slider) {
  * @param {string} localId
  * @param {HTMLVideoElement} media
  * @param {HTMLElement} container
+ * @param {Stream} [streamObj]
  */
-function registerControlHandlers(localId, media, container) {
+function registerControlHandlers(localId, media, container, streamObj) {
+    let c = streamObj || (serverConnection && serverConnection.findByLocalId(localId));
     let play = getVideoButton(container, 'video-play');
     if(play) {
         play.onclick = function(event) {
@@ -2372,7 +2391,7 @@ function registerControlHandlers(localId, media, container) {
         }
     }
 
-    if(!c.up && c.label === 'camera' && typeof IntersectionObserver !== 'undefined') {
+    if(c && !c.up && c.label === 'camera' && typeof IntersectionObserver !== 'undefined') {
         if(!peerVisibilityObserver) {
             peerVisibilityObserver = new IntersectionObserver(function(entries) {
                 entries.forEach(function(entry) {
@@ -5161,15 +5180,12 @@ function displayError(message, level) {
     let text = SR_I18N ? SR_I18N.translateError(message) : String(message);
     if(!level)
         level = "error";
-    let position = 'center';
-    let gravity = 'top';
+    let position = 'left';
+    let gravity = 'bottom';
 
     switch(level) {
     case "info":
     case "success":
-        position = 'left';
-        gravity = 'bottom';
-        break;
     case "warning":
         break;
     case "kicked":
@@ -5771,6 +5787,7 @@ function setAudioOnlyMode(enabled) {
     if(btn) {
         btn.classList.toggle('is-active', audioOnlyMode);
         btn.setAttribute('aria-pressed', audioOnlyMode ? 'true' : 'false');
+        btn.setAttribute('aria-checked', audioOnlyMode ? 'true' : 'false');
     }
     if(icon)
         icon.setAttribute('href', audioOnlyMode ? '/icons.svg#icon-volume-x' : '/icons.svg#icon-volume-2');
@@ -5821,8 +5838,13 @@ let reactPop = document.getElementById('reaction-popover');
 if(reactBtn && reactPop) {
     reactBtn.addEventListener('click', function(e) {
         e.stopPropagation();
-        let hidden = reactPop.classList.toggle('invisible');
-        reactBtn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+        let wasHidden = reactPop.classList.contains('invisible');
+        if(SR_SHELL && typeof SR_SHELL.closeAllDropdowns === 'function')
+            SR_SHELL.closeAllDropdowns();
+        if(wasHidden) {
+            reactPop.classList.remove('invisible');
+            reactBtn.setAttribute('aria-expanded', 'true');
+        }
     });
     reactPop.querySelectorAll('.sr-react-opt').forEach(function(opt) {
         opt.addEventListener('click', function() {
@@ -6180,6 +6202,7 @@ if(activeSpeakerBtn) {
         activeSpeakerLimit = !activeSpeakerLimit;
         activeSpeakerBtn.classList.toggle('is-active', activeSpeakerLimit);
         activeSpeakerBtn.setAttribute('aria-pressed', activeSpeakerLimit ? 'true' : 'false');
+        activeSpeakerBtn.setAttribute('aria-checked', activeSpeakerLimit ? 'true' : 'false');
         if(serverConnection && serverConnection.socket)
             reconsiderDownRate();
         displaySuccess(activeSpeakerLimit
@@ -6246,6 +6269,27 @@ function renderQAList() {
     });
 }
 const qaBtn = document.getElementById('qa-btn');
+const slidesUploadBtn = document.getElementById('slides-upload-btn');
+const slidesFileInput = /** @type {HTMLInputElement|null} */(document.getElementById('wb-slides-input'));
+if(slidesUploadBtn && slidesFileInput) {
+    slidesUploadBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        // Trigger file input synchronously to preserve user gesture across browsers
+        slidesFileInput.click();
+    });
+}
+if(slidesFileInput) {
+    slidesFileInput.addEventListener('change', async function() {
+        const file = slidesFileInput.files && slidesFileInput.files[0];
+        slidesFileInput.value = '';
+        if(!file) return;
+        const wb = await ensureWhiteboardLoaded();
+        if(!wb) return;
+        wb.open(true);
+        if(typeof wb.uploadSlideFile === 'function')
+            await wb.uploadSlideFile(file);
+    });
+}
 const qaModal = document.getElementById('qa-modal');
 if(qaBtn && qaModal) {
     qaBtn.addEventListener('click', function() {
@@ -6288,6 +6332,26 @@ function initWhiteboardInstance() {
         onVectorEvent: function(evt) {
             if(serverConnection && serverConnection.socket)
                 serverConnection.userMessage('wbvec', '', evt, true);
+        },
+        onUploadSlides: async function(file) {
+            if(!serverConnection || !serverConnection.slidesToken || !group) {
+                throw new Error('دسترسی بارگذاری اسلاید در این اتاق فعال نیست.');
+            }
+            const form = new FormData();
+            form.append('file', file);
+            const url = '/slides/' + group.split('/').map(encodeURIComponent).join('/');
+            const resp = await fetch(url, {
+                method: 'POST',
+                headers: { 'X-Slides-Token': serverConnection.slidesToken },
+                body: form,
+            });
+            let data = null;
+            try { data = await resp.json(); } catch(e) { /* ignore */ }
+            if(!resp.ok || !data || !data.ok) {
+                throw new Error((data && data.error) || 'بارگذاری یا تبدیل فایل ناموفق بود.');
+            }
+            displaySuccess(`تعداد ${SR_I18N.toPersianDigits(data.count || data.slides.length)} اسلاید با موفقیت آماده شد.`);
+            return data;
         },
         onStartShare: async function(stream) {
             let c = newUpStream();
