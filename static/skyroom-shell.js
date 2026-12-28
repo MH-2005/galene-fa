@@ -289,6 +289,8 @@
                 closeModal('settings-modal');
                 closeModal('stats-modal');
                 closeModal('close-room-modal');
+                closeModal('poll-modal');
+                closeModal('qa-modal');
             }
         });
 

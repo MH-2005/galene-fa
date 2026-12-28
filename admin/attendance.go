@@ -43,19 +43,29 @@ func (m *Manager) attendanceWALPath() string {
 }
 
 func (m *Manager) loadAttendance() error {
+	seen := make(map[string]bool)
+	addUnique := func(r AttendanceRecord) {
+		k := r.Group + "\x00" + r.ClientID + "\x00" + r.JoinedAt.UTC().Format(time.RFC3339Nano)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		r.Active = false
+		m.attendance = append(m.attendance, r)
+	}
+
 	b, err := os.ReadFile(m.attendancePath())
 	if err == nil {
 		var af attendanceFile
 		if json.Unmarshal(b, &af) == nil {
 			for _, r := range af.Records {
-				r.Active = false
-				m.attendance = append(m.attendance, r)
+				addUnique(r)
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// Replay any append-only WAL entries written after the last snapshot
+	// Replay any append-only WAL entries written after the last snapshot (deduplicated)
 	if wb, werr := os.ReadFile(m.attendanceWALPath()); werr == nil && len(wb) > 0 {
 		for _, line := range strings.Split(string(wb), "\n") {
 			line = strings.TrimSpace(line)
@@ -64,8 +74,7 @@ func (m *Manager) loadAttendance() error {
 			}
 			var r AttendanceRecord
 			if json.Unmarshal([]byte(line), &r) == nil {
-				r.Active = false
-				m.attendance = append(m.attendance, r)
+				addUnique(r)
 			}
 		}
 	}

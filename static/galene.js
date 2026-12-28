@@ -5888,12 +5888,11 @@ function stopLocalRecording() {
     let lbl = document.getElementById('local-rec-label');
     if(localMediaRecorder && localMediaRecorder.state !== 'inactive') {
         try { localMediaRecorder.stop(); } catch(e) { /* ignore */ }
-    }
-    if(localRecAudioCtx) {
+    } else if(localRecAudioCtx) {
         try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
         localRecAudioCtx = null;
+        localRecStream = null;
     }
-    localRecStream = null;
     if(btn) btn.classList.remove('is-active');
     if(lbl) lbl.textContent = 'ضبط محلی';
 }
@@ -6010,6 +6009,11 @@ function startLocalRecording() {
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             displaySuccess('فایل ضبط محلی روی سیستم شما ذخیره شد.');
         }
+        if(localRecAudioCtx) {
+            try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
+            localRecAudioCtx = null;
+        }
+        localRecStream = null;
         localMediaRecorder = null;
     };
     localMediaRecorder = rec;

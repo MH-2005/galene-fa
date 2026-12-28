@@ -58,20 +58,23 @@ self.addEventListener('fetch', function(event) {
             return;
     }
 
-    // Cache-first for immutable-ish font/icon/css/js shell assets, network-first for HTML
+    // Cache-first for immutable font/icon assets; stale-while-revalidate for JS/CSS shell assets
     const isShell = SHELL_ASSETS.indexOf(url.pathname) >= 0;
     if (isShell) {
+        const isStaticImmutable = url.pathname.endsWith('.woff2') || url.pathname === '/icons.svg';
         event.respondWith(
             caches.match(req).then(function(cached) {
-                if (cached)
-                    return cached;
-                return fetch(req).then(function(resp) {
+                const networkFetch = fetch(req).then(function(resp) {
                     if (resp && resp.ok) {
                         const copy = resp.clone();
                         caches.open(CACHE_NAME).then(function(c) { c.put(req, copy); });
                     }
                     return resp;
-                });
+                }).catch(function() { return cached; });
+
+                if (isStaticImmutable && cached)
+                    return cached;
+                return cached ? (event.waitUntil(networkFetch), cached) : networkFetch;
             })
         );
     }
