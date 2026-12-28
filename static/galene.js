@@ -1017,7 +1017,7 @@ document.getElementById('webcambutton').onclick = async function(e) {
     let hasVideo = !!(cam && cam.stream && cam.stream.getVideoTracks().length > 0);
     if(!cam) {
         desiredCamVideo = true;
-        let audioOn = desiredCamAudio || !getSettings().localMute;
+        let audioOn = desiredCamAudio;
         await addLocalMedia(null, { forceVideo: true, forceAudio: audioOn });
         syncMediaToolbarState();
         return;
@@ -1741,8 +1741,12 @@ async function replaceUpStreams(label) {
  */
 function replaceCameraStream() {
     let c = findUpMedia('camera');
-    if(c)
-        addLocalMedia(c.localId);
+    if(c && c.stream) {
+        addLocalMedia(c.localId, {
+            forceAudio: c.stream.getAudioTracks().length > 0,
+            forceVideo: c.stream.getVideoTracks().length > 0,
+        });
+    }
 }
 
 /**
@@ -1757,9 +1761,9 @@ async function addLocalMedia(localId, opts) {
     let wantVideo = options.audioOnly ? false : (options.forceVideo !== undefined ? options.forceVideo : !!settings.video);
 
     /** @type{boolean|MediaTrackConstraints} */
-    let audio = wantAudio ? (settings.audio ? {deviceId: settings.audio} : true) : false;
+    let audio = wantAudio ? (settings.audio ? {deviceId: settings.audio} : {}) : false;
     /** @type{boolean|MediaTrackConstraints} */
-    let video = wantVideo ? (settings.video ? {deviceId: settings.video} : true) : false;
+    let video = wantVideo ? (settings.video ? {deviceId: settings.video} : {}) : false;
 
     if(video && typeof video === 'object') {
         let resolution = settings.resolution;
@@ -1789,6 +1793,14 @@ async function addLocalMedia(localId, opts) {
         stopStream(old.stream);
     }
 
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if(old) {
+            try { old.close(); } catch(err) { /* ignore */ }
+        }
+        displayError('دسترسی به دوربین و میکروفن فقط روی اتصال امن (HTTPS یا localhost) امکان‌پذیر است.');
+        return;
+    }
+
     let constraints = {audio: audio, video: video};
     /** @type {MediaStream} */
     let stream = null;
@@ -1809,6 +1821,7 @@ async function addLocalMedia(localId, opts) {
     try {
         c = newUpStream(localId);
     } catch(e) {
+        stopStream(stream);
         console.log(e);
         displayError(e);
         return;
@@ -6322,6 +6335,8 @@ if(slidesFileInput) {
         if(!file) return;
         const wb = await ensureWhiteboardLoaded();
         if(!wb) return;
+        if(typeof wb.isUploadingSlides === 'function' && wb.isUploadingSlides())
+            return;
         wb.open(true);
         if(typeof wb.uploadSlideFile === 'function')
             await wb.uploadSlideFile(file);
@@ -6371,6 +6386,21 @@ function initWhiteboardInstance() {
                 serverConnection.userMessage('wbvec', '', evt, true);
         },
         ensureSlidesSession: ensureSlidesSession,
+        onDeleteDeck: async function(groupKey, deckId) {
+            if(!serverConnection || !serverConnection.slidesToken || !group || !groupKey || !deckId)
+                return;
+            const url = `/slides/${encodeURIComponent(groupKey)}/${encodeURIComponent(deckId)}?group=${encodeURIComponent(group)}`;
+            const resp = await fetch(url, {
+                method: 'DELETE',
+                headers: { 'X-Slides-Token': serverConnection.slidesToken },
+            });
+            if(!resp.ok) {
+                let data = null;
+                try { data = await resp.json(); } catch(e) { /* ignore */ }
+                throw new Error((data && data.error) || 'حذف فایل اسلاید ناموفق بود.');
+            }
+            displaySuccess('فایل اسلایدها از سرور حذف شد.');
+        },
         onUploadSlides: async function(file) {
             if(!serverConnection || !serverConnection.slidesToken || !group) {
                 throw new Error('دسترسی بارگذاری اسلاید در این اتاق فعال نیست.');

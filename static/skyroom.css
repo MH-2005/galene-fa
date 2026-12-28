@@ -2053,6 +2053,34 @@ body.galene {
     }
 }
 
+@media (max-width: 640px) {
+    .sr-header {
+        flex-wrap: wrap;
+        height: auto;
+        min-height: var(--header-height);
+        row-gap: 0.25rem;
+        padding: 0.3rem 0.45rem;
+    }
+    .sr-header-start {
+        flex: 1 1 auto;
+    }
+    .sr-header-end {
+        flex: 0 0 auto;
+    }
+    .sr-header-center {
+        order: 3;
+        flex: 1 0 100%;
+        justify-content: center;
+        border-top: 1px solid var(--border-subtle);
+        padding-top: 0.25rem;
+        gap: 0.2rem;
+    }
+}
+
+.sr-whiteboard-panel.is-readonly #wb-delete-deck-btn {
+    display: none;
+}
+
 /* =========================================================
  * Animations
  * ========================================================= */

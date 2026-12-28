@@ -83,4 +83,32 @@ test('feature: whiteboard supports PDF/PPTX deck background layers and slide URL
     assert.ok(sw.includes("'/slides-session/'"), 'sw.js must bypass /slides-session/');
     assert.match(wb, /buildSnapshotPayload/);
     assert.match(wb, /evt\.slideUrls/);
+    assert.match(wb, /isUploadingSlides/);
+    assert.match(wb, /wb-delete-deck-btn/);
+    assert.match(wb, /action:\s*'deckClear'/);
+});
+
+test('audit4: S3 RawPath, slides tmpdir/memlimit, camera guards, mobile 640px wrap, and CSV quote trim', () => {
+    const s3 = read('admin/s3_offload.go');
+    assert.match(s3, /req\.URL\.RawPath = canonicalURI/);
+    assert.match(s3, /baseURL\.RawPath = sigV4EncodePath\(baseURL\.Path\)/);
+
+    const slidesGo = read('webserver/slides.go');
+    assert.match(slidesGo, /os\.MkdirTemp\(slidesTmpDir,/);
+    assert.match(slidesGo, /ulimit -v/);
+
+    const css = read('static/skyroom.css');
+    assert.match(css, /@media \(max-width: 640px\)[\s\S]*flex-wrap:\s*wrap/);
+
+    const gjs = read('static/galene.js');
+    assert.match(gjs, /forceAudio:\s*c\.stream\.getAudioTracks\(\)\.length > 0/);
+    assert.match(gjs, /settings\.video \? \{deviceId: settings\.video\} : \{\}/);
+    assert.match(gjs, /settings\.audio \? \{deviceId: settings\.audio\} : \{\}/);
+    assert.match(gjs, /stopStream\(stream\);/);
+    assert.match(gjs, /if\(!navigator\.mediaDevices \|\| !navigator\.mediaDevices\.getUserMedia\)/);
+    assert.match(gjs, /let audioOn = desiredCamAudio;/);
+    assert.match(gjs, /onDeleteDeck:/);
+
+    const adminJs = read('static/admin/admin.js');
+    assert.match(adminJs, /afterClosingQuote/);
 });

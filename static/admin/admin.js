@@ -1273,6 +1273,7 @@
             let row = [];
             let cur = '';
             let inQuotes = false;
+            let afterClosingQuote = false;
             let fieldStart = true;
             let lineNo = 1;
             let rowStartLine = 1;
@@ -1281,12 +1282,24 @@
                 if (inQuotes) {
                     if (ch === '"') {
                         if (clean[i + 1] === '"') { cur += '"'; i++; }
-                        else inQuotes = false;
+                        else { inQuotes = false; afterClosingQuote = true; }
                     } else {
                         if (ch === '\n') lineNo++;
                         cur += ch;
                     }
                 } else {
+                    if (afterClosingQuote) {
+                        if (ch === ',') {
+                            row.push(cur); cur = ''; fieldStart = true; afterClosingQuote = false;
+                        } else if (ch === '\r' || ch === '\n') {
+                            if (ch === '\r' && clean[i + 1] === '\n') i++;
+                            row.push(cur);
+                            records.push({ line: rowStartLine, fields: row });
+                            row = []; cur = ''; fieldStart = true; afterClosingQuote = false;
+                            lineNo++; rowStartLine = lineNo;
+                        }
+                        continue;
+                    }
                     if (fieldStart && (ch === ' ' || ch === '\t')) {
                         cur += ch;
                     } else if (fieldStart && ch === '"') {

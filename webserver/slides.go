@@ -31,10 +31,12 @@ const (
 	maxDecksPerGroup     = 5
 	slidesMaxAge         = 12 * time.Hour
 	slidesConvertTimeout = 90 * time.Second
+	pdftoppmMemLimitKB   = 786432 // 768 MiB virtual memory cap for PDF rasterization
 )
 
 var (
 	slidesDir       string
+	slidesTmpDir    string
 	slidesConvertMu sync.Mutex
 
 	safeGroupKeyRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{2,48}$`)
@@ -51,8 +53,9 @@ const slidesViewCookieName = "fr_slides"
 
 func initSlidesDir(dataDir string) {
 	slidesDir = filepath.Join(dataDir, "slides")
-	if err := os.MkdirAll(slidesDir, 0o750); err != nil {
-		log.Printf("slides: mkdir %s: %v", slidesDir, err)
+	slidesTmpDir = filepath.Join(slidesDir, ".tmp")
+	if err := os.MkdirAll(slidesTmpDir, 0o750); err != nil {
+		log.Printf("slides: mkdir %s: %v", slidesTmpDir, err)
 	}
 }
 
@@ -130,14 +133,22 @@ func detectSlideFormat(ext string, magic []byte) (string, bool) {
 	return "", false
 }
 
-func runLowPriority(ctx context.Context, env []string, bin string, args ...string) ([]byte, error) {
-	var cmd *exec.Cmd
+func runLowPriority(ctx context.Context, env []string, memLimitKB int, bin string, args ...string) ([]byte, error) {
+	cmdBin := bin
+	cmdArgs := args
 	if nicePath, err := exec.LookPath("nice"); err == nil {
-		full := append([]string{"-n", "19", bin}, args...)
-		cmd = exec.CommandContext(ctx, nicePath, full...)
-	} else {
-		cmd = exec.CommandContext(ctx, bin, args...)
+		cmdArgs = append([]string{"-n", "19", cmdBin}, cmdArgs...)
+		cmdBin = nicePath
 	}
+	if memLimitKB > 0 {
+		if shPath, err := exec.LookPath("sh"); err == nil {
+			// Cap pdftoppm virtual memory on POSIX hosts to prevent OOM-killing the server on malformed PDFs.
+			wrapped := append([]string{"-c", `ulimit -v "$1" && shift && exec "$@"`, "_", strconv.Itoa(memLimitKB), cmdBin}, cmdArgs...)
+			cmdBin = shPath
+			cmdArgs = wrapped
+		}
+	}
+	cmd := exec.CommandContext(ctx, cmdBin, cmdArgs...)
 	if len(env) > 0 {
 		cmd.Env = env
 	}
@@ -163,7 +174,7 @@ func defaultConvertOfficeToPDF(ctx context.Context, srcPath, outDir string) (str
 		"XDG_CONFIG_HOME="+profileDir,
 		"XDG_CACHE_HOME="+profileDir,
 	)
-	out, err := runLowPriority(ctx, env, bin,
+	out, err := runLowPriority(ctx, env, 0, bin,
 		"--headless",
 		"--nologo",
 		"--nofirststartwizard",
@@ -194,7 +205,7 @@ func defaultConvertPDFToPNG(ctx context.Context, pdfPath, outDir string) ([]stri
 		return nil, fmt.Errorf("ابزار تبدیل PDF (poppler-utils) روی سرور نصب نیست.")
 	}
 	prefix := filepath.Join(outDir, "page")
-	out, err := runLowPriority(ctx, nil, bin,
+	out, err := runLowPriority(ctx, nil, pdftoppmMemLimitKB, bin,
 		"-png",
 		"-r", "130",
 		"-scale-to", "1280",
@@ -284,6 +295,17 @@ func CleanupExpiredSlides() {
 	for _, e := range entries {
 		if e.IsDir() && safeGroupKeyRe.MatchString(e.Name()) {
 			pruneGroupDecks(filepath.Join(slidesDir, e.Name()), maxDecksPerGroup)
+		}
+	}
+	if slidesTmpDir != "" {
+		tmpEntries, err := os.ReadDir(slidesTmpDir)
+		if err == nil {
+			cutoff := time.Now().Add(-time.Hour)
+			for _, e := range tmpEntries {
+				if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+					_ = os.RemoveAll(filepath.Join(slidesTmpDir, e.Name()))
+				}
+			}
 		}
 	}
 }
@@ -463,7 +485,18 @@ func handleSlidesUpload(w http.ResponseWriter, r *http.Request, rawGroup string)
 		return
 	}
 
-	tmpDir, err := os.MkdirTemp("", "fastroom-slide-*")
+	// Keep temporary uploads/PNG renders on disk under slidesDir rather than RAM-backed /tmp tmpfs.
+	if slidesTmpDir == "" {
+		slidesTmpDir = filepath.Join(slidesDir, ".tmp")
+	}
+	if err := os.MkdirAll(slidesTmpDir, 0o750); err != nil {
+		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":    false,
+			"error": "ساخت فضای موقت روی سرور ناموفق بود.",
+		})
+		return
+	}
+	tmpDir, err := os.MkdirTemp(slidesTmpDir, "fastroom-slide-*")
 	if err != nil {
 		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok":    false,

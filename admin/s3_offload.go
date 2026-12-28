@@ -77,6 +77,8 @@ func signS3Put(req *http.Request, cfg S3Config, payloadHash string, now time.Tim
 	if canonicalURI == "" {
 		canonicalURI = "/"
 	}
+	// Ensure net/http transmits the exact percent-encoded path signed by SigV4 (e.g. ':' -> '%3A').
+	req.URL.RawPath = canonicalURI
 	canonicalHeaders := fmt.Sprintf("host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n",
 		req.Host, payloadHash, amzDate)
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
@@ -147,6 +149,7 @@ func (m *Manager) OffloadRecordingToS3(slug, filename string) (string, error) {
 
 	objectKey := path.Join(cfg.Prefix, slug, filename)
 	baseURL.Path = path.Join(baseURL.Path, cfg.Bucket, objectKey)
+	baseURL.RawPath = sigV4EncodePath(baseURL.Path)
 	req, err := http.NewRequest(http.MethodPut, baseURL.String(), f)
 	if err != nil {
 		return "", err

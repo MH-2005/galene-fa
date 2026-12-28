@@ -103,13 +103,16 @@
     let isSharing = false;
     let isVectorSharing = false;
     let isReadOnly = false;
+    let isUploadingSlides = false;
+    let currentDeckId = '';
+    let currentDeckGroupKey = '';
     let keepaliveTick = 0;
 
     /** @type {Array<{ bg: string, bgImageUrl: string|null, committedCanvas: HTMLCanvasElement, committedCtx: CanvasRenderingContext2D, baseCanvas: HTMLCanvasElement, baseCtx: CanvasRenderingContext2D, commands: Array<any>, redo: Array<any> }>} */
     let slides = [];
     let slideIndex = 0;
 
-    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void, onUploadSlides?: (file: File) => Promise<{ deckId?: string, slides?: Array<string>, name?: string }|null>, ensureSlidesSession?: () => Promise<void> }} */
+    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void, onUploadSlides?: (file: File) => Promise<{ deckId?: string, slides?: Array<string>, name?: string }|null>, onDeleteDeck?: (groupKey: string, deckId: string) => Promise<void>, ensureSlidesSession?: () => Promise<void> }} */
     let callbacks = {};
 
     function emitVector(evt) {
@@ -323,6 +326,14 @@
             vidBtn.classList.toggle('is-active', isSharing);
             vidBtn.classList.toggle('invisible', isReadOnly);
         }
+        const delDeckBtn = document.getElementById('wb-delete-deck-btn');
+        if (delDeckBtn) {
+            delDeckBtn.classList.toggle('invisible', isReadOnly || !currentDeckId || !currentDeckGroupKey);
+        }
+        const wbUpBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-upload-slides-btn'));
+        if (wbUpBtn) wbUpBtn.disabled = isUploadingSlides;
+        const menuUpBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('slides-upload-btn'));
+        if (menuUpBtn) menuUpBtn.disabled = isUploadingSlides;
         const panel = document.getElementById('whiteboard-panel');
         if (panel)
             panel.classList.toggle('is-readonly', isReadOnly);
@@ -501,6 +512,9 @@
         const valid = (Array.isArray(urls) ? urls : []).filter(isValidSlideUrl).slice(0, MAX_SLIDE_DECK);
         if (valid.length === 0)
             return;
+        const parts = valid[0].split('/');
+        currentDeckGroupKey = parts[2] || '';
+        currentDeckId = deckId || parts[3] || '';
         removeInlineTextInput();
         slides = valid.map(function(u) { return newSlide(BG_WHITE, u); });
         slideIndex = 0;
@@ -514,12 +528,24 @@
                 isVectorSharing = true;
             emitVector({
                 action: 'deck',
-                deckId: deckId || '',
+                deckId: currentDeckId,
                 slides: valid,
                 slideIndex: 0,
                 bg: BG_WHITE,
             });
         }
+        syncToolbar();
+    }
+
+    function clearDeck(fromRemote) {
+        currentDeckId = '';
+        currentDeckGroupKey = '';
+        removeInlineTextInput();
+        slides = [newSlide(BG_WHITE)];
+        slideIndex = 0;
+        renderCurrentSlide(null);
+        if (!fromRemote)
+            emitVector({ action: 'deckClear' });
         syncToolbar();
     }
 
@@ -706,6 +732,10 @@
         open();
         if (evt.action === 'deck' && Array.isArray(evt.slides)) {
             loadDeck(evt.slides, evt.deckId, true);
+            return;
+        }
+        if (evt.action === 'deckClear') {
+            clearDeck(true);
             return;
         }
         if (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < 100) {
@@ -895,10 +925,25 @@
         const uploadInput = /** @type {HTMLInputElement|null} */(document.getElementById('wb-slides-input'));
         if (uploadBtn && uploadInput) {
             uploadBtn.addEventListener('click', function() {
-                if (isReadOnly) return;
+                if (isReadOnly || isUploadingSlides) return;
                 uploadInput.click();
             });
         }
+        bind('wb-delete-deck-btn', async function() {
+            if (isReadOnly || !currentDeckId || !currentDeckGroupKey) return;
+            if (!confirm('آیا از حذف فایل اسلایدهای فعلی از سرور مطمئن هستید؟')) return;
+            const gk = currentDeckGroupKey;
+            const did = currentDeckId;
+            if (callbacks.onDeleteDeck) {
+                try {
+                    await callbacks.onDeleteDeck(gk, did);
+                } catch (err) {
+                    reportError(err);
+                    return;
+                }
+            }
+            clearDeck(false);
+        });
         bind('wb-share-btn', function() {
             if (isReadOnly) return;
             if (isVectorSharing)
@@ -925,7 +970,7 @@
     }
 
     async function uploadSlideFile(file) {
-        if (!file || isReadOnly)
+        if (!file || isReadOnly || isUploadingSlides)
             return;
         const lower = (file.name || '').toLowerCase();
         if (!lower.endsWith('.pdf') && !lower.endsWith('.pptx') && !lower.endsWith('.ppt')) {
@@ -941,9 +986,12 @@
             return;
         }
         const uploadBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-upload-slides-btn'));
+        const menuBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('slides-upload-btn'));
         const labelEl = uploadBtn ? uploadBtn.querySelector('span') : null;
         const prevText = labelEl ? labelEl.textContent : '';
+        isUploadingSlides = true;
         if (uploadBtn) uploadBtn.disabled = true;
+        if (menuBtn) menuBtn.disabled = true;
         if (labelEl) labelEl.textContent = 'در حال تبدیل...';
         try {
             const res = await callbacks.onUploadSlides(file);
@@ -954,7 +1002,9 @@
         } catch (err) {
             reportError(err);
         } finally {
+            isUploadingSlides = false;
             if (uploadBtn) uploadBtn.disabled = false;
+            if (menuBtn) menuBtn.disabled = false;
             if (labelEl) labelEl.textContent = prevText || 'PDF / اسلاید';
         }
     }
@@ -966,15 +1016,17 @@
         isOpen: isOpen,
         isSharing: function() { return isSharing; },
         isVectorSharing: function() { return isVectorSharing; },
+        isUploadingSlides: function() { return isUploadingSlides; },
         startVectorShare: startVectorShare,
         stopVectorShare: stopVectorShare,
         applyRemoteEvent: applyRemoteEvent,
         getSnapshotPayload: buildSnapshotPayload,
         loadDeck: loadDeck,
+        clearDeck: clearDeck,
         uploadSlideFile: uploadSlideFile,
         openUploadDialog: function() {
             const inp = /** @type {HTMLInputElement|null} */(document.getElementById('wb-slides-input'));
-            if (inp && !isReadOnly) inp.click();
+            if (inp && !isReadOnly && !isUploadingSlides) inp.click();
         },
         setReadOnly: function(v) { isReadOnly = !!v; syncToolbar(); },
         startShare: startShare,
