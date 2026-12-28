@@ -1,0 +1,988 @@
+// Pure Vanilla JS controller for the Skyroom-styled Persian RTL Admin Panel.
+// Security: zero innerHTML assignments, CSRF header on all mutations, polling pauses on hidden tab.
+
+'use strict';
+
+(function() {
+    /** @type {any} */
+    const i18n = window['SkyroomI18n'] || {
+        toPersianDigits: function(v) { return String(v); },
+        formatCount: function(n) { return n + ' نفر'; },
+    };
+
+    const STATE = {
+        initialized: false,
+        authenticated: false,
+        username: '',
+        csrfToken: '',
+        activeTab: 'dashboard',
+        classes: [],
+        users: [],
+        editingClassSlug: null,
+        editingUsername: null,
+        classModalMembers: {},
+        pollTimer: null,
+    };
+
+    const ROLE_LABELS = {
+        op: { text: 'اپراتور', cls: 'is-blue' },
+        present: { text: 'ارائه‌دهنده', cls: 'is-green' },
+        message: { text: 'کاربر عادی', cls: '' },
+        observe: { text: 'شنونده (بدون چت)', cls: 'is-amber' },
+    };
+
+    const ACCESS_LABELS = {
+        open: { text: 'میهمان آزاد', cls: 'is-green' },
+        password: { text: 'رمز عمومی', cls: 'is-amber' },
+        private: { text: 'خصوصی', cls: 'is-red' },
+    };
+
+    function $(id) {
+        return document.getElementById(id);
+    }
+
+    function showToast(msg, level) {
+        const box = $('adm-toasts');
+        if (!box) return;
+        const el = document.createElement('div');
+        el.className = 'adm-toast is-' + (level || 'info');
+        el.textContent = msg;
+        box.appendChild(el);
+        setTimeout(function() {
+            if (el.parentElement) el.parentElement.removeChild(el);
+        }, 4000);
+    }
+
+    function makeIcon(name) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'icon icon-sm');
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', '/icons.svg#' + name);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    function makeBtn(label, cls, iconName, onClick) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm ' + cls;
+        if (iconName) b.appendChild(makeIcon(iconName));
+        if (label) {
+            const sp = document.createElement('span');
+            sp.textContent = label;
+            b.appendChild(sp);
+        }
+        b.addEventListener('click', onClick);
+        return b;
+    }
+
+    function makePill(text, cls) {
+        const sp = document.createElement('span');
+        sp.className = 'adm-pill' + (cls ? ' ' + cls : '');
+        sp.textContent = text;
+        return sp;
+    }
+
+    async function api(method, url, body) {
+        /** @type {Record<string, string>} */
+        const headers = {};
+        if (method !== 'GET' && method !== 'HEAD') {
+            headers['X-Requested-With'] = 'SkyroomAdmin';
+            if (STATE.csrfToken)
+                headers['X-CSRF-Token'] = STATE.csrfToken;
+        }
+        const opts = { method: method, credentials: 'same-origin', headers: headers };
+        if (body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            opts.body = JSON.stringify(body);
+        }
+        const resp = await fetch(url, opts);
+        let data = null;
+        try { data = await resp.json(); } catch (e) { /* empty body */ }
+        if (resp.status === 401 && url !== '/admin/api/login') {
+            STATE.authenticated = false;
+            STATE.csrfToken = '';
+            stopPolling();
+            renderAuthView();
+        }
+        if (!resp.ok) {
+            const err = new Error((data && data.error) || ('خطای سرور (' + resp.status + ')'));
+            err['status'] = resp.status;
+            throw err;
+        }
+        return data;
+    }
+
+    async function copyText(text, successMsg) {
+        try {
+            await navigator.clipboard.writeText(text);
+            showToast(successMsg || 'لینک کپی شد.', 'success');
+        } catch (e) {
+            window.prompt('لینک را کپی کنید:', text);
+        }
+    }
+
+    function syncThemeIcons() {
+        const t = document.documentElement.getAttribute('data-theme') || 'dark';
+        const href = t === 'dark' ? '/icons.svg#icon-sun' : '/icons.svg#icon-moon';
+        ['auth-theme-icon', 'adm-theme-icon'].forEach(function(id) {
+            const el = $(id);
+            if (el) el.setAttribute('href', href);
+        });
+    }
+
+    function toggleTheme() {
+        const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        const next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { window.localStorage.setItem('skyroom.theme', next); } catch (e) { /* ignore */ }
+        syncThemeIcons();
+    }
+
+    function formatUptime(sec) {
+        const s = Math.max(0, Math.floor(sec || 0));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        if (h > 0) return i18n.toPersianDigits(h) + 'س ' + i18n.toPersianDigits(m) + 'د';
+        if (m > 0) return i18n.toPersianDigits(m) + ' دقیقه';
+        return i18n.toPersianDigits(s) + ' ثانیه';
+    }
+
+    // ------------------------------------------------------------------
+    // Auth & Setup Views
+    // ------------------------------------------------------------------
+    function renderAuthView() {
+        $('auth-view').classList.remove('invisible');
+        $('admin-app').classList.add('invisible');
+        const setupMode = !STATE.initialized;
+        $('auth-title').textContent = setupMode ? 'راه‌اندازی اولیه حساب مدیر کل' : 'ورود به پنل مدیریت';
+        $('auth-subtitle').textContent = setupMode
+            ? 'برای اولین استفاده، یک حساب سوپرادمین امن تعریف کنید.'
+            : 'مدیریت کلاس‌ها، کاربران و نظارت زنده بر ظرفیت سرور';
+        $('auth-confirm-wrap').classList.toggle('invisible', !setupMode);
+        $('auth-submit-btn').textContent = setupMode ? 'ایجاد مدیر کل و ورود' : 'ورود به پنل';
+        $('auth-error').classList.add('invisible');
+        $('auth-error').textContent = '';
+    }
+
+    function enterApp() {
+        $('auth-view').classList.add('invisible');
+        $('admin-app').classList.remove('invisible');
+        $('adm-username-text').textContent = STATE.username;
+        switchTab(STATE.activeTab);
+        loadAll();
+        startPolling();
+    }
+
+    async function bootstrap() {
+        syncThemeIcons();
+        try {
+            const st = await api('GET', '/admin/api/status');
+            STATE.initialized = !!st.initialized;
+            STATE.authenticated = !!st.authenticated;
+            STATE.username = st.username || '';
+            STATE.csrfToken = st.csrfToken || '';
+            if (STATE.authenticated)
+                enterApp();
+            else
+                renderAuthView();
+        } catch (err) {
+            showToast(err.message, 'error');
+            renderAuthView();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Navigation & Smart Polling (pauses when tab is hidden)
+    // ------------------------------------------------------------------
+    function switchTab(tab) {
+        STATE.activeTab = tab;
+        ['dashboard', 'classes', 'users', 'settings'].forEach(function(t) {
+            const btn = $('tab-' + t);
+            const pane = $('pane-' + t);
+            const active = t === tab;
+            if (btn) {
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            }
+            if (pane) pane.classList.toggle('invisible', !active);
+        });
+        if (STATE.authenticated) {
+            if (tab === 'dashboard') refreshDashboard();
+            else if (tab === 'classes') loadClasses();
+            else if (tab === 'users') { loadClasses(); loadUsers(); }
+            else if (tab === 'settings') loadSettings();
+        }
+    }
+
+    function startPolling() {
+        stopPolling();
+        STATE.pollTimer = window.setInterval(function() {
+            if (!document.hidden && STATE.authenticated && STATE.activeTab === 'dashboard')
+                refreshDashboard();
+        }, 5000);
+    }
+
+    function stopPolling() {
+        if (STATE.pollTimer !== null) {
+            clearInterval(STATE.pollTimer);
+            STATE.pollTimer = null;
+        }
+    }
+
+    async function loadAll() {
+        await Promise.all([
+            refreshDashboard(),
+            loadClasses(),
+            loadUsers(),
+            loadSettings(),
+        ]);
+    }
+
+    // ------------------------------------------------------------------
+    // Dashboard
+    // ------------------------------------------------------------------
+    async function refreshDashboard() {
+        if (!STATE.authenticated) return;
+        try {
+            const d = await api('GET', '/admin/api/dashboard');
+            const total = d.totalClients || 0;
+            const cap = d.globalMaxClients || 200;
+            const pct = cap > 0 ? Math.min(100, Math.round((total / cap) * 100)) : 0;
+
+            $('cap-total-text').textContent = i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap);
+            $('cap-pct-badge').textContent = i18n.toPersianDigits(pct) + '%';
+            const bar = $('cap-gauge-bar');
+            bar.style.width = pct + '%';
+            bar.classList.remove('is-ok', 'is-warn', 'is-full');
+            bar.classList.add(pct >= 90 ? 'is-full' : (pct >= 70 ? 'is-warn' : 'is-ok'));
+
+            $('pub-count-text').textContent = i18n.toPersianDigits(d.activePublishers || 0);
+            $('pub-streams-hint').textContent =
+                i18n.toPersianDigits(d.activeUpStreams || 0) +
+                ' استریم ارسالی (حد ایمن: ' + i18n.toPersianDigits(d.safePublisherLimit || 4) + ')';
+            $('pub-warning-banner').classList.toggle('invisible', !d.publisherWarning);
+
+            const h = d.health || {};
+            if (h.ramTotalMB > 0)
+                $('health-ram-text').textContent = i18n.toPersianDigits(h.ramUsedMB) + ' / ' + i18n.toPersianDigits(h.ramTotalMB) + ' MB';
+            else
+                $('health-ram-text').textContent = 'Go ' + i18n.toPersianDigits(h.goAllocMB || 0) + ' MB';
+            $('health-cpu-text').textContent = (typeof h.cpuPct === 'number')
+                ? i18n.toPersianDigits(h.cpuPct) + '%'
+                : i18n.toPersianDigits(h.numCPU || 0) + ' هسته';
+            $('health-goroutines-text').textContent = i18n.toPersianDigits(h.goroutines || 0);
+            $('health-uptime-text').textContent = formatUptime(h.uptimeSec);
+
+            renderLiveRooms(d.rooms || []);
+        } catch (err) {
+            if (err.status !== 401)
+                showToast(err.message, 'error');
+        }
+    }
+
+    function renderLiveRooms(rooms) {
+        const tbody = $('rooms-tbody');
+        tbody.replaceChildren();
+        $('rooms-empty').classList.toggle('invisible', rooms.length > 0);
+        const frag = document.createDocumentFragment();
+        rooms.forEach(function(rm) {
+            const tr = document.createElement('tr');
+
+            const tdName = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = rm.displayName || rm.slug;
+            strong.className = 'bidi';
+            tdName.appendChild(strong);
+            tr.appendChild(tdName);
+
+            const tdSlug = document.createElement('td');
+            tdSlug.className = 'adm-mono';
+            tdSlug.textContent = rm.slug;
+            tr.appendChild(tdSlug);
+
+            const tdOnline = document.createElement('td');
+            tdOnline.className = 'tabular-nums';
+            const capTxt = rm.maxClients > 0 ? i18n.toPersianDigits(rm.maxClients) : 'نامحدود';
+            tdOnline.textContent = i18n.toPersianDigits(rm.online) + ' / ' + capTxt;
+            tr.appendChild(tdOnline);
+
+            const tdPub = document.createElement('td');
+            tdPub.className = 'tabular-nums';
+            tdPub.textContent = i18n.toPersianDigits(rm.publishers);
+            tr.appendChild(tdPub);
+
+            const tdState = document.createElement('td');
+            const wrap = document.createElement('div');
+            wrap.className = 'adm-chip-group';
+            if (rm.recording) wrap.appendChild(makePill('در حال ضبط', 'is-red'));
+            if (rm.locked) wrap.appendChild(makePill('قفل', 'is-amber'));
+            if (!rm.recording && !rm.locked) wrap.appendChild(makePill(rm.online > 0 ? 'فعال' : 'آماده', rm.online > 0 ? 'is-green' : ''));
+            tdState.appendChild(wrap);
+            tr.appendChild(tdState);
+
+            const tdAct = document.createElement('td');
+            const acts = document.createElement('div');
+            acts.className = 'adm-row-actions';
+            const joinLink = document.createElement('a');
+            joinLink.href = rm.joinUrl;
+            joinLink.target = '_blank';
+            joinLink.rel = 'noopener noreferrer';
+            joinLink.className = 'btn btn-sm btn-primary';
+            joinLink.textContent = 'ورود';
+            acts.appendChild(joinLink);
+            acts.appendChild(makeBtn('کپی لینک', 'btn-ghost', 'icon-copy', function() {
+                copyText(rm.joinUrl, 'لینک ورود کلاس کپی شد.');
+            }));
+            acts.appendChild(makeBtn(rm.locked ? 'باز کردن' : 'قفل', 'btn-ghost', rm.locked ? 'icon-unlock' : 'icon-lock', async function() {
+                try {
+                    await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/lock', { locked: !rm.locked });
+                    showToast(rm.locked ? 'قفل کلاس باز شد.' : 'کلاس قفل شد.', 'success');
+                    refreshDashboard();
+                } catch (e) { showToast(e.message, 'error'); }
+            }));
+            acts.appendChild(makeBtn('تخلیه/بستن', 'btn-danger', 'icon-power', async function() {
+                if (!window.confirm('کلاس قفل و تمام کاربران غیر‌اپراتور خارج شوند؟')) return;
+                try {
+                    await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/close', { includeOps: false });
+                    showToast('کلاس قفل و تخلیه شد.', 'success');
+                    refreshDashboard();
+                } catch (e) { showToast(e.message, 'error'); }
+            }));
+            tdAct.appendChild(acts);
+            tr.appendChild(tdAct);
+            frag.appendChild(tr);
+        });
+        tbody.appendChild(frag);
+    }
+
+    // ------------------------------------------------------------------
+    // Classes CRUD
+    // ------------------------------------------------------------------
+    async function loadClasses() {
+        if (!STATE.authenticated) return;
+        try {
+            STATE.classes = await api('GET', '/admin/api/classes') || [];
+            renderClassesTable();
+            populateClassFilterDropdown();
+        } catch (err) {
+            if (err.status !== 401)
+                showToast(err.message, 'error');
+        }
+    }
+
+    function renderClassesTable() {
+        const tbody = $('classes-tbody');
+        tbody.replaceChildren();
+        $('classes-empty').classList.toggle('invisible', STATE.classes.length > 0);
+        const frag = document.createDocumentFragment();
+        STATE.classes.forEach(function(cls) {
+            const tr = document.createElement('tr');
+
+            const tdName = document.createElement('td');
+            const nameStrong = document.createElement('strong');
+            nameStrong.textContent = cls.displayName;
+            nameStrong.className = 'bidi';
+            tdName.appendChild(nameStrong);
+            if (cls.description) {
+                const sub = document.createElement('div');
+                sub.className = 'adm-muted bidi';
+                sub.textContent = cls.description;
+                tdName.appendChild(sub);
+            }
+            tr.appendChild(tdName);
+
+            const tdSlug = document.createElement('td');
+            tdSlug.className = 'adm-mono';
+            tdSlug.textContent = cls.slug;
+            tr.appendChild(tdSlug);
+
+            const tdMode = document.createElement('td');
+            const meta = ACCESS_LABELS[cls.accessMode] || ACCESS_LABELS.open;
+            tdMode.appendChild(makePill(meta.text, meta.cls));
+            tr.appendChild(tdMode);
+
+            const tdCap = document.createElement('td');
+            tdCap.className = 'tabular-nums';
+            tdCap.textContent = i18n.toPersianDigits(cls.online) + ' / ' + (cls.maxClients > 0 ? i18n.toPersianDigits(cls.maxClients) : '∞');
+            tr.appendChild(tdCap);
+
+            const tdFlags = document.createElement('td');
+            const fg = document.createElement('div');
+            fg.className = 'adm-chip-group';
+            if (cls.allowRecording) fg.appendChild(makePill('ضبط', 'is-blue'));
+            if (cls.guestChat) fg.appendChild(makePill('چت', ''));
+            if (cls.public) fg.appendChild(makePill('عمومی', ''));
+            tdFlags.appendChild(fg);
+            tr.appendChild(tdFlags);
+
+            const tdMem = document.createElement('td');
+            tdMem.className = 'tabular-nums';
+            tdMem.textContent = i18n.toPersianDigits(Object.keys(cls.members || {}).length) + ' کاربر';
+            tr.appendChild(tdMem);
+
+            const tdAct = document.createElement('td');
+            const acts = document.createElement('div');
+            acts.className = 'adm-row-actions';
+            acts.appendChild(makeBtn('کپی لینک', 'btn-ghost', 'icon-copy', function() {
+                copyText(cls.joinUrl, 'لینک کلاس کپی شد.');
+            }));
+            acts.appendChild(makeBtn('ویرایش', 'btn-primary', 'icon-pen', function() { openClassModal(cls); }));
+            acts.appendChild(makeBtn('کپی', 'btn-ghost', 'icon-plus', async function() {
+                const nextSlug = window.prompt('شناسه انگلیسی جدید برای کپی کلاس:', cls.slug + '-copy');
+                if (!nextSlug) return;
+                try {
+                    await api('POST', '/admin/api/classes/' + encodeURIComponent(cls.slug) + '/duplicate', {
+                        slug: nextSlug.trim(), includeMembers: true,
+                    });
+                    showToast('کلاس با موفقیت کپی شد.', 'success');
+                    loadClasses();
+                } catch (e) { showToast(e.message, 'error'); }
+            }));
+            acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
+                if (!window.confirm('کلاس «' + cls.displayName + '» حذف شود؟')) return;
+                try {
+                    await api('DELETE', '/admin/api/classes/' + encodeURIComponent(cls.slug));
+                    showToast('کلاس حذف شد.', 'success');
+                    loadClasses();
+                    loadUsers();
+                } catch (e) {
+                    if (e.status === 409 && window.confirm('کاربرانی داخل این کلاس هستند. همگی اخراج و کلاس حذف شود؟')) {
+                        try {
+                            await api('DELETE', '/admin/api/classes/' + encodeURIComponent(cls.slug) + '?force=true');
+                            showToast('کلاس و کاربرانش تخلیه و حذف شد.', 'success');
+                            loadClasses();
+                            loadUsers();
+                        } catch (e2) { showToast(e2.message, 'error'); }
+                    } else {
+                        showToast(e.message, 'error');
+                    }
+                }
+            }));
+            tdAct.appendChild(acts);
+            tr.appendChild(tdAct);
+            frag.appendChild(tr);
+        });
+        tbody.appendChild(frag);
+    }
+
+    function openClassModal(cls) {
+        STATE.editingClassSlug = cls ? cls.slug : null;
+        STATE.classModalMembers = cls ? Object.assign({}, cls.members || {}) : {};
+        $('class-modal-title').textContent = cls ? 'ویرایش کلاس: ' + cls.displayName : 'ایجاد کلاس جدید';
+        $('cls-display').value = cls ? cls.displayName : '';
+        $('cls-slug').value = cls ? cls.slug : '';
+        $('cls-slug').disabled = !!cls;
+        $('cls-desc').value = cls ? (cls.description || '') : '';
+        $('cls-max').value = cls ? String(cls.maxClients || 0) : '100';
+        $('cls-recording').checked = cls ? !!cls.allowRecording : true;
+        $('cls-guest-chat').checked = cls ? !!cls.guestChat : true;
+        $('cls-public').checked = cls ? !!cls.public : true;
+        $('cls-guest-pw').value = '';
+
+        const mode = cls ? cls.accessMode : 'open';
+        document.querySelectorAll('input[name="cls-access"]').forEach(function(r) {
+            r.checked = r.value === mode;
+        });
+        syncGuestPasswordVisibility();
+        $('cls-member-search').value = '';
+        renderClassMembersPicker('');
+        $('class-modal').classList.remove('invisible');
+    }
+
+    function syncGuestPasswordVisibility() {
+        const checked = document.querySelector('input[name="cls-access"]:checked');
+        const mode = checked ? checked.value : 'open';
+        $('cls-guest-pw-wrap').classList.toggle('invisible', mode !== 'password');
+    }
+
+    function renderClassMembersPicker(query) {
+        const box = $('cls-members-list');
+        box.replaceChildren();
+        const q = (query || '').trim().toLowerCase();
+        const filtered = STATE.users.filter(function(u) {
+            return !q || u.username.toLowerCase().indexOf(q) >= 0 || u.displayName.toLowerCase().indexOf(q) >= 0;
+        });
+        if (filtered.length === 0) {
+            const p = document.createElement('p');
+            p.className = 'adm-muted';
+            p.textContent = 'کاربری در فهرست سراسری یافت نشد.';
+            box.appendChild(p);
+            return;
+        }
+        const frag = document.createDocumentFragment();
+        filtered.forEach(function(u) {
+            const row = document.createElement('div');
+            row.className = 'adm-member-row';
+
+            const lbl = document.createElement('label');
+            lbl.className = 'adm-check';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = !!STATE.classModalMembers[u.username];
+            const sp = document.createElement('span');
+            sp.className = 'bidi';
+            sp.textContent = u.displayName + ' (' + u.username + ')';
+            lbl.appendChild(cb);
+            lbl.appendChild(sp);
+
+            const sel = document.createElement('select');
+            sel.className = 'select';
+            [['op', 'اپراتور'], ['present', 'ارائه‌دهنده'], ['message', 'کاربر عادی'], ['observe', 'شنونده']].forEach(function(pair) {
+                const opt = document.createElement('option');
+                opt.value = pair[0];
+                opt.textContent = pair[1];
+                sel.appendChild(opt);
+            });
+            sel.value = STATE.classModalMembers[u.username] || u.defaultRole || 'message';
+            sel.disabled = !cb.checked;
+
+            cb.addEventListener('change', function() {
+                if (cb.checked) {
+                    STATE.classModalMembers[u.username] = sel.value;
+                    sel.disabled = false;
+                } else {
+                    delete STATE.classModalMembers[u.username];
+                    sel.disabled = true;
+                }
+            });
+            sel.addEventListener('change', function() {
+                if (cb.checked) STATE.classModalMembers[u.username] = sel.value;
+            });
+
+            row.appendChild(lbl);
+            row.appendChild(sel);
+            frag.appendChild(row);
+        });
+        box.appendChild(frag);
+    }
+
+    // ------------------------------------------------------------------
+    // Users CRUD & Bulk Import
+    // ------------------------------------------------------------------
+    function populateClassFilterDropdown() {
+        const sel = $('users-class-filter');
+        const current = sel.value;
+        sel.replaceChildren();
+        const allOpt = document.createElement('option');
+        allOpt.value = '';
+        allOpt.textContent = 'همه کلاس‌ها';
+        sel.appendChild(allOpt);
+        STATE.classes.forEach(function(cls) {
+            const opt = document.createElement('option');
+            opt.value = cls.slug;
+            opt.textContent = cls.displayName + ' (' + cls.slug + ')';
+            sel.appendChild(opt);
+        });
+        sel.value = current;
+    }
+
+    async function loadUsers() {
+        if (!STATE.authenticated) return;
+        const q = encodeURIComponent($('users-search').value.trim());
+        const role = encodeURIComponent($('users-role-filter').value);
+        const cls = encodeURIComponent($('users-class-filter').value);
+        try {
+            STATE.users = await api('GET', '/admin/api/users?q=' + q + '&role=' + role + '&class=' + cls) || [];
+            renderUsersTable();
+        } catch (err) {
+            if (err.status !== 401)
+                showToast(err.message, 'error');
+        }
+    }
+
+    function renderUsersTable() {
+        const tbody = $('users-tbody');
+        tbody.replaceChildren();
+        $('users-empty').classList.toggle('invisible', STATE.users.length > 0);
+        const frag = document.createDocumentFragment();
+        STATE.users.forEach(function(u) {
+            const tr = document.createElement('tr');
+
+            const tdName = document.createElement('td');
+            tdName.className = 'bidi';
+            const st = document.createElement('strong');
+            st.textContent = u.displayName;
+            tdName.appendChild(st);
+            tr.appendChild(tdName);
+
+            const tdUser = document.createElement('td');
+            tdUser.className = 'adm-mono';
+            tdUser.textContent = u.username;
+            tr.appendChild(tdUser);
+
+            const tdRole = document.createElement('td');
+            const rm = ROLE_LABELS[u.defaultRole] || ROLE_LABELS.message;
+            tdRole.appendChild(makePill(rm.text, rm.cls));
+            tr.appendChild(tdRole);
+
+            const tdCls = document.createElement('td');
+            const cg = document.createElement('div');
+            cg.className = 'adm-chip-group';
+            const slugs = Object.keys(u.classes || {});
+            if (slugs.length === 0) {
+                cg.appendChild(makePill('بدون کلاس', ''));
+            } else {
+                slugs.forEach(function(sl) {
+                    const r = ROLE_LABELS[u.classes[sl]] || ROLE_LABELS.message;
+                    cg.appendChild(makePill(sl + ' • ' + r.text, r.cls));
+                });
+            }
+            tdCls.appendChild(cg);
+            tr.appendChild(tdCls);
+
+            const tdAct = document.createElement('td');
+            const acts = document.createElement('div');
+            acts.className = 'adm-row-actions';
+            acts.appendChild(makeBtn('ویرایش', 'btn-primary', 'icon-pen', function() { openUserModal(u); }));
+            acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
+                if (!window.confirm('کاربر «' + u.displayName + '» از همه کلاس‌ها حذف شود؟')) return;
+                try {
+                    await api('DELETE', '/admin/api/users/' + encodeURIComponent(u.username));
+                    showToast('کاربر حذف و از کلاس‌ها همگام‌سازی شد.', 'success');
+                    loadUsers();
+                    loadClasses();
+                } catch (e) { showToast(e.message, 'error'); }
+            }));
+            tdAct.appendChild(acts);
+            tr.appendChild(tdAct);
+            frag.appendChild(tr);
+        });
+        tbody.appendChild(frag);
+    }
+
+    function openUserModal(u) {
+        STATE.editingUsername = u ? u.username : null;
+        $('user-modal-title').textContent = u ? 'ویرایش کاربر: ' + u.displayName : 'افزودن کاربر جدید';
+        $('usr-display').value = u ? u.displayName : '';
+        $('usr-username').value = u ? u.username : '';
+        $('usr-username').disabled = !!u;
+        $('usr-password').value = '';
+        $('usr-password').required = !u;
+        $('usr-pw-hint').textContent = u ? '(خالی = حفظ رمز قبلی)' : '(حداقل ۴ کاراکتر)';
+        $('usr-role').value = u ? u.defaultRole : 'message';
+
+        const box = $('usr-classes-list');
+        box.replaceChildren();
+        const assigned = u ? (u.classes || {}) : {};
+        if (STATE.classes.length === 0) {
+            const p = document.createElement('p');
+            p.className = 'adm-muted';
+            p.textContent = 'هنوز کلاسی تعریف نشده است.';
+            box.appendChild(p);
+        } else {
+            STATE.classes.forEach(function(cls) {
+                const row = document.createElement('div');
+                row.className = 'adm-member-row';
+                row.dataset.slug = cls.slug;
+
+                const lbl = document.createElement('label');
+                lbl.className = 'adm-check';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = !!assigned[cls.slug];
+                const sp = document.createElement('span');
+                sp.className = 'bidi';
+                sp.textContent = cls.displayName + ' (' + cls.slug + ')';
+                lbl.appendChild(cb);
+                lbl.appendChild(sp);
+
+                const sel = document.createElement('select');
+                sel.className = 'select';
+                [['op', 'اپراتور'], ['present', 'ارائه‌دهنده'], ['message', 'کاربر عادی'], ['observe', 'شنونده']].forEach(function(pair) {
+                    const opt = document.createElement('option');
+                    opt.value = pair[0];
+                    opt.textContent = pair[1];
+                    sel.appendChild(opt);
+                });
+                sel.value = assigned[cls.slug] || $('usr-role').value || 'message';
+                sel.disabled = !cb.checked;
+                cb.addEventListener('change', function() { sel.disabled = !cb.checked; });
+
+                row.appendChild(lbl);
+                row.appendChild(sel);
+                box.appendChild(row);
+            });
+        }
+        $('user-modal').classList.remove('invisible');
+    }
+
+    function openBulkModal() {
+        $('bulk-file').value = '';
+        $('bulk-csv').value = '';
+        $('bulk-summary').textContent = '';
+        $('bulk-preview-wrap').classList.add('invisible');
+        $('bulk-preview-tbody').replaceChildren();
+        $('bulk-commit-btn').disabled = true;
+
+        const box = $('bulk-classes-list');
+        box.replaceChildren();
+        STATE.classes.forEach(function(cls) {
+            const lbl = document.createElement('label');
+            lbl.className = 'adm-check';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.value = cls.slug;
+            const sp = document.createElement('span');
+            sp.textContent = cls.displayName;
+            lbl.appendChild(cb);
+            lbl.appendChild(sp);
+            box.appendChild(lbl);
+        });
+        $('bulk-modal').classList.remove('invisible');
+    }
+
+    // ------------------------------------------------------------------
+    // Settings
+    // ------------------------------------------------------------------
+    async function loadSettings() {
+        if (!STATE.authenticated) return;
+        try {
+            const s = await api('GET', '/admin/api/settings');
+            $('set-global-max').value = String(s.globalMaxClients || 200);
+            $('set-pub-limit').value = String(s.safePublisherLimit || 4);
+            $('set-base-url').value = s.publicBaseURL || '';
+        } catch (err) {
+            if (err.status !== 401)
+                showToast(err.message, 'error');
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Event Wiring
+    // ------------------------------------------------------------------
+    function bindEvents() {
+        $('auth-theme-btn').addEventListener('click', toggleTheme);
+        $('adm-theme-btn').addEventListener('click', toggleTheme);
+        $('adm-refresh-btn').addEventListener('click', loadAll);
+        $('adm-logout-btn').addEventListener('click', async function() {
+            try { await api('POST', '/admin/api/logout'); } catch (e) { /* ignore */ }
+            STATE.authenticated = false;
+            STATE.csrfToken = '';
+            stopPolling();
+            renderAuthView();
+        });
+
+        $('auth-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const errEl = $('auth-error');
+            errEl.classList.add('invisible');
+            const username = $('auth-username').value.trim();
+            const password = $('auth-password').value;
+            if (!STATE.initialized && password !== $('auth-password-confirm').value) {
+                errEl.textContent = 'رمز عبور و تکرار آن یکسان نیستند.';
+                errEl.classList.remove('invisible');
+                return;
+            }
+            try {
+                const endpoint = STATE.initialized ? '/admin/api/login' : '/admin/api/setup';
+                const resp = await api('POST', endpoint, { username: username, password: password });
+                STATE.initialized = true;
+                STATE.authenticated = true;
+                STATE.username = resp.username;
+                STATE.csrfToken = resp.csrfToken;
+                $('auth-password').value = '';
+                $('auth-password-confirm').value = '';
+                enterApp();
+            } catch (err) {
+                errEl.textContent = err.message;
+                errEl.classList.remove('invisible');
+            }
+        });
+
+        document.querySelectorAll('.adm-tab').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                switchTab(btn.getAttribute('data-tab'));
+            });
+        });
+
+        $('dash-new-class-btn').addEventListener('click', function() { openClassModal(null); });
+        $('new-class-btn').addEventListener('click', function() { openClassModal(null); });
+        $('class-modal-close').addEventListener('click', function() { $('class-modal').classList.add('invisible'); });
+        $('class-modal-cancel').addEventListener('click', function() { $('class-modal').classList.add('invisible'); });
+        document.querySelectorAll('input[name="cls-access"]').forEach(function(r) {
+            r.addEventListener('change', syncGuestPasswordVisibility);
+        });
+        $('cls-member-search').addEventListener('input', function() {
+            renderClassMembersPicker($('cls-member-search').value);
+        });
+
+        $('class-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const checked = document.querySelector('input[name="cls-access"]:checked');
+            const slug = $('cls-slug').value.trim();
+            const payload = {
+                slug: slug,
+                displayName: $('cls-display').value.trim(),
+                description: $('cls-desc').value.trim(),
+                maxClients: parseInt($('cls-max').value, 10) || 0,
+                accessMode: checked ? checked.value : 'open',
+                guestPassword: $('cls-guest-pw').value,
+                guestChat: $('cls-guest-chat').checked,
+                allowRecording: $('cls-recording').checked,
+                public: $('cls-public').checked,
+                members: STATE.classModalMembers,
+            };
+            try {
+                if (STATE.editingClassSlug) {
+                    await api('PUT', '/admin/api/classes/' + encodeURIComponent(STATE.editingClassSlug), payload);
+                    showToast('کلاس با موفقیت به‌روزرسانی و بارگذاری مجدد شد.', 'success');
+                } else {
+                    await api('POST', '/admin/api/classes', payload);
+                    showToast('کلاس جدید با موفقیت ساخته شد.', 'success');
+                }
+                $('class-modal').classList.add('invisible');
+                await Promise.all([loadClasses(), loadUsers(), refreshDashboard()]);
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        // Users modal & filters
+        let searchDeb = null;
+        $('users-search').addEventListener('input', function() {
+            if (searchDeb) clearTimeout(searchDeb);
+            searchDeb = setTimeout(loadUsers, 150);
+        });
+        $('users-role-filter').addEventListener('change', loadUsers);
+        $('users-class-filter').addEventListener('change', loadUsers);
+
+        $('new-user-btn').addEventListener('click', function() { openUserModal(null); });
+        $('user-modal-close').addEventListener('click', function() { $('user-modal').classList.add('invisible'); });
+        $('user-modal-cancel').addEventListener('click', function() { $('user-modal').classList.add('invisible'); });
+
+        $('user-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const classes = {};
+            document.querySelectorAll('#usr-classes-list .adm-member-row').forEach(function(row) {
+                const cb = row.querySelector('input[type="checkbox"]');
+                const sel = row.querySelector('select');
+                if (cb && cb.checked && sel) classes[row.dataset.slug] = sel.value;
+            });
+            const payload = {
+                username: $('usr-username').value.trim(),
+                displayName: $('usr-display').value.trim(),
+                password: $('usr-password').value,
+                defaultRole: $('usr-role').value,
+                classes: classes,
+            };
+            try {
+                if (STATE.editingUsername) {
+                    await api('PUT', '/admin/api/users/' + encodeURIComponent(STATE.editingUsername), payload);
+                    showToast('کاربر به‌روزرسانی و در همه کلاس‌ها همگام‌سازی شد.', 'success');
+                } else {
+                    await api('POST', '/admin/api/users', payload);
+                    showToast('کاربر جدید ثبت و همگام‌سازی شد.', 'success');
+                }
+                $('user-modal').classList.add('invisible');
+                await Promise.all([loadUsers(), loadClasses()]);
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        // Bulk import modal
+        $('open-bulk-btn').addEventListener('click', openBulkModal);
+        $('bulk-modal-close').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
+        $('bulk-modal-cancel').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
+        $('bulk-file').addEventListener('change', function() {
+            const f = $('bulk-file').files && $('bulk-file').files[0];
+            if (!f) return;
+            const reader = new FileReader();
+            reader.onload = function() { $('bulk-csv').value = String(reader.result || ''); };
+            reader.readAsText(f, 'UTF-8');
+        });
+        $('bulk-preview-btn').addEventListener('click', async function() {
+            try {
+                const res = await api('POST', '/admin/api/users/bulk-preview', { csv: $('bulk-csv').value });
+                $('bulk-summary').textContent =
+                    'معتبر: ' + i18n.toPersianDigits(res.validCount) +
+                    ' | نامعتبر/تکراری: ' + i18n.toPersianDigits(res.invalidCount);
+                const tbody = $('bulk-preview-tbody');
+                tbody.replaceChildren();
+                (res.rows || []).forEach(function(row) {
+                    const tr = document.createElement('tr');
+                    const c1 = document.createElement('td'); c1.textContent = i18n.toPersianDigits(row.line);
+                    const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = row.username || '—';
+                    const c3 = document.createElement('td'); c3.textContent = row.displayName || '—';
+                    const c4 = document.createElement('td'); c4.textContent = (ROLE_LABELS[row.role] || {}).text || row.role || '—';
+                    const c5 = document.createElement('td');
+                    c5.appendChild(makePill(row.valid ? 'معتبر' : (row.error || 'خطا'), row.valid ? 'is-green' : 'is-red'));
+                    tr.append(c1, c2, c3, c4, c5);
+                    tbody.appendChild(tr);
+                });
+                $('bulk-preview-wrap').classList.remove('invisible');
+                $('bulk-commit-btn').disabled = res.validCount === 0;
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+        $('bulk-commit-btn').addEventListener('click', async function() {
+            const targetClasses = [];
+            document.querySelectorAll('#bulk-classes-list input[type="checkbox"]:checked').forEach(function(cb) {
+                targetClasses.push(cb.value);
+            });
+            try {
+                const res = await api('POST', '/admin/api/users/bulk-import', {
+                    csv: $('bulk-csv').value,
+                    classes: targetClasses,
+                });
+                showToast(i18n.toPersianDigits(res.imported) + ' کاربر با موفقیت ثبت و همگام‌سازی شدند.', 'success');
+                $('bulk-modal').classList.add('invisible');
+                await Promise.all([loadUsers(), loadClasses()]);
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        // Settings & Change Password
+        $('settings-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            try {
+                await api('PUT', '/admin/api/settings', {
+                    globalMaxClients: parseInt($('set-global-max').value, 10) || 200,
+                    safePublisherLimit: parseInt($('set-pub-limit').value, 10) || 4,
+                    publicBaseURL: $('set-base-url').value.trim(),
+                });
+                showToast('تنظیمات سرور ذخیره و فوراً اعمال شد.', 'success');
+                refreshDashboard();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+        $('pw-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            if ($('pw-new').value !== $('pw-new-confirm').value) {
+                showToast('رمز جدید و تکرار آن مطابقت ندارند.', 'error');
+                return;
+            }
+            try {
+                await api('POST', '/admin/api/change-password', {
+                    currentPassword: $('pw-current').value,
+                    newPassword: $('pw-new').value,
+                });
+                $('pw-form').reset();
+                showToast('رمز عبور سوپرادمین با موفقیت تغییر یافت.', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        // Pause polling when tab hidden (zero unnecessary CPU/network)
+        document.addEventListener('visibilitychange', function() {
+            if (!document.hidden && STATE.authenticated && STATE.activeTab === 'dashboard')
+                refreshDashboard();
+        });
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') {
+                $('class-modal').classList.add('invisible');
+                $('user-modal').classList.add('invisible');
+                $('bulk-modal').classList.add('invisible');
+            }
+        });
+    }
+
+    bindEvents();
+    bootstrap();
+})();
