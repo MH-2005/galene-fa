@@ -1,6 +1,6 @@
 {
   "displayName": "سمینار آنلاین",
-  "description": "اتاق سمینار ۲۰۰ نفره با ورود میهمان و مدیریت اپراتور",
+  "description": "اتاق جلسه آنلاین با ورود میهمان و مدیریت اپراتور",
   "public": true,
   "max-clients": 220,
   "max-history-age": 14400,

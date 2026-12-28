@@ -157,8 +157,18 @@ func buildClassDTO(slug string, raw map[string]any, managedUsers map[string]User
 		dto.AllowRecording = v
 	}
 	if wu, ok := raw["wildcard-user"].(map[string]any); ok && wu != nil {
-		if perms, ok := wu["permissions"].(string); ok {
+		switch perms := wu["permissions"].(type) {
+		case string:
 			dto.GuestChat = perms != "observe"
+		case []any:
+			hasMsg := false
+			for _, item := range perms {
+				if s, ok := item.(string); ok && s == "message" {
+					hasMsg = true
+					break
+				}
+			}
+			dto.GuestChat = hasMsg
 		}
 		if pw, ok := wu["password"].(map[string]any); ok {
 			t, _ := pw["type"].(string)
@@ -307,11 +317,18 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 	}
 
 	// Sync managed users while preserving unmanaged legacy entries in groups/<slug>.json
+	var prevUsers map[string]UserRecord
+	usersChanged := false
 	if req.Members != nil {
+		prevUsers = make(map[string]UserRecord, len(m.users))
+		for uname, u := range m.users {
+			prevUsers[uname] = cloneUserRecord(u)
+		}
 		usersObj := rawUsersMap(raw)
 		for uname, u := range m.users {
 			if desiredRole, assign := req.Members[uname]; assign {
 				if !validRole(desiredRole) {
+					m.users = prevUsers
 					return errors.New("نقش انتخاب‌شده برای کاربر نامعتبر است")
 				}
 				u.Classes[slug] = desiredRole
@@ -320,21 +337,32 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 					Password:    u.Password,
 					Permissions: mustPermissions(desiredRole),
 				}
+				usersChanged = true
 			} else {
 				if _, wasAssigned := u.Classes[slug]; wasAssigned {
 					delete(u.Classes, slug)
 					m.users[uname] = u
 					delete(usersObj, uname)
+					usersChanged = true
 				}
 			}
 		}
 		raw["users"] = usersObj
+	}
+
+	if err := m.writeRawGroupLocked(slug, raw); err != nil {
+		if prevUsers != nil {
+			m.users = prevUsers
+		}
+		return err
+	}
+	if usersChanged {
 		if err := m.saveUsersLocked(); err != nil {
+			m.users = prevUsers
 			return err
 		}
 	}
-
-	return m.writeRawGroupLocked(slug, raw)
+	return nil
 }
 
 func mustPermissions(name string) group.Permissions {
@@ -397,21 +425,33 @@ func (m *Manager) DuplicateClass(srcSlug, dstSlug string, includeMembers bool, r
 	if name, ok := clone["displayName"].(string); ok && name != "" {
 		clone["displayName"] = name + " (کپی)"
 	}
+	var prevUsers map[string]UserRecord
 	if includeMembers {
+		prevUsers = make(map[string]UserRecord, len(m.users))
+		for uname, u := range m.users {
+			prevUsers[uname] = cloneUserRecord(u)
+		}
 		for uname, u := range m.users {
 			if role, ok := u.Classes[srcSlug]; ok {
 				u.Classes[dstSlug] = role
 				m.users[uname] = u
 			}
 		}
+	}
+	if err := m.writeRawGroupLocked(dstSlug, clone); err != nil {
+		if prevUsers != nil {
+			m.users = prevUsers
+		}
+		m.mu.Unlock()
+		return ClassDTO{}, err
+	}
+	if includeMembers {
 		if err := m.saveUsersLocked(); err != nil {
+			m.users = prevUsers
+			_ = os.Remove(dstPath)
 			m.mu.Unlock()
 			return ClassDTO{}, err
 		}
-	}
-	if err := m.writeRawGroupLocked(dstSlug, clone); err != nil {
-		m.mu.Unlock()
-		return ClassDTO{}, err
 	}
 	dto := buildClassDTO(dstSlug, clone, m.users, m.baseURLLocked(r))
 	m.mu.Unlock()
@@ -439,15 +479,17 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 	}
 
 	m.mu.Lock()
-	if err := os.Remove(p); err != nil {
+	if _, err := os.Stat(p); err != nil {
 		m.mu.Unlock()
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound
 		}
 		return err
 	}
+	prevUsers := make(map[string]UserRecord, len(m.users))
 	changed := false
 	for uname, u := range m.users {
+		prevUsers[uname] = cloneUserRecord(u)
 		if _, ok := u.Classes[slug]; ok {
 			delete(u.Classes, slug)
 			m.users[uname] = u
@@ -455,7 +497,22 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 		}
 	}
 	if changed {
-		_ = m.saveUsersLocked()
+		if err := m.saveUsersLocked(); err != nil {
+			m.users = prevUsers
+			m.mu.Unlock()
+			return err
+		}
+	}
+	if err := os.Remove(p); err != nil {
+		if changed {
+			m.users = prevUsers
+			_ = m.saveUsersLocked()
+		}
+		m.mu.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrNotFound
+		}
+		return err
 	}
 	m.mu.Unlock()
 
@@ -484,7 +541,14 @@ func (m *Manager) CloseClass(slug string, includeOps bool, message string) error
 	}
 	g := group.Get(slug)
 	if g == nil {
-		return nil
+		var err error
+		g, err = group.Add(slug, nil)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return ErrNotFound
+			}
+			return err
+		}
 	}
 	if strings.TrimSpace(message) == "" {
 		message = "جلسه توسط مدیر به پایان رسید"

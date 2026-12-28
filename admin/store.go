@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -20,9 +23,42 @@ const (
 	bcryptCostAdmin = 12
 	bcryptCostUser  = 8
 
-	defaultGlobalMaxClients   = 200
-	defaultSafePublisherLimit = 4
+	defaultGlobalMaxClients = 0 // 0 = unlimited
 )
+
+var hexColorRegexp = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+func defaultSafePublisherLimit() int {
+	n := runtime.NumCPU() * 2
+	if n < 2 {
+		return 2
+	}
+	if n > 64 {
+		return 64
+	}
+	return n
+}
+
+// Branding configures White-Label appearance exposed via GET /branding.json.
+type Branding struct {
+	BrandName    string `json:"brandName"`
+	HomeTitle    string `json:"homeTitle"`
+	WelcomeText  string `json:"welcomeText"`
+	PrimaryColor string `json:"primaryColor"`
+}
+
+func defaultBranding() Branding {
+	return Branding{
+		BrandName:    "فَست‌روم",
+		HomeTitle:    "فَست‌روم",
+		WelcomeText:  "نام اتاق مورد نظر را وارد کنید یا از فهرست اتاق‌های عمومی وارد شوید.",
+		PrimaryColor: "#0d9488",
+	}
+}
+
+func ValidateHexColor(hex string) bool {
+	return hexColorRegexp.MatchString(strings.TrimSpace(hex))
+}
 
 var (
 	slugRegexp = regexp.MustCompile(`^[a-zA-Z0-9_-]{2,48}$`)
@@ -57,9 +93,10 @@ type AdminRecord struct {
 
 // Settings is stored in data/settings.json.
 type Settings struct {
-	GlobalMaxClients   int    `json:"globalMaxClients"`
-	SafePublisherLimit int    `json:"safePublisherLimit"`
-	PublicBaseURL      string `json:"publicBaseURL,omitempty"`
+	GlobalMaxClients   int      `json:"globalMaxClients"`
+	SafePublisherLimit int      `json:"safePublisherLimit"`
+	PublicBaseURL      string   `json:"publicBaseURL,omitempty"`
+	Branding           Branding `json:"branding"`
 }
 
 // UserRecord is stored in data/users.json.
@@ -79,15 +116,20 @@ type usersFile struct {
 
 // Manager coordinates atomic file persistence, authentication, and live room control.
 type Manager struct {
-	dataDir   string
-	groupsDir string
-	staticDir string
-	startedAt time.Time
+	dataDir       string
+	groupsDir     string
+	staticDir     string
+	recordingsDir string
+	startedAt     time.Time
 
 	mu       sync.RWMutex
 	admin    *AdminRecord
 	settings Settings
 	users    map[string]UserRecord
+
+	attMu            sync.Mutex
+	attendance       []AttendanceRecord
+	attendanceActive map[string]AttendanceRecord
 
 	authMu   sync.Mutex
 	sessions map[string]*session
@@ -111,17 +153,20 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 	}
 
 	m := &Manager{
-		dataDir:   filepath.Clean(dataDir),
-		groupsDir: filepath.Clean(groupsDir),
-		staticDir: filepath.Clean(staticDir),
-		startedAt: time.Now(),
+		dataDir:       filepath.Clean(dataDir),
+		groupsDir:     filepath.Clean(groupsDir),
+		staticDir:     filepath.Clean(staticDir),
+		recordingsDir: filepath.Clean(filepath.Join(filepath.Dir(filepath.Clean(dataDir)), "recordings")),
+		startedAt:     time.Now(),
 		settings: Settings{
 			GlobalMaxClients:   defaultGlobalMaxClients,
-			SafePublisherLimit: defaultSafePublisherLimit,
+			SafePublisherLimit: defaultSafePublisherLimit(),
+			Branding:           defaultBranding(),
 		},
-		users:    make(map[string]UserRecord),
-		sessions: make(map[string]*session),
-		attempts: make(map[string]*attemptWindow),
+		users:            make(map[string]UserRecord),
+		attendanceActive: make(map[string]AttendanceRecord),
+		sessions:         make(map[string]*session),
+		attempts:         make(map[string]*attemptWindow),
 	}
 
 	if err := m.loadAdmin(); err != nil {
@@ -131,6 +176,9 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		return nil, err
 	}
 	if err := m.loadUsers(); err != nil {
+		return nil, err
+	}
+	if err := m.loadAttendance(); err != nil {
 		return nil, err
 	}
 
@@ -166,9 +214,10 @@ func ValidateSlug(slug string) error {
 	return nil
 }
 
-// ValidateUsername checks Galène username constraints (no path separators or leading dot).
+// ValidateUsername checks Galène username constraints using UTF-8 rune count.
 func ValidateUsername(u string) error {
-	if len(u) < 2 || len(u) > 64 {
+	n := utf8.RuneCountInString(u)
+	if n < 2 || n > 64 {
 		return ErrInvalidUsername
 	}
 	if strings.HasPrefix(u, ".") || strings.ContainsAny(u, "/\\\r\n\t\x00") {
@@ -178,6 +227,36 @@ func ValidateUsername(u string) error {
 		return ErrInvalidUsername
 	}
 	return nil
+}
+
+// ValidatePublicBaseURL restricts configured public base URLs to http/https origins.
+func ValidatePublicBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t\x00 ") {
+		return "", errors.New("آدرس عمومی سرور نامعتبر است")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("آدرس عمومی سرور باید با http:// یا https:// شروع شود")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("فقط پروتکل‌های http:// و https:// برای آدرس عمومی مجاز هستند")
+	}
+	parsed.Scheme = scheme
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func cloneUserRecord(u UserRecord) UserRecord {
+	cp := u
+	cp.Classes = make(map[string]string, len(u.Classes))
+	for k, v := range u.Classes {
+		cp.Classes[k] = v
+	}
+	return cp
 }
 
 func validRole(role string) bool {
@@ -279,11 +358,29 @@ func (m *Manager) loadSettings() error {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return fmt.Errorf("invalid settings.json: %w", err)
 	}
-	if s.GlobalMaxClients <= 0 {
+	if s.GlobalMaxClients < 0 {
 		s.GlobalMaxClients = defaultGlobalMaxClients
 	}
 	if s.SafePublisherLimit <= 0 {
-		s.SafePublisherLimit = defaultSafePublisherLimit
+		s.SafePublisherLimit = defaultSafePublisherLimit()
+	}
+	defBrand := defaultBranding()
+	if strings.TrimSpace(s.Branding.BrandName) == "" {
+		s.Branding.BrandName = defBrand.BrandName
+	}
+	if strings.TrimSpace(s.Branding.HomeTitle) == "" {
+		s.Branding.HomeTitle = defBrand.HomeTitle
+	}
+	if strings.TrimSpace(s.Branding.WelcomeText) == "" {
+		s.Branding.WelcomeText = defBrand.WelcomeText
+	}
+	if !ValidateHexColor(s.Branding.PrimaryColor) {
+		s.Branding.PrimaryColor = defBrand.PrimaryColor
+	}
+	if validated, err := ValidatePublicBaseURL(s.PublicBaseURL); err == nil {
+		s.PublicBaseURL = validated
+	} else {
+		s.PublicBaseURL = ""
 	}
 	m.settings = s
 	return nil

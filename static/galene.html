@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl" data-theme="dark">
   <head>
-    <title>اسکای‌روم</title>
+    <title>فَست‌روم</title>
     <meta charset="utf-8">
+    <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="ScreenOrientation" content="autoRotate:disabled">
     <link rel="stylesheet" href="/common.css"/>
@@ -81,6 +82,8 @@
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-log-out"></use></svg>
                 <span>خروج از اتاق</span>
               </button>
+              <div class="sr-dropdown-sep"></div>
+              <a class="sr-dropdown-item sr-dropdown-credit" href="https://mr-hk.ir" target="_blank" rel="noopener noreferrer">فَست‌روم • mr-hk.ir</a>
             </div>
           </div>
 
@@ -441,6 +444,10 @@
           <div id="guest-pane" class="sr-field">
             <label for="guest-name">نام و نام خانوادگی</label>
             <input id="guest-name" type="text" class="form-control bidi" placeholder="مثلاً: علی رضایی" autocomplete="name" maxlength="64" autofocus/>
+            <div id="guest-password-wrap" class="sr-field invisible">
+              <label for="guest-password">رمز عبور عمومی کلاس</label>
+              <input id="guest-password" type="password" class="form-control" placeholder="رمز ورود میهمان" autocomplete="current-password"/>
+            </div>
             <p class="sr-login-hint">به‌عنوان کاربر عادی (شنونده و بیننده) وارد جلسه می‌شوید و نام شما برای ورود مجدد ذخیره می‌شود.</p>
           </div>
 
@@ -510,7 +517,7 @@
         <div class="sr-modal-body">
           <div id="mediaoptions" class="invisible">
             <fieldset class="sr-fieldset">
-              <legend>کیفیت ارسال تصویر (بهینه برای سمینار ۲۰۰ نفره)</legend>
+              <legend>کیفیت ارسال تصویر</legend>
               <div class="sr-preset-grid" role="radiogroup" aria-label="پیش‌تنظیم کیفیت ارسال">
                 <button type="button" class="sr-preset-card" data-preset="low">
                   <strong>کم‌مصرف</strong>
@@ -525,7 +532,7 @@
                   <span class="tabular-nums">1080p • 1.5 Mbps</span>
                 </button>
               </div>
-              <p class="sr-login-hint">برای پایداری پهنای باند سرور با ۲۰۰ کاربر هم‌زمان، حالت «متوسط / بهینه» توصیه می‌شود.</p>
+              <p class="sr-login-hint">برای پایداری پهنای باند در جلسات پرجمعیت، حالت «متوسط / بهینه» توصیه می‌شود.</p>
             </fieldset>
 
             <fieldset class="sr-fieldset">

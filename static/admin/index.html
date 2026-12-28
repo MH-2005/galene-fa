@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl" data-theme="dark">
   <head>
-    <title>پنل مدیریت — اسکای‌روم</title>
+    <title>پنل مدیریت — فَست‌روم</title>
     <meta charset="utf-8">
+    <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="/common.css"/>
     <link rel="stylesheet" href="/admin/admin.css"/>
@@ -56,8 +57,8 @@
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-logo"></use></svg>
           </span>
           <div>
-            <h1 class="adm-brand-title">پنل مدیریت سرور</h1>
-            <span class="adm-brand-sub">کنترل کلاس‌ها و ظرفیت ۲۰۰ کاربره</span>
+            <h1 id="adm-brand-title" class="adm-brand-title">پنل مدیریت فَست‌روم</h1>
+            <span class="adm-brand-sub">مدیریت کلاس‌ها، کاربران و گزارش‌ها</span>
           </div>
         </div>
 
@@ -73,6 +74,14 @@
           <button id="tab-users" type="button" class="adm-tab" data-tab="users" role="tab" aria-selected="false">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
             <span>کاربران</span>
+          </button>
+          <button id="tab-attendance" type="button" class="adm-tab" data-tab="attendance" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-check"></use></svg>
+            <span>حضور و غیاب</span>
+          </button>
+          <button id="tab-recordings" type="button" class="adm-tab" data-tab="recordings" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-folder"></use></svg>
+            <span>ضبط‌ها</span>
           </button>
           <button id="tab-settings" type="button" class="adm-tab" data-tab="settings" role="tab" aria-selected="false">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-settings"></use></svg>
@@ -103,7 +112,7 @@
         <section id="pane-dashboard" class="adm-pane" role="tabpanel">
           <div id="pub-warning-banner" class="adm-warning-banner invisible" role="alert">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-alert"></use></svg>
-            <span id="pub-warning-text">هشدار منابع: تعداد استریم‌های ویدیویی/صوتی فعال از حد ایمن سرور ۲ هسته‌ای فراتر رفته است.</span>
+            <span id="pub-warning-text">هشدار منابع: تعداد استریم‌های ویدیویی/صوتی فعال از حد پیشنهادی سرور فراتر رفته است.</span>
           </div>
 
           <div class="adm-kpi-grid">
@@ -111,9 +120,9 @@
             <article class="adm-card adm-card-wide">
               <div class="adm-card-head">
                 <span class="adm-card-label">جمع کل کاربران آنلاین (تمام کلاس‌ها)</span>
-                <span id="cap-pct-badge" class="adm-pill tabular-nums">۰%</span>
+                <span id="cap-pct-badge" class="adm-pill tabular-nums">∞</span>
               </div>
-              <div class="adm-kpi-value tabular-nums" id="cap-total-text">۰ / ۲۰۰ نفر</div>
+              <div class="adm-kpi-value tabular-nums" id="cap-total-text">۰ / نامحدود</div>
               <div class="adm-gauge-track">
                 <div id="cap-gauge-bar" class="adm-gauge-fill is-ok"></div>
               </div>
@@ -127,7 +136,7 @@
                 <svg class="icon icon-sm adm-muted" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
               </div>
               <div id="pub-count-text" class="adm-kpi-value tabular-nums">۰</div>
-              <p id="pub-streams-hint" class="adm-card-hint tabular-nums">۰ استریم ارسالی (سقف پیشنهادی: ۴)</p>
+              <p id="pub-streams-hint" class="adm-card-hint tabular-nums">۰ استریم ارسالی (حد پیشنهادی پویا بر اساس CPU)</p>
             </article>
 
             <!-- Server Health Card -->
@@ -255,27 +264,133 @@
           </section>
         </section>
 
-        <!-- TAB 4: Global Settings -->
+        <!-- TAB 4: Attendance Reports -->
+        <section id="pane-attendance" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-toolbar">
+            <h2>گزارش حضور و غیاب</h2>
+            <div class="adm-toolbar-actions">
+              <a id="att-export-btn" href="/admin/api/attendance/export.csv" class="btn btn-primary" download="attendance.csv">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+                <span>خروجی CSV / اکسل</span>
+              </a>
+              <button id="att-clear-btn" type="button" class="btn btn-danger">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-trash"></use></svg>
+                <span>پاکسازی تاریخچه</span>
+              </button>
+            </div>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-filters">
+              <div class="adm-search-wrap">
+                <svg class="icon icon-sm adm-search-icon" aria-hidden="true"><use href="/icons.svg#icon-search"></use></svg>
+                <input id="att-search" type="search" class="form-control adm-search-input bidi" placeholder="جستجو بر اساس نام کاربر یا کلاس..."/>
+              </div>
+              <select id="att-group-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
+                <option value="">همه کلاس‌ها</option>
+              </select>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>کلاس</th>
+                    <th>نام کاربر</th>
+                    <th>نقش</th>
+                    <th>زمان ورود</th>
+                    <th>زمان خروج</th>
+                    <th>مدت حضور</th>
+                    <th>وضعیت</th>
+                  </tr>
+                </thead>
+                <tbody id="att-tbody"></tbody>
+              </table>
+            </div>
+            <p id="att-empty" class="adm-empty invisible">رکورد حضور و غیابی ثبت نشده است.</p>
+          </section>
+        </section>
+
+        <!-- TAB 5: Recordings Management -->
+        <section id="pane-recordings" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-toolbar">
+            <h2>مدیریت فایل‌های ضبط‌شده</h2>
+            <div class="adm-disk-summary">
+              <span id="rec-total-files" class="adm-pill tabular-nums">۰ فایل</span>
+              <span id="rec-total-size" class="adm-pill is-blue tabular-nums">۰ بایت</span>
+              <button id="rec-refresh-btn" type="button" class="btn btn-ghost btn-sm">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-refresh"></use></svg>
+                <span>به‌روزرسانی</span>
+              </button>
+            </div>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-filters">
+              <select id="rec-group-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
+                <option value="">همه کلاس‌ها</option>
+              </select>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>کلاس</th>
+                    <th>نام فایل</th>
+                    <th>حجم</th>
+                    <th>تاریخ تغییر</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="rec-tbody"></tbody>
+              </table>
+            </div>
+            <p id="rec-empty" class="adm-empty invisible">هیچ فایل ضبط‌شده‌ای یافت نشد.</p>
+          </section>
+        </section>
+
+        <!-- TAB 6: Global Settings & White-Label Branding -->
         <section id="pane-settings" class="adm-pane invisible" role="tabpanel">
           <div class="adm-settings-grid">
             <section class="adm-card">
-              <h2>تنظیمات محافظتی سرور ۲ هسته‌ای</h2>
+              <h2>تنظیمات ظرفیت و سرور</h2>
               <form id="settings-form" class="adm-form">
                 <div class="adm-field">
-                  <label for="set-global-max">سقف کل کاربران هم‌زمان در همه کلاس‌ها</label>
-                  <input id="set-global-max" type="number" min="1" max="10000" class="form-control tabular-nums" value="200" required/>
-                  <span class="adm-card-hint">در صورت پر شدن ظرفیت، کاربران جدید پیام فارسی دریافت می‌کنند اما اپراتورها (<code>op</code>) همچنان وارد می‌شوند.</span>
+                  <label for="set-global-max">سقف کل کاربران هم‌زمان در همه کلاس‌ها (۰ = نامحدود)</label>
+                  <input id="set-global-max" type="number" min="0" max="10000" class="form-control tabular-nums" value="0" required/>
+                  <span class="adm-card-hint">مقدار ۰ به معنی بدون سقف است. در صورت پر شدن ظرفیت، کاربران جدید پیام فارسی دریافت می‌کنند اما اپراتورها (<code>op</code>) همچنان وارد می‌شوند.</span>
                 </div>
                 <div class="adm-field">
                   <label for="set-pub-limit">حد هشدار تعداد استریم‌های ویدیویی/صوتی هم‌زمان</label>
                   <input id="set-pub-limit" type="number" min="1" max="100" class="form-control tabular-nums" value="4" required/>
-                  <span class="adm-card-hint">برای سرور ۲ هسته‌ای و ۲۰۰ بیننده، حداکثر ۳ تا ۴ استریم ویدیویی هم‌زمان توصیه می‌شود.</span>
+                  <span class="adm-card-hint">مقدار پیش‌فرض به‌صورت پویا بر اساس تعداد هسته‌های CPU سرور محاسبه می‌شود.</span>
                 </div>
                 <div class="adm-field">
                   <label for="set-base-url">آدرس عمومی سرور (اختیاری — برای کپی لینک پشت Nginx)</label>
-                  <input id="set-base-url" type="url" class="form-control bidi" placeholder="meet.example.com"/>
+                  <input id="set-base-url" type="text" class="form-control bidi" placeholder="https://meet.example.com"/>
+                  <span class="adm-card-hint">در صورت وارد کردن، باید با <code>http://</code> یا <code>https://</code> شروع شود.</span>
                 </div>
-                <button type="submit" class="btn btn-primary">ذخیره تنظیمات سرور</button>
+                <hr/>
+                <h2>برندینگ اختصاصی (White-Label)</h2>
+                <div class="adm-field">
+                  <label for="brand-name">نام برند</label>
+                  <input id="brand-name" type="text" class="form-control bidi" value="فَست‌روم"/>
+                </div>
+                <div class="adm-field">
+                  <label for="brand-home-title">عنوان صفحه اصلی</label>
+                  <input id="brand-home-title" type="text" class="form-control bidi" value="فَست‌روم"/>
+                </div>
+                <div class="adm-field">
+                  <label for="brand-welcome">متن خوش‌آمدگویی</label>
+                  <input id="brand-welcome" type="text" class="form-control bidi"/>
+                </div>
+                <div class="adm-field">
+                  <label for="brand-color-hex">رنگ اصلی برند</label>
+                  <div class="adm-color-row">
+                    <input id="brand-color-picker" type="color" class="adm-color-picker" value="#0d9488" aria-label="انتخاب رنگ برند"/>
+                    <input id="brand-color-hex" type="text" class="form-control adm-mono" value="#0d9488" pattern="#[0-9a-fA-F]{6}"/>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-primary">ذخیره تنظیمات و برندینگ</button>
               </form>
             </section>
 
@@ -300,6 +415,9 @@
           </div>
         </section>
       </main>
+      <footer class="adm-footer">
+        <span id="adm-footer-brand">فَست‌روم</span> — توسعه توسط <a href="https://mr-hk.ir" target="_blank" rel="noopener noreferrer">mr-hk.ir</a>
+      </footer>
     </div>
 
     <!-- Class Create / Edit Modal -->
@@ -481,6 +599,73 @@
         <div class="adm-modal-footer">
           <button id="bulk-modal-cancel" type="button" class="btn btn-ghost">بستن</button>
           <button id="bulk-commit-btn" type="button" class="btn btn-success" disabled>ثبت نهایی کاربران معتبر</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Invite Links Modal -->
+    <div id="invite-modal" class="adm-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
+      <div class="adm-modal adm-modal-lg">
+        <div class="adm-modal-header">
+          <h2 id="invite-modal-title">لینک‌های دعوت کلاس</h2>
+          <button id="invite-modal-close" type="button" class="adm-icon-btn" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <div class="adm-modal-body">
+          <form id="invite-form" class="adm-form">
+            <div class="adm-two-col">
+              <div class="adm-field">
+                <label for="inv-username">نام کاربری اختصاصی (اختیاری — خالی = کاربر خودش نام وارد کند)</label>
+                <input id="inv-username" type="text" class="form-control bidi" placeholder="مثلاً: guest-vip"/>
+              </div>
+              <div class="adm-field">
+                <label for="inv-role">نقش</label>
+                <select id="inv-role" class="select">
+                  <option value="message">کاربر عادی (با چت)</option>
+                  <option value="present">ارائه‌دهنده</option>
+                  <option value="op">اپراتور</option>
+                  <option value="observe">شنونده (بدون چت)</option>
+                </select>
+              </div>
+            </div>
+            <div class="adm-two-col">
+              <div class="adm-field">
+                <label for="inv-hours">مدت اعتبار (ساعت — ۱ تا ۷۲۰)</label>
+                <input id="inv-hours" type="number" min="1" max="720" class="form-control tabular-nums" value="24" required/>
+              </div>
+              <div class="adm-field">
+                <label>&nbsp;</label>
+                <button type="submit" class="btn btn-primary">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-link"></use></svg>
+                  <span>ساخت لینک دعوت</span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div id="inv-result-box" class="adm-invite-result invisible">
+            <span id="inv-result-url" class="adm-invite-url"></span>
+            <button id="inv-result-copy" type="button" class="btn btn-sm btn-primary">کپی لینک</button>
+          </div>
+
+          <div class="adm-table-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>کاربر</th>
+                  <th>نقش</th>
+                  <th>انقضا</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="inv-tbody"></tbody>
+            </table>
+          </div>
+          <p id="inv-empty" class="adm-empty invisible">هنوز لینک دعوت فعالی برای این کلاس ساخته نشده است.</p>
+        </div>
+        <div class="adm-modal-footer">
+          <button id="invite-modal-done" type="button" class="btn btn-ghost">بستن</button>
         </div>
       </div>
     </div>

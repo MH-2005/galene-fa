@@ -18,7 +18,7 @@ const maxAdminBody = 2 * 1024 * 1024 // 2 MB (covers bulk CSV imports safely)
 // Handler returns the HTTP handler mounted under /admin/.
 func (m *Manager) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSecurityHeaders(w)
+		setSecurityHeaders(w, r)
 		if strings.HasPrefix(r.URL.Path, "/admin/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 			m.handleAPI(w, r)
@@ -28,12 +28,29 @@ func (m *Manager) Handler() http.Handler {
 	})
 }
 
-func setSecurityHeaders(w http.ResponseWriter) {
+// BrandingHandler serves public White-Label appearance JSON at /branding.json.
+func (m *Manager) BrandingHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		s := m.Settings()
+		writeJSON(w, http.StatusOK, s.Branding)
+	})
+}
+
+func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Frame-Options", "DENY")
+	if isHTTPS(r) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
 }
 
 func (m *Manager) serveStatic(w http.ResponseWriter, r *http.Request) {
@@ -173,11 +190,13 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "ابتدا حساب سوپرادمین را راه‌اندازی کنید.")
 			return
 		}
-		ok := strings.TrimSpace(req.Username) == rec.Username
-		if ok {
-			matched, err := rec.Password.Match(req.Password)
-			ok = err == nil && matched
+		userMatched := strings.TrimSpace(req.Username) == rec.Username
+		pwToCheck := rec.Password
+		if !userMatched {
+			pwToCheck = getDummyAdminPassword()
 		}
+		matched, err := pwToCheck.Match(req.Password)
+		ok := userMatched && err == nil && matched
 		if !ok {
 			m.recordLoginFailure(ip)
 			writeErr(w, http.StatusUnauthorized, "نام کاربری یا رمز عبور نادرست است.")
@@ -247,14 +266,17 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "خطا در رمزنگاری گذرواژه.")
 			return
 		}
+		oldAdmin := *m.admin
 		m.admin.Password = hashed
 		m.admin.UpdatedAt = time.Now().UTC()
 		err = atomicWriteJSON(m.adminPath(), m.admin, 0600)
-		m.mu.Unlock()
 		if err != nil {
+			m.admin = &oldAdmin
+			m.mu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "خطا در ذخیره رمز جدید.")
 			return
 		}
+		m.mu.Unlock()
 		m.deleteOtherSessions(sess.id)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
@@ -306,6 +328,67 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, res)
 
+	case "attendance":
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, m.ListAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q")))
+		case http.MethodDelete:
+			if err := m.ClearAttendance(r.URL.Query().Get("group")); err != nil {
+				writeErr(w, http.StatusInternalServerError, "خطا در پاکسازی گزارش حضور و غیاب.")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		default:
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+		}
+
+	case "attendance/export.csv":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		data := m.ExportAttendanceCSV(r.URL.Query().Get("group"), r.URL.Query().Get("q"))
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="attendance.csv"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+
+	case "recordings":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		sum, err := m.ListRecordings(r.URL.Query().Get("group"))
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sum)
+
+	case "invites":
+		switch r.Method {
+		case http.MethodGet:
+			list, err := m.ListInvites(r.URL.Query().Get("group"), r)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, list)
+		case http.MethodPost:
+			var req inviteCreateReq
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			dto, err := m.CreateInvite(req, r)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, dto)
+		default:
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+		}
+
 	default:
 		if strings.HasPrefix(path, "classes/") {
 			m.handleClassItem(w, r, strings.TrimPrefix(path, "classes/"))
@@ -315,7 +398,55 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			m.handleUserItem(w, r, strings.TrimPrefix(path, "users/"))
 			return
 		}
+		if strings.HasPrefix(path, "recordings/") {
+			m.handleRecordingItem(w, r, strings.TrimPrefix(path, "recordings/"))
+			return
+		}
+		if strings.HasPrefix(path, "invites/") {
+			if r.Method != http.MethodDelete {
+				writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+				return
+			}
+			if err := m.DeleteInvite(strings.TrimPrefix(path, "invites/")); err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
 		writeErr(w, http.StatusNotFound, "مسیر API یافت نشد.")
+	}
+}
+
+func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, rest string) {
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		writeErr(w, http.StatusBadRequest, "مسیر فایل ضبط نامعتبر است.")
+		return
+	}
+	slug, filename := parts[0], parts[1]
+	switch r.Method {
+	case http.MethodGet:
+		target, err := m.SafeRecordingPath(slug, filename)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		fi, err := os.Stat(target)
+		if err != nil || fi.IsDir() {
+			writeErr(w, http.StatusNotFound, ErrNotFound.Error())
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(filename, `"`, "")+`"`)
+		http.ServeFile(w, r, target)
+	case http.MethodDelete:
+		if err := m.DeleteRecording(slug, filename); err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 	}
 }
 
@@ -375,23 +506,52 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if req.GlobalMaxClients < 1 || req.GlobalMaxClients > 10000 {
-			writeErr(w, http.StatusBadRequest, "سقف کل کاربران باید بین ۱ تا ۱۰۰۰۰ باشد.")
+		if req.GlobalMaxClients < 0 || req.GlobalMaxClients > 10000 {
+			writeErr(w, http.StatusBadRequest, "سقف کل کاربران باید بین ۰ (نامحدود) تا ۱۰۰۰۰ باشد.")
 			return
 		}
 		if req.SafePublisherLimit <= 0 {
-			req.SafePublisherLimit = defaultSafePublisherLimit
+			req.SafePublisherLimit = defaultSafePublisherLimit()
 		}
-		req.PublicBaseURL = strings.TrimRight(strings.TrimSpace(req.PublicBaseURL), "/")
+		baseURL, err := ValidatePublicBaseURL(req.PublicBaseURL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.PublicBaseURL = baseURL
+
+		defBrand := defaultBranding()
+		req.Branding.BrandName = strings.TrimSpace(req.Branding.BrandName)
+		req.Branding.HomeTitle = strings.TrimSpace(req.Branding.HomeTitle)
+		req.Branding.WelcomeText = strings.TrimSpace(req.Branding.WelcomeText)
+		req.Branding.PrimaryColor = strings.TrimSpace(req.Branding.PrimaryColor)
+		if req.Branding.BrandName == "" {
+			req.Branding.BrandName = defBrand.BrandName
+		}
+		if req.Branding.HomeTitle == "" {
+			req.Branding.HomeTitle = req.Branding.BrandName
+		}
+		if req.Branding.WelcomeText == "" {
+			req.Branding.WelcomeText = defBrand.WelcomeText
+		}
+		if req.Branding.PrimaryColor == "" {
+			req.Branding.PrimaryColor = defBrand.PrimaryColor
+		} else if !ValidateHexColor(req.Branding.PrimaryColor) {
+			writeErr(w, http.StatusBadRequest, "رنگ اصلی برند باید با فرمت هگز ۶ رقمی مثل #0d9488 باشد.")
+			return
+		}
 
 		m.mu.Lock()
+		prev := m.settings
 		m.settings = req
-		err := m.saveSettingsLocked()
-		m.mu.Unlock()
+		err = m.saveSettingsLocked()
 		if err != nil {
+			m.settings = prev
+			m.mu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "خطا در ذخیره تنظیمات.")
 			return
 		}
+		m.mu.Unlock()
 		group.SetGlobalMaxClients(req.GlobalMaxClients)
 		writeJSON(w, http.StatusOK, req)
 	default:

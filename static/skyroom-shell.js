@@ -4,9 +4,19 @@
 'use strict';
 
 (function() {
-    const STORAGE_THEME = 'skyroom.theme';
-    const STORAGE_GUEST_NAME = 'skyroom.displayName';
-    const STORAGE_SIDE_MODE = 'skyroom.sideMode';
+    const STORAGE_THEME = 'fastroom.theme';
+    const STORAGE_GUEST_NAME = 'fastroom.displayName';
+    const STORAGE_SIDE_MODE = 'fastroom.sideMode';
+
+    function readMigrated(newKey, oldKey) {
+        if (typeof window['FastRoomReadStorage'] === 'function')
+            return window['FastRoomReadStorage'](newKey, oldKey);
+        try {
+            return window.localStorage.getItem(newKey) || window.localStorage.getItem(oldKey);
+        } catch (e) {
+            return null;
+        }
+    }
 
     function getTheme() {
         const t = document.documentElement.getAttribute('data-theme');
@@ -110,6 +120,8 @@
         const modal = document.getElementById(id);
         if (modal)
             modal.classList.add('invisible');
+        if (id === 'stats-modal' && typeof window['SkyroomStopStats'] === 'function')
+            window['SkyroomStopStats']();
     }
 
     function bindModalClose(modalId, closeIds) {
@@ -183,7 +195,7 @@
         const guestInput = /** @type {HTMLInputElement|null} */(document.getElementById('guest-name'));
         if (guestInput) {
             try {
-                const savedName = window.localStorage.getItem(STORAGE_GUEST_NAME);
+                const savedName = readMigrated(STORAGE_GUEST_NAME, 'skyroom.displayName');
                 if (savedName)
                     guestInput.value = savedName;
             } catch (e) {
@@ -201,6 +213,8 @@
         const loginForm = document.getElementById('loginform');
         if (loginForm) {
             loginForm.addEventListener('submit', function(e) {
+                if (loginForm.getAttribute('data-token-ready') === 'true')
+                    return;
                 if (loginForm.getAttribute('data-login-mode') !== 'guest')
                     return;
                 const errEl = document.getElementById('login-error');
@@ -219,6 +233,20 @@
                         guestInput.focus();
                     return;
                 }
+                const guestPwWrap = document.getElementById('guest-password-wrap');
+                const guestPwInput = /** @type {HTMLInputElement|null} */(document.getElementById('guest-password'));
+                const needsGuestPw = guestPwWrap && !guestPwWrap.classList.contains('invisible');
+                if (needsGuestPw && (!guestPwInput || !guestPwInput.value)) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (errEl) {
+                        errEl.textContent = 'لطفاً رمز عبور عمومی کلاس را وارد کنید.';
+                        errEl.classList.remove('invisible');
+                    }
+                    if (guestPwInput)
+                        guestPwInput.focus();
+                    return;
+                }
                 if (errEl) {
                     errEl.textContent = '';
                     errEl.classList.add('invisible');
@@ -232,8 +260,11 @@
                 const pwInput = /** @type {HTMLInputElement|null} */(document.getElementById('password'));
                 if (usernameInput)
                     usernameInput.value = res.value;
-                if (pwInput)
-                    pwInput.value = '';
+                if (pwInput) {
+                    pwInput.value = (needsGuestPw && guestPwInput) ? guestPwInput.value : '';
+                }
+                if (guestPwInput)
+                    guestPwInput.value = '';
             }, true);
         }
 
@@ -318,7 +349,7 @@
 
         // Side column split vs tabs
         try {
-            const savedSideMode = window.localStorage.getItem(STORAGE_SIDE_MODE);
+            const savedSideMode = readMigrated(STORAGE_SIDE_MODE, 'skyroom.sideMode');
             if (savedSideMode === 'tabs' || savedSideMode === 'split')
                 setSideMode(savedSideMode);
         } catch (e) {

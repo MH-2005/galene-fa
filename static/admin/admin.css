@@ -34,7 +34,7 @@
 .adm-toast.is-success { background: #14532d; border: 1px solid #22c55e; }
 .adm-toast.is-error   { background: #991b1b; border: 1px solid #ef4444; }
 .adm-toast.is-warning { background: #92400e; border: 1px solid #f59e0b; }
-.adm-toast.is-info    { background: #1e3a8a; border: 1px solid #3b82f6; }
+.adm-toast.is-info    { background: #134e4a; border: 1px solid var(--primary); }
 
 /* Auth View */
 .adm-auth-wrap {
@@ -44,8 +44,8 @@
     justify-content: center;
     padding: 1.5rem;
     background:
-        radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.16), transparent 45%),
-        radial-gradient(circle at 80% 80%, rgba(14, 165, 233, 0.12), transparent 45%),
+        radial-gradient(circle at 20% 20%, rgba(20, 184, 166, 0.14), transparent 45%),
+        radial-gradient(circle at 80% 80%, rgba(56, 189, 248, 0.08), transparent 45%),
         var(--bg-canvas);
 }
 
@@ -93,9 +93,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    background: linear-gradient(135deg, var(--primary), #14b8a6);
     color: #fff;
-    box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+    box-shadow: 0 8px 24px var(--primary-soft);
 }
 
 .adm-muted {
@@ -150,7 +150,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    background: linear-gradient(135deg, var(--primary), #14b8a6);
     color: #fff;
 }
 
@@ -696,4 +696,55 @@
     .adm-hide-sm {
         display: none;
     }
+}
+
+.adm-color-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.adm-color-picker {
+    width: 3rem;
+    height: 2.3rem;
+    padding: 0.15rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    cursor: pointer;
+}
+
+.adm-footer {
+    padding: 1rem 1.25rem;
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border-subtle);
+}
+
+.adm-disk-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    flex-wrap: wrap;
+}
+
+.adm-invite-result {
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--radius-md);
+    background: var(--primary-soft);
+    border: 1px solid var(--primary);
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.adm-invite-url {
+    flex: 1 1 14rem;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    direction: ltr;
+    text-align: left;
+    font-size: 0.8rem;
+    word-break: break-all;
 }

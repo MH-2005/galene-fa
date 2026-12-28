@@ -1,5 +1,5 @@
 // Copyright (c) 2020-2026 by Juliusz Chroboczek.
-// Modified for Persian Skyroom UI: persist non-ephemeral preferences in localStorage
+// Modified for FastRoom Persian UI: persist non-ephemeral preferences in localStorage
 // while keeping tab-scoped state (localMute) in sessionStorage.
 
 'use strict';
@@ -25,7 +25,8 @@
  * @property {boolean} [chimeEnabled]
  */
 
-const PERSISTENT_STORAGE_KEY = 'skyroom.settings';
+const PERSISTENT_STORAGE_KEY = 'fastroom.settings';
+const LEGACY_PERSISTENT_STORAGE_KEY = 'skyroom.settings';
 const SESSION_STORAGE_KEY = 'settings';
 const SESSION_ONLY_KEYS = { localMute: true };
 
@@ -99,6 +100,18 @@ function getSettings() {
     if (fallbackSettings)
         return Object.assign({}, fallbackSettings);
     let persistent = readJSONStore(window.localStorage, PERSISTENT_STORAGE_KEY);
+    if (Object.keys(persistent).length === 0) {
+        let legacy = readJSONStore(window.localStorage, LEGACY_PERSISTENT_STORAGE_KEY);
+        if (Object.keys(legacy).length > 0) {
+            persistent = legacy;
+            try {
+                window.localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify(legacy));
+                window.localStorage.removeItem(LEGACY_PERSISTENT_STORAGE_KEY);
+            } catch (e) {
+                // ignore migration errors
+            }
+        }
+    }
     let session = readJSONStore(window.sessionStorage, SESSION_STORAGE_KEY);
     return Object.assign({}, persistent, session);
 }

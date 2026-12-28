@@ -73,15 +73,16 @@ func (m *Manager) ListUsers(query, roleFilter, classFilter string) []UserDTO {
 	m.mu.RLock()
 	out := make([]UserDTO, 0, len(m.users))
 	for _, u := range m.users {
-		if rf != "" && u.DefaultRole != rf {
-			if cf == "" || u.Classes[cf] != rf {
-				continue
-			}
-		}
 		if cf != "" {
-			if _, ok := u.Classes[cf]; !ok {
+			classRole, ok := u.Classes[cf]
+			if !ok {
 				continue
 			}
+			if rf != "" && classRole != rf {
+				continue
+			}
+		} else if rf != "" && u.DefaultRole != rf {
+			continue
 		}
 		if q != "" {
 			if !strings.Contains(strings.ToLower(u.Username), q) &&
@@ -211,11 +212,14 @@ func (m *Manager) CreateUser(req userWriteReq) (UserDTO, error) {
 		touched[slug] = true
 	}
 	syncErr := m.syncGroupSlugsLocked(touched)
-	m.mu.Unlock()
-
 	if syncErr != nil {
+		delete(m.users, username)
+		_ = m.saveUsersLocked()
+		m.mu.Unlock()
 		return UserDTO{}, syncErr
 	}
+	m.mu.Unlock()
+
 	reloadGroups(touched)
 	return toUserDTO(rec), nil
 }
@@ -296,10 +300,14 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 		return UserDTO{}, err
 	}
 	if err := m.syncGroupSlugsLocked(touchedAdd); err != nil {
+		m.users[username] = old
+		_ = m.saveUsersLocked()
 		m.mu.Unlock()
 		return UserDTO{}, err
 	}
 	if err := m.removeUserFromSlugsLocked(username, touchedRemove); err != nil {
+		m.users[username] = old
+		_ = m.saveUsersLocked()
 		m.mu.Unlock()
 		return UserDTO{}, err
 	}
@@ -330,10 +338,16 @@ func (m *Manager) DeleteUser(username string) error {
 		return err
 	}
 	err := m.removeUserFromSlugsLocked(username, touched)
+	if err != nil {
+		m.users[username] = old
+		_ = m.saveUsersLocked()
+		m.mu.Unlock()
+		return err
+	}
 	m.mu.Unlock()
 
 	reloadGroups(touched)
-	return err
+	return nil
 }
 
 // ParseBulkCSV parses Excel-friendly CSV (with optional UTF-8 BOM and header row).
@@ -483,6 +497,7 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 
 	now := time.Now().UTC()
 	imported := 0
+	added := make([]string, 0, len(validRows))
 	m.mu.Lock()
 	for i, row := range validRows {
 		if errs[i] != nil {
@@ -504,13 +519,21 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		}
+		added = append(added, row.Username)
 		imported++
 	}
 	if err := m.saveUsersLocked(); err != nil {
+		for _, uname := range added {
+			delete(m.users, uname)
+		}
 		m.mu.Unlock()
 		return BulkImportResult{}, err
 	}
 	if err := m.syncGroupSlugsLocked(touched); err != nil {
+		for _, uname := range added {
+			delete(m.users, uname)
+		}
+		_ = m.saveUsersLocked()
 		m.mu.Unlock()
 		return BulkImportResult{}, err
 	}
@@ -523,4 +546,44 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 		InvalidCount: preview.InvalidCount,
 		Rows:         preview.Rows,
 	}, nil
+}
+
+// SyncUserPassword propagates password changes made through /change-password.html
+// back into data/users.json and every other class assigned to the managed user.
+func (m *Manager) SyncUserPassword(groupName, username string, pw group.Password) {
+	if username == "" {
+		return
+	}
+	otherSlugs := make(map[string]bool)
+	m.mu.Lock()
+	u, exists := m.users[username]
+	if !exists {
+		m.mu.Unlock()
+		return
+	}
+	// Only sync if the changed group actually belongs to this managed user
+	if _, assigned := u.Classes[groupName]; !assigned {
+		m.mu.Unlock()
+		return
+	}
+	old := cloneUserRecord(u)
+	u.Password = pw
+	u.UpdatedAt = time.Now().UTC()
+	m.users[username] = u
+	if err := m.saveUsersLocked(); err != nil {
+		m.users[username] = old
+		m.mu.Unlock()
+		return
+	}
+	for slug := range u.Classes {
+		if slug != groupName {
+			otherSlugs[slug] = true
+		}
+	}
+	if err := m.syncGroupSlugsLocked(otherSlugs); err != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+	reloadGroups(otherSlugs)
 }

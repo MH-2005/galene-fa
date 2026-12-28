@@ -41,6 +41,9 @@ let fatalJoinError = false;
 let wasJoined = false;
 let reconnectAttempt = 0;
 let reconnectTimer = null;
+let isReconnectAttempt = false;
+let lastJoinUsername = '';
+let lastJoinPassword = '';
 let privateTargetId = null;
 let privateTargetName = '';
 let unreadChatCount = 0;
@@ -465,7 +468,9 @@ function setChangePassword(username) {
  * Join a group.
  */
 async function join() {
-    let username = getInputElement('username').value.trim();
+    let username = isReconnectAttempt && lastJoinUsername
+        ? lastJoinUsername
+        : getInputElement('username').value.trim();
     let credentials;
     if(token) {
         pwAuth = false;
@@ -497,8 +502,13 @@ async function join() {
             console.warn(`Unexpected probing state ${probingState}`);
             probingState = null;
         }
-        let pw = getInputElement('password').value;
-        getInputElement('password').value = '';
+        let pwInput = getInputElement('password');
+        let pw = isReconnectAttempt ? lastJoinPassword : pwInput.value;
+        pwInput.value = '';
+        if(!isReconnectAttempt) {
+            lastJoinUsername = username;
+            lastJoinPassword = pw;
+        }
         if(!groupStatus.authServer) {
             pwAuth = true;
             credentials = pw;
@@ -512,6 +522,7 @@ async function join() {
             };
         }
     }
+    isReconnectAttempt = false;
 
     try {
         await serverConnection.join(group, username, credentials);
@@ -562,8 +573,10 @@ function scheduleReconnect() {
         if(manualDisconnect || wasKicked || fatalJoinError)
             return;
         try {
+            isReconnectAttempt = true;
             await serverConnect();
         } catch(e) {
+            isReconnectAttempt = false;
             console.warn('Reconnect failed:', e);
         }
     }, delay);
@@ -3022,9 +3035,14 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             if(SR_SHELL)
                 SR_SHELL.setLoginTab('guest');
             setVisibility('passwordform', false);
+            setVisibility('guest-password-wrap', false);
+            let tabs = document.querySelector('.sr-tabs');
+            if(tabs) tabs.classList.add('invisible');
         } else {
+            lastJoinPassword = '';
             token = null;
             let form = document.getElementById('loginform');
+            if(form) form.removeAttribute('data-token-ready');
             let isGuestMode = form && form.getAttribute('data-login-mode') === 'guest';
             let faMsg = (isGuestMode && /^not authori/i.test(String(message || '')))
                 ? SR_I18N.strings.guestReservedError
@@ -3043,6 +3061,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
     }
     case 'redirect':
         fatalJoinError = true;
+        lastJoinPassword = '';
         closeSafariStream();
         this.close();
         token = null;
@@ -3058,13 +3077,22 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
     case 'change': {
         if(probingState === 'probing') {
             probingState = 'success';
+            let form = document.getElementById('loginform');
+            if(form) form.setAttribute('data-token-ready', 'true');
+            if(SR_SHELL)
+                SR_SHELL.setLoginTab('account');
+            let tabs = document.querySelector('.sr-tabs');
+            if(tabs) tabs.classList.add('invisible');
             setVisibility('userform', false);
             setVisibility('passwordform', false);
+            setVisibility('guest-password-wrap', false);
             closeSafariStream();
             this.close();
             setButtonsVisibility();
             return;
         } else {
+            let form = document.getElementById('loginform');
+            if(form) form.removeAttribute('data-token-ready');
             token = null;
         }
 
@@ -3394,6 +3422,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         }
         if(kind === 'kicked') {
             wasKicked = true;
+            lastJoinPassword = '';
             cancelReconnect();
         }
         let translated = SR_I18N.translateError(message);
@@ -4826,7 +4855,8 @@ document.getElementById('loginform').onsubmit = async function(e) {
     if(!(form instanceof HTMLFormElement))
         throw new Error('Bad type for loginform');
 
-    setVisibility('passwordform', true);
+    if(form.getAttribute('data-token-ready') !== 'true')
+        setVisibility('passwordform', true);
 
     if(getInputElement('presentboth').checked)
         presentRequested = 'both';
@@ -4917,11 +4947,19 @@ getSelectElement('test-audioselect').onchange = async function(e) {
 document.getElementById('disconnectbutton').onclick = function(e) {
     manualDisconnect = true;
     wasJoined = false;
+    lastJoinPassword = '';
+    lastJoinUsername = '';
+    isReconnectAttempt = false;
     cancelReconnect();
     if(serverConnection)
         serverConnection.close();
-    if(SR_SHELL)
+    if(SR_SHELL) {
         SR_SHELL.closeAllDropdowns();
+        let tabs = document.querySelector('.sr-tabs');
+        if(tabs) tabs.classList.remove('invisible');
+    }
+    let lf = document.getElementById('loginform');
+    if(lf) lf.removeAttribute('data-token-ready');
 };
 
 // Close message popover on outside click
@@ -5039,7 +5077,7 @@ document.querySelectorAll('.sr-preset-card').forEach(function(card) {
         if(sendSel instanceof HTMLSelectElement)
             sendSel.value = preset.send;
         if(key === 'high')
-            displayWarning('در سمینار ۲۰۰ نفره، استفاده هم‌زمان چند ارائه‌دهنده با کیفیت 1080p ممکن است پهنای باند سرور را پر کند.');
+            displayWarning('در جلسات پرجمعیت، استفاده هم‌زمان چند ارائه‌دهنده با کیفیت 1080p ممکن است پهنای باند سرور را پر کند.');
         if(serverConnection && serverConnection.socket) {
             await reconsiderSendParameters();
             let cam = findUpMedia('camera');
@@ -5136,6 +5174,7 @@ function stopStatsPolling() {
     }
     prevStatsSnapshot = null;
 }
+window['SkyroomStopStats'] = stopStatsPolling;
 
 let menuStatsBtn = document.getElementById('menu-stats-btn');
 if(menuStatsBtn)
@@ -5166,6 +5205,7 @@ if(retryBtn) {
             clearTimeout(reconnectTimer);
             reconnectTimer = null;
         }
+        isReconnectAttempt = true;
         serverConnect();
     });
 }
@@ -5174,6 +5214,9 @@ if(backLoginBtn) {
     backLoginBtn.addEventListener('click', function() {
         manualDisconnect = true;
         wasJoined = false;
+        lastJoinPassword = '';
+        lastJoinUsername = '';
+        isReconnectAttempt = false;
         cancelReconnect();
         setConnected(false);
     });
@@ -5185,6 +5228,7 @@ window.addEventListener('online', function() {
             clearTimeout(reconnectTimer);
             reconnectTimer = null;
         }
+        isReconnectAttempt = true;
         serverConnect();
     }
 });
@@ -5192,6 +5236,9 @@ window.addEventListener('online', function() {
 // Initialize Whiteboard publishing hook
 if(window['SkyroomWhiteboard']) {
     window['SkyroomWhiteboard'].init({
+        onError: function(err) {
+            displayError(SR_I18N.translateError(err));
+        },
         onStartShare: async function(stream) {
             let c = newUpStream();
             c.label = 'screenshare';
@@ -5295,6 +5342,7 @@ async function start() {
             descEl.classList.remove('invisible');
         }
     }
+    setVisibility('guest-password-wrap', !!groupStatus.guestPasswordRequired);
 
     addFilters();
     await setMediaChoices(false);

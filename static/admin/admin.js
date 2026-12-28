@@ -1,4 +1,4 @@
-// Pure Vanilla JS controller for the Skyroom-styled Persian RTL Admin Panel.
+// Pure Vanilla JS controller for the FastRoom Persian RTL Admin Panel.
 // Security: zero innerHTML assignments, CSRF header on all mutations, polling pauses on hidden tab.
 
 'use strict';
@@ -18,8 +18,10 @@
         activeTab: 'dashboard',
         classes: [],
         users: [],
+        allUsers: [],
         editingClassSlug: null,
         editingUsername: null,
+        inviteClassSlug: null,
         classModalMembers: {},
         pollTimer: null,
     };
@@ -84,11 +86,17 @@
         return sp;
     }
 
+    function isSafeHref(url) {
+        if (typeof url !== 'string') return false;
+        const trimmed = url.trim();
+        return /^https?:\/\//i.test(trimmed) || (trimmed.charAt(0) === '/' && trimmed.charAt(1) !== '/');
+    }
+
     async function api(method, url, body) {
         /** @type {Record<string, string>} */
         const headers = {};
         if (method !== 'GET' && method !== 'HEAD') {
-            headers['X-Requested-With'] = 'SkyroomAdmin';
+            headers['X-Requested-With'] = 'FastRoomAdmin';
             if (STATE.csrfToken)
                 headers['X-CSRF-Token'] = STATE.csrfToken;
         }
@@ -100,7 +108,7 @@
         const resp = await fetch(url, opts);
         let data = null;
         try { data = await resp.json(); } catch (e) { /* empty body */ }
-        if (resp.status === 401 && url !== '/admin/api/login') {
+        if (resp.status === 401 && url !== '/admin/api/login' && url !== '/admin/api/change-password') {
             STATE.authenticated = false;
             STATE.csrfToken = '';
             stopPolling();
@@ -198,7 +206,7 @@
     // ------------------------------------------------------------------
     function switchTab(tab) {
         STATE.activeTab = tab;
-        ['dashboard', 'classes', 'users', 'settings'].forEach(function(t) {
+        ['dashboard', 'classes', 'users', 'attendance', 'recordings', 'settings'].forEach(function(t) {
             const btn = $('tab-' + t);
             const pane = $('pane-' + t);
             const active = t === tab;
@@ -210,8 +218,10 @@
         });
         if (STATE.authenticated) {
             if (tab === 'dashboard') refreshDashboard();
-            else if (tab === 'classes') loadClasses();
+            else if (tab === 'classes') { loadClasses(); loadAllUsers(); }
             else if (tab === 'users') { loadClasses(); loadUsers(); }
+            else if (tab === 'attendance') { populateClassDropdowns(); loadAttendance(); }
+            else if (tab === 'recordings') { populateClassDropdowns(); loadRecordings(); }
             else if (tab === 'settings') loadSettings();
         }
     }
@@ -235,6 +245,7 @@
         await Promise.all([
             refreshDashboard(),
             loadClasses(),
+            loadAllUsers(),
             loadUsers(),
             loadSettings(),
         ]);
@@ -248,11 +259,13 @@
         try {
             const d = await api('GET', '/admin/api/dashboard');
             const total = d.totalClients || 0;
-            const cap = d.globalMaxClients || 200;
+            const cap = typeof d.globalMaxClients === 'number' ? d.globalMaxClients : 0;
             const pct = cap > 0 ? Math.min(100, Math.round((total / cap) * 100)) : 0;
 
-            $('cap-total-text').textContent = i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap);
-            $('cap-pct-badge').textContent = i18n.toPersianDigits(pct) + '%';
+            $('cap-total-text').textContent = cap > 0
+                ? i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap)
+                : i18n.toPersianDigits(total) + ' / نامحدود';
+            $('cap-pct-badge').textContent = cap > 0 ? i18n.toPersianDigits(pct) + '%' : '∞';
             const bar = $('cap-gauge-bar');
             bar.style.width = pct + '%';
             bar.classList.remove('is-ok', 'is-warn', 'is-full');
@@ -326,7 +339,7 @@
             const acts = document.createElement('div');
             acts.className = 'adm-row-actions';
             const joinLink = document.createElement('a');
-            joinLink.href = rm.joinUrl;
+            joinLink.href = isSafeHref(rm.joinUrl) ? rm.joinUrl : '#';
             joinLink.target = '_blank';
             joinLink.rel = 'noopener noreferrer';
             joinLink.className = 'btn btn-sm btn-primary';
@@ -334,6 +347,9 @@
             acts.appendChild(joinLink);
             acts.appendChild(makeBtn('کپی لینک', 'btn-ghost', 'icon-copy', function() {
                 copyText(rm.joinUrl, 'لینک ورود کلاس کپی شد.');
+            }));
+            acts.appendChild(makeBtn('دعوت', 'btn-ghost', 'icon-link', function() {
+                openInviteModal(rm.slug, rm.displayName || rm.slug);
             }));
             acts.appendChild(makeBtn(rm.locked ? 'باز کردن' : 'قفل', 'btn-ghost', rm.locked ? 'icon-unlock' : 'icon-lock', async function() {
                 try {
@@ -428,6 +444,9 @@
             acts.appendChild(makeBtn('کپی لینک', 'btn-ghost', 'icon-copy', function() {
                 copyText(cls.joinUrl, 'لینک کلاس کپی شد.');
             }));
+            acts.appendChild(makeBtn('لینک دعوت', 'btn-ghost', 'icon-link', function() {
+                openInviteModal(cls.slug, cls.displayName || cls.slug);
+            }));
             acts.appendChild(makeBtn('ویرایش', 'btn-primary', 'icon-pen', function() { openClassModal(cls); }));
             acts.appendChild(makeBtn('کپی', 'btn-ghost', 'icon-plus', async function() {
                 const nextSlug = window.prompt('شناسه انگلیسی جدید برای کپی کلاس:', cls.slug + '-copy');
@@ -501,7 +520,7 @@
         const box = $('cls-members-list');
         box.replaceChildren();
         const q = (query || '').trim().toLowerCase();
-        const filtered = STATE.users.filter(function(u) {
+        const filtered = STATE.allUsers.filter(function(u) {
             return !q || u.username.toLowerCase().indexOf(q) >= 0 || u.displayName.toLowerCase().indexOf(q) >= 0;
         });
         if (filtered.length === 0) {
@@ -562,20 +581,36 @@
     // Users CRUD & Bulk Import
     // ------------------------------------------------------------------
     function populateClassFilterDropdown() {
-        const sel = $('users-class-filter');
-        const current = sel.value;
-        sel.replaceChildren();
-        const allOpt = document.createElement('option');
-        allOpt.value = '';
-        allOpt.textContent = 'همه کلاس‌ها';
-        sel.appendChild(allOpt);
-        STATE.classes.forEach(function(cls) {
-            const opt = document.createElement('option');
-            opt.value = cls.slug;
-            opt.textContent = cls.displayName + ' (' + cls.slug + ')';
-            sel.appendChild(opt);
+        populateClassDropdowns();
+    }
+
+    function populateClassDropdowns() {
+        ['users-class-filter', 'att-group-filter', 'rec-group-filter'].forEach(function(id) {
+            const sel = $(id);
+            if (!sel) return;
+            const current = sel.value;
+            sel.replaceChildren();
+            const allOpt = document.createElement('option');
+            allOpt.value = '';
+            allOpt.textContent = 'همه کلاس‌ها';
+            sel.appendChild(allOpt);
+            STATE.classes.forEach(function(cls) {
+                const opt = document.createElement('option');
+                opt.value = cls.slug;
+                opt.textContent = cls.displayName + ' (' + cls.slug + ')';
+                sel.appendChild(opt);
+            });
+            sel.value = current;
         });
-        sel.value = current;
+    }
+
+    async function loadAllUsers() {
+        if (!STATE.authenticated) return;
+        try {
+            STATE.allUsers = await api('GET', '/admin/api/users') || [];
+        } catch (err) {
+            // non-fatal background refresh for class member picker
+        }
     }
 
     async function loadUsers() {
@@ -641,6 +676,7 @@
                 try {
                     await api('DELETE', '/admin/api/users/' + encodeURIComponent(u.username));
                     showToast('کاربر حذف و از کلاس‌ها همگام‌سازی شد.', 'success');
+                    loadAllUsers();
                     loadUsers();
                     loadClasses();
                 } catch (e) { showToast(e.message, 'error'); }
@@ -734,15 +770,195 @@
     }
 
     // ------------------------------------------------------------------
+    // Attendance, Recordings, Invite Links & White-Label Settings
+    // ------------------------------------------------------------------
+    function formatDateTimeFa(iso) {
+        if (!iso) return '—';
+        try {
+            return new Intl.DateTimeFormat('fa-IR', {
+                year: 'numeric', month: 'short', day: 'numeric',
+                hour: '2-digit', minute: '2-digit',
+            }).format(new Date(iso));
+        } catch (e) {
+            return String(iso);
+        }
+    }
+
+    function formatDurationFa(sec) {
+        const s = Math.max(0, Math.round(sec || 0));
+        if (s < 60) return i18n.toPersianDigits(s) + ' ثانیه';
+        const m = Math.floor(s / 60);
+        if (m < 60) return i18n.toPersianDigits(m) + ' دقیقه';
+        const h = Math.floor(m / 60);
+        const rem = m % 60;
+        return i18n.toPersianDigits(h) + ' ساعت' + (rem ? ' و ' + i18n.toPersianDigits(rem) + ' دقیقه' : '');
+    }
+
+    function formatBytesFa(bytes) {
+        if (i18n.formatBytesFa) return i18n.formatBytesFa(bytes);
+        if (!bytes) return '۰ بایت';
+        return i18n.toPersianDigits(Math.round(bytes / 1024)) + ' KB';
+    }
+
+    function updateAttendanceExportHref() {
+        const g = $('att-group-filter') ? $('att-group-filter').value : '';
+        const q = $('att-search') ? $('att-search').value.trim() : '';
+        const btn = $('att-export-btn');
+        if (btn)
+            btn.href = '/admin/api/attendance/export.csv?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q);
+    }
+
+    async function loadAttendance() {
+        if (!STATE.authenticated) return;
+        const g = $('att-group-filter') ? $('att-group-filter').value : '';
+        const q = $('att-search') ? $('att-search').value.trim() : '';
+        updateAttendanceExportHref();
+        try {
+            const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+            const tbody = $('att-tbody');
+            tbody.replaceChildren();
+            $('att-empty').classList.toggle('invisible', rows.length > 0);
+            const frag = document.createDocumentFragment();
+            rows.forEach(function(r) {
+                const tr = document.createElement('tr');
+                const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = r.group;
+                const c2 = document.createElement('td'); c2.className = 'bidi'; c2.textContent = r.username;
+                const c3 = document.createElement('td');
+                const rm = ROLE_LABELS[r.role] || { text: r.role, cls: '' };
+                c3.appendChild(makePill(rm.text, rm.cls));
+                const c4 = document.createElement('td'); c4.textContent = formatDateTimeFa(r.joinedAt);
+                const c5 = document.createElement('td'); c5.textContent = r.active ? '—' : formatDateTimeFa(r.leftAt);
+                const c6 = document.createElement('td'); c6.className = 'tabular-nums'; c6.textContent = formatDurationFa(r.durationSec);
+                const c7 = document.createElement('td');
+                c7.appendChild(makePill(r.active ? 'آنلاین' : 'خارج‌شده', r.active ? 'is-green' : ''));
+                tr.append(c1, c2, c3, c4, c5, c6, c7);
+                frag.appendChild(tr);
+            });
+            tbody.appendChild(frag);
+        } catch (err) {
+            if (err.status !== 401) showToast(err.message, 'error');
+        }
+    }
+
+    async function loadRecordings() {
+        if (!STATE.authenticated) return;
+        const g = $('rec-group-filter') ? $('rec-group-filter').value : '';
+        try {
+            const sum = await api('GET', '/admin/api/recordings?group=' + encodeURIComponent(g));
+            const items = (sum && sum.items) || [];
+            $('rec-total-files').textContent = i18n.toPersianDigits((sum && sum.totalFiles) || 0) + ' فایل';
+            $('rec-total-size').textContent = formatBytesFa((sum && sum.totalBytes) || 0);
+            const tbody = $('rec-tbody');
+            tbody.replaceChildren();
+            $('rec-empty').classList.toggle('invisible', items.length > 0);
+            const frag = document.createDocumentFragment();
+            items.forEach(function(it) {
+                const tr = document.createElement('tr');
+                const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = it.group;
+                const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = it.filename;
+                const c3 = document.createElement('td'); c3.className = 'tabular-nums'; c3.textContent = formatBytesFa(it.size);
+                const c4 = document.createElement('td'); c4.textContent = formatDateTimeFa(it.modTime);
+                const c5 = document.createElement('td');
+                const acts = document.createElement('div');
+                acts.className = 'adm-row-actions';
+                const dl = document.createElement('a');
+                dl.href = '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename);
+                dl.className = 'btn btn-sm btn-primary';
+                dl.appendChild(makeIcon('icon-download'));
+                const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
+                acts.appendChild(dl);
+                acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
+                    if (!window.confirm('فایل ضبط «' + it.filename + '» حذف شود؟')) return;
+                    try {
+                        await api('DELETE', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename));
+                        showToast('فایل ضبط حذف شد.', 'success');
+                        loadRecordings();
+                    } catch (e) { showToast(e.message, 'error'); }
+                }));
+                c5.appendChild(acts);
+                tr.append(c1, c2, c3, c4, c5);
+                frag.appendChild(tr);
+            });
+            tbody.appendChild(frag);
+        } catch (err) {
+            if (err.status !== 401) showToast(err.message, 'error');
+        }
+    }
+
+    async function openInviteModal(slug, displayName) {
+        STATE.inviteClassSlug = slug;
+        $('invite-modal-title').textContent = 'لینک‌های دعوت: ' + displayName;
+        $('inv-username').value = '';
+        $('inv-role').value = 'message';
+        $('inv-hours').value = '24';
+        $('inv-result-box').classList.add('invisible');
+        $('invite-modal').classList.remove('invisible');
+        await loadInvites(slug);
+    }
+
+    async function loadInvites(slug) {
+        try {
+            const list = await api('GET', '/admin/api/invites?group=' + encodeURIComponent(slug)) || [];
+            const tbody = $('inv-tbody');
+            tbody.replaceChildren();
+            $('inv-empty').classList.toggle('invisible', list.length > 0);
+            const frag = document.createDocumentFragment();
+            list.forEach(function(inv) {
+                const tr = document.createElement('tr');
+                const c1 = document.createElement('td'); c1.className = 'bidi'; c1.textContent = inv.username || 'دلخواه (میهمان)';
+                const c2 = document.createElement('td'); c2.textContent = (inv.permissions || []).join(', ') || 'observe';
+                const c3 = document.createElement('td'); c3.textContent = formatDateTimeFa(inv.expires);
+                const c4 = document.createElement('td');
+                const acts = document.createElement('div');
+                acts.className = 'adm-row-actions';
+                acts.appendChild(makeBtn('کپی لینک', 'btn-ghost', 'icon-copy', function() {
+                    copyText(inv.joinUrl, 'لینک دعوت کپی شد.');
+                }));
+                acts.appendChild(makeBtn('ابطال', 'btn-danger', 'icon-trash', async function() {
+                    try {
+                        await api('DELETE', '/admin/api/invites/' + encodeURIComponent(inv.token));
+                        showToast('لینک دعوت ابطال شد.', 'success');
+                        loadInvites(slug);
+                    } catch (e) { showToast(e.message, 'error'); }
+                }));
+                c4.appendChild(acts);
+                tr.append(c1, c2, c3, c4);
+                frag.appendChild(tr);
+            });
+            tbody.appendChild(frag);
+        } catch (err) {
+            if (err.status !== 401) showToast(err.message, 'error');
+        }
+    }
+
+    function applyAdminBranding(b) {
+        if (!b || typeof b !== 'object') return;
+        if (b.brandName) {
+            document.title = 'پنل مدیریت — ' + b.brandName;
+            const t = $('adm-brand-title'); if (t) t.textContent = 'پنل مدیریت ' + b.brandName;
+            const f = $('adm-footer-brand'); if (f) f.textContent = b.brandName;
+        }
+        if (typeof window['FastRoomApplyBranding'] === 'function')
+            window['FastRoomApplyBranding'](b);
+    }
+
+    // ------------------------------------------------------------------
     // Settings
     // ------------------------------------------------------------------
     async function loadSettings() {
         if (!STATE.authenticated) return;
         try {
             const s = await api('GET', '/admin/api/settings');
-            $('set-global-max').value = String(s.globalMaxClients || 200);
+            $('set-global-max').value = String(typeof s.globalMaxClients === 'number' ? s.globalMaxClients : 0);
             $('set-pub-limit').value = String(s.safePublisherLimit || 4);
             $('set-base-url').value = s.publicBaseURL || '';
+            const b = s.branding || {};
+            if ($('brand-name')) $('brand-name').value = b.brandName || 'فَست‌روم';
+            if ($('brand-home-title')) $('brand-home-title').value = b.homeTitle || 'فَست‌روم';
+            if ($('brand-welcome')) $('brand-welcome').value = b.welcomeText || '';
+            if ($('brand-color-hex')) $('brand-color-hex').value = b.primaryColor || '#0d9488';
+            if ($('brand-color-picker')) $('brand-color-picker').value = b.primaryColor || '#0d9488';
+            applyAdminBranding(b);
         } catch (err) {
             if (err.status !== 401)
                 showToast(err.message, 'error');
@@ -833,7 +1049,7 @@
                     showToast('کلاس جدید با موفقیت ساخته شد.', 'success');
                 }
                 $('class-modal').classList.add('invisible');
-                await Promise.all([loadClasses(), loadUsers(), refreshDashboard()]);
+                await Promise.all([loadClasses(), loadAllUsers(), loadUsers(), refreshDashboard()]);
             } catch (err) {
                 showToast(err.message, 'error');
             }
@@ -876,7 +1092,7 @@
                     showToast('کاربر جدید ثبت و همگام‌سازی شد.', 'success');
                 }
                 $('user-modal').classList.add('invisible');
-                await Promise.all([loadUsers(), loadClasses()]);
+                await Promise.all([loadAllUsers(), loadUsers(), loadClasses()]);
             } catch (err) {
                 showToast(err.message, 'error');
             }
@@ -930,22 +1146,84 @@
                 });
                 showToast(i18n.toPersianDigits(res.imported) + ' کاربر با موفقیت ثبت و همگام‌سازی شدند.', 'success');
                 $('bulk-modal').classList.add('invisible');
-                await Promise.all([loadUsers(), loadClasses()]);
+                await Promise.all([loadAllUsers(), loadUsers(), loadClasses()]);
             } catch (err) {
                 showToast(err.message, 'error');
             }
         });
 
-        // Settings & Change Password
+        // Settings, White-Label Branding, Attendance, Recordings & Invites
+        let attDeb = null;
+        $('att-search').addEventListener('input', function() {
+            if (attDeb) clearTimeout(attDeb);
+            attDeb = setTimeout(loadAttendance, 150);
+        });
+        $('att-group-filter').addEventListener('change', loadAttendance);
+        $('att-clear-btn').addEventListener('click', async function() {
+            if (!window.confirm('تاریخچه خروج‌های ثبت‌شده پاک شود؟')) return;
+            const g = $('att-group-filter').value;
+            try {
+                await api('DELETE', '/admin/api/attendance?group=' + encodeURIComponent(g));
+                showToast('تاریخچه حضور و غیاب پاکسازی شد.', 'success');
+                loadAttendance();
+            } catch (err) { showToast(err.message, 'error'); }
+        });
+
+        $('rec-group-filter').addEventListener('change', loadRecordings);
+        $('rec-refresh-btn').addEventListener('click', loadRecordings);
+
+        $('invite-modal-close').addEventListener('click', function() { $('invite-modal').classList.add('invisible'); });
+        $('invite-modal-done').addEventListener('click', function() { $('invite-modal').classList.add('invisible'); });
+        $('inv-result-copy').addEventListener('click', function() {
+            copyText($('inv-result-url').textContent || '', 'لینک دعوت کپی شد.');
+        });
+        $('invite-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            if (!STATE.inviteClassSlug) return;
+            try {
+                const inv = await api('POST', '/admin/api/invites', {
+                    group: STATE.inviteClassSlug,
+                    username: $('inv-username').value.trim(),
+                    role: $('inv-role').value,
+                    expiresHours: parseInt($('inv-hours').value, 10) || 24,
+                });
+                $('inv-result-url').textContent = inv.joinUrl;
+                $('inv-result-box').classList.remove('invisible');
+                showToast('لینک دعوت ساخته شد.', 'success');
+                loadInvites(STATE.inviteClassSlug);
+            } catch (err) { showToast(err.message, 'error'); }
+        });
+
+        $('brand-color-picker').addEventListener('input', function() {
+            $('brand-color-hex').value = $('brand-color-picker').value;
+        });
+        $('brand-color-hex').addEventListener('input', function() {
+            if (/^#[0-9a-fA-F]{6}$/.test($('brand-color-hex').value.trim()))
+                $('brand-color-picker').value = $('brand-color-hex').value.trim();
+        });
+
         $('settings-form').addEventListener('submit', async function(e) {
             e.preventDefault();
             try {
-                await api('PUT', '/admin/api/settings', {
-                    globalMaxClients: parseInt($('set-global-max').value, 10) || 200,
-                    safePublisherLimit: parseInt($('set-pub-limit').value, 10) || 4,
+                const parsedMax = parseInt($('set-global-max').value, 10);
+                const parsedPub = parseInt($('set-pub-limit').value, 10);
+                if (isNaN(parsedMax) || parsedMax < 0) {
+                    showToast('سقف کل کاربران نامعتبر است.', 'error');
+                    return;
+                }
+                const saved = await api('PUT', '/admin/api/settings', {
+                    globalMaxClients: parsedMax,
+                    safePublisherLimit: isNaN(parsedPub) || parsedPub < 1 ? 4 : parsedPub,
                     publicBaseURL: $('set-base-url').value.trim(),
+                    branding: {
+                        brandName: $('brand-name').value.trim(),
+                        homeTitle: $('brand-home-title').value.trim(),
+                        welcomeText: $('brand-welcome').value.trim(),
+                        primaryColor: $('brand-color-hex').value.trim(),
+                    },
                 });
-                showToast('تنظیمات سرور ذخیره و فوراً اعمال شد.', 'success');
+                applyAdminBranding(saved.branding);
+                showToast('تنظیمات و برندینگ ذخیره و فوراً اعمال شد.', 'success');
                 refreshDashboard();
             } catch (err) {
                 showToast(err.message, 'error');
@@ -979,6 +1257,7 @@
                 $('class-modal').classList.add('invisible');
                 $('user-modal').classList.add('invisible');
                 $('bulk-modal').classList.add('invisible');
+                $('invite-modal').classList.add('invisible');
             }
         });
     }

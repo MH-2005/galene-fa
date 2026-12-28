@@ -72,3 +72,14 @@ test('settings: delSetting removes key from both storages', () => {
     assert.equal('video' in loaded, false);
     assert.equal('localMute' in loaded, false);
 });
+
+test('settings: migrates legacy skyroom.settings to fastroom.settings automatically', () => {
+    const ls = makeStorage();
+    ls.setItem('skyroom.settings', JSON.stringify({ video: 'legacy-cam', preset: 'low' }));
+    const s = loadSettings(ls, makeStorage());
+    const loaded = s.getSettings();
+    assert.equal(loaded.video, 'legacy-cam');
+    assert.equal(loaded.preset, 'low');
+    assert.equal(ls.getItem('skyroom.settings'), null);
+    assert.ok(ls.getItem('fastroom.settings'));
+});

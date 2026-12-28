@@ -32,7 +32,11 @@ test('static: all HTML pages are RTL Persian, CSP-safe, and free of external CDN
         const html = read(rel);
         assert.match(html, /lang="fa"/, `${rel} must declare lang="fa"`);
         assert.match(html, /dir="rtl"/, `${rel} must declare dir="rtl"`);
-        assert.doesNotMatch(html, /https?:\/\//i, `${rel} must not contain external URLs`);
+        assert.doesNotMatch(html, /<(?:script|link|img|video|audio|source|iframe|embed|object)\b[^>]*(?:src|href|data)\s*=\s*["']?https?:\/\//i, `${rel} must not load external CDN resources`);
+        // Only allow mr-hk.ir author link in <a href="...">
+        for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["'](https?:\/\/[^"']+)["']/gi)) {
+            assert.match(m[1], /^https:\/\/mr-hk\.ir\/?$/i, `${rel} has unexpected external anchor URL: ${m[1]}`);
+        }
         assert.doesNotMatch(html, /\bstyle="/i, `${rel} must not contain inline style attributes (CSP)`);
         assert.doesNotMatch(html, /<style\b/i, `${rel} must not contain inline <style> tags (CSP)`);
         assert.doesNotMatch(html, /\bon[a-z]+="/i, `${rel} must not contain inline event handlers (CSP)`);

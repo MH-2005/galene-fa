@@ -151,7 +151,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Admin init: %v", err)
 	}
+	adminMgr.SetRecordingsDir(diskwriter.Directory)
 	webserver.AdminHandler = adminMgr.Handler()
+	webserver.BrandingHandler = adminMgr.BrandingHandler()
+	webserver.OnUserPasswordChanged = adminMgr.SyncUserPassword
+	group.OnClientEvent = adminMgr.RecordClientEvent
 
 	err = webserver.Serve(httpAddr, group.DataDirectory)
 	if err != nil {

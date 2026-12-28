@@ -52,6 +52,10 @@ func TotalClients() int {
 	return int(totalClients.Load())
 }
 
+// OnClientEvent is optionally wired by the admin package to record attendance.
+// Parameters: kind ("join"|"leave"), groupName, clientID, username, permissions.
+var OnClientEvent func(kind, groupName, clientID, username string, permissions []string)
+
 var ErrUsernameRequired = errors.New("username required")
 
 type NotAuthorisedError struct {
@@ -737,6 +741,9 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 	u := c.Username()
 	p := c.Permissions()
+	if !isSystem && OnClientEvent != nil {
+		OnClientEvent("join", g.Name(), id, u, p)
+	}
 	s := c.Data()
 	c.PushClient(g.Name(), "add", c.Id(), u, p, s)
 	for _, cc := range clients {
@@ -824,6 +831,9 @@ func DelClient(c Client) {
 	g.mu.Unlock()
 
 	c.Joined(g.Name(), "leave")
+	if !slices.Contains(c.Permissions(), "system") && OnClientEvent != nil {
+		OnClientEvent("leave", g.Name(), c.Id(), c.Username(), c.Permissions())
+	}
 	for _, cc := range clients {
 		cc.PushClient(
 			g.Name(), "delete", c.Id(), c.Username(), nil, nil,
@@ -1146,9 +1156,10 @@ type Status struct {
 	Description       string `json:"description,omitempty"`
 	AuthServer        string `json:"authServer,omitempty"`
 	AuthPortal        string `json:"authPortal,omitempty"`
-	Locked            bool   `json:"locked,omitempty"`
-	ClientCount       *int   `json:"clientCount,omitempty"`
-	CanChangePassword bool   `json:"canChangePassword,omitempty"`
+	Locked                bool   `json:"locked,omitempty"`
+	ClientCount           *int   `json:"clientCount,omitempty"`
+	CanChangePassword     bool   `json:"canChangePassword,omitempty"`
+	GuestPasswordRequired bool   `json:"guestPasswordRequired,omitempty"`
 }
 
 // Status returns a group's status.
@@ -1196,6 +1207,9 @@ func (g *Group) Status(authentified bool, base *url.URL) Status {
 		AuthServer:  desc.AuthServer,
 		AuthPortal:  desc.AuthPortal,
 		Description: desc.Description,
+		GuestPasswordRequired: desc.WildcardUser != nil &&
+			desc.WildcardUser.Password.Type != "" &&
+			desc.WildcardUser.Password.Type != "wildcard",
 	}
 
 	if authentified || desc.Public {

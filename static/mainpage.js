@@ -24,13 +24,36 @@
             const next = current === 'dark' ? 'light' : 'dark';
             document.documentElement.setAttribute('data-theme', next);
             try {
-                window.localStorage.setItem('skyroom.theme', next);
+                window.localStorage.setItem('fastroom.theme', next);
             } catch (e) {
                 // ignore storage errors
             }
             syncThemeIcon();
         });
     }
+
+    function applyBrandingToPortal(b) {
+        if (!b || typeof b !== 'object')
+            return;
+        if (b.brandName) {
+            document.title = b.brandName + ' — ورود به اتاق جلسه';
+            const fb = document.getElementById('footer-brand');
+            if (fb) fb.textContent = b.brandName;
+        }
+        if (b.homeTitle) {
+            const t = document.getElementById('title');
+            if (t) t.textContent = b.homeTitle;
+        }
+        if (b.welcomeText) {
+            const w = document.getElementById('welcome-text');
+            if (w) w.textContent = b.welcomeText;
+        }
+    }
+    if (window['FastRoomBranding'])
+        applyBrandingToPortal(window['FastRoomBranding']);
+    document.addEventListener('fastroom:branding', function(ev) {
+        applyBrandingToPortal(/** @type {CustomEvent} */(ev).detail);
+    });
 
     let clearErrorTimeout = null;
 

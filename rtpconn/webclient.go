@@ -1587,6 +1587,11 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		if !slices.Contains(c.permissions, required) {
 			return c.error(group.UserError("not authorised"))
 		}
+		if m.Type == "chat" && m.Kind != "caption" && !slices.Contains(c.permissions, "op") {
+			if locked, _ := g.Data()["chatLocked"].(bool); locked {
+				return c.error(group.UserError("chat is locked"))
+			}
+		}
 
 		id := m.Id
 		if m.Type == "chat" && m.Dest == "" && id == "" {

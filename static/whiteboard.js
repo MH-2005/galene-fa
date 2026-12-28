@@ -1,6 +1,7 @@
-// Lightweight client-side HTML5 Canvas Whiteboard for Skyroom-Clone.
+// Lightweight client-side HTML5 Canvas Whiteboard (vector command engine).
+// Stores compact vector strokes/text instead of raw ImageData snapshots (~KB instead of ~900 MB).
 // Publishes via canvas.captureStream(15) as a native Galene video track (zero backend load).
-// CSP-safe: PNG export uses canvas.toBlob() + blob: URL, zero inline styles.
+// CSP-safe: PNG export uses canvas.toBlob() + blob: URL, inline text input uses CSSOM positioning.
 
 'use strict';
 
@@ -9,6 +10,7 @@
     const CANVAS_H = 720;
     const BG_WHITE = '#ffffff';
     const BG_BOARD = '#18362a';
+    const MAX_HISTORY = 100;
 
     /** @type {HTMLCanvasElement|null} */
     let canvas = null;
@@ -18,37 +20,41 @@
     let captureStream = null;
     /** @type {number|null} */
     let keepaliveTimer = null;
+    /** @type {HTMLInputElement|null} */
+    let activeTextInput = null;
 
     let tool = 'pen';
     let drawing = false;
-    let lastX = 0;
-    let lastY = 0;
+    /** @type {any} */
+    let activeStroke = null;
     let currentColor = '#1e293b';
     let currentSize = 4;
     let isSharing = false;
     let keepaliveTick = 0;
 
-    /** @type {Array<{ bg: string, history: any }>} */
+    /** @type {Array<{ bg: string, commands: Array<any>, redo: Array<any> }>} */
     let slides = [];
     let slideIndex = 0;
 
-    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void }} */
+    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void }} */
     let callbacks = {};
-
-    function core() {
-        return /** @type {any} */(window['SkyroomCore']);
-    }
 
     function i18n() {
         return /** @type {any} */(window['SkyroomI18n']);
     }
 
+    function reportError(err) {
+        if (callbacks.onError)
+            callbacks.onError(err);
+        else
+            console.error(err);
+    }
+
     function newSlide(bg) {
-        const c = core();
-        const history = c ? c.createWhiteboardHistory(25) : null;
         return {
             bg: bg || BG_WHITE,
-            history: history,
+            commands: [],
+            redo: [],
         };
     }
 
@@ -63,30 +69,80 @@
         ctx.restore();
     }
 
-    function captureSnapshot() {
-        if (!ctx)
-            return null;
-        return ctx.getImageData(0, 0, CANVAS_W, CANVAS_H);
-    }
-
-    function restoreSnapshot(imgData) {
-        if (!ctx)
+    function drawCommand(cmd) {
+        if (!ctx || !cmd)
             return;
-        if (imgData) {
-            ctx.putImageData(imgData, 0, 0);
-        } else {
-            const slide = slides[slideIndex];
-            fillBackground(slide ? slide.bg : BG_WHITE);
+        if (cmd.type === 'clear') {
+            fillBackground(cmd.bg || BG_WHITE);
+            return;
+        }
+        if (cmd.type === 'text') {
+            ctx.save();
+            ctx.fillStyle = cmd.color;
+            ctx.font = '600 ' + cmd.fontSize + 'px Vazirmatn, Tahoma, sans-serif';
+            ctx.textBaseline = 'top';
+            ctx.direction = 'rtl';
+            const lines = String(cmd.text || '').split('\n');
+            for (let i = 0; i < lines.length; i++) {
+                ctx.fillText(lines[i], cmd.x, cmd.y + i * cmd.fontSize * 1.35);
+            }
+            ctx.restore();
+            return;
+        }
+        if (cmd.type === 'stroke' && cmd.points && cmd.points.length > 0) {
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            if (cmd.tool === 'eraser') {
+                ctx.strokeStyle = cmd.bg || BG_WHITE;
+                ctx.lineWidth = Math.max(12, cmd.size * 4);
+                ctx.globalAlpha = 1;
+            } else if (cmd.tool === 'highlighter') {
+                ctx.strokeStyle = cmd.color;
+                ctx.lineWidth = Math.max(16, cmd.size * 4);
+                ctx.globalAlpha = 0.28;
+            } else {
+                ctx.strokeStyle = cmd.color;
+                ctx.lineWidth = cmd.size;
+                ctx.globalAlpha = 1;
+            }
+            ctx.beginPath();
+            ctx.moveTo(cmd.points[0][0], cmd.points[0][1]);
+            if (cmd.points.length === 1) {
+                ctx.lineTo(cmd.points[0][0] + 0.1, cmd.points[0][1] + 0.1);
+            } else {
+                for (let i = 1; i < cmd.points.length; i++) {
+                    ctx.lineTo(cmd.points[i][0], cmd.points[i][1]);
+                }
+            }
+            // Single stroke() call keeps translucent highlighter smooth with zero overlapping dots
+            ctx.stroke();
+            ctx.restore();
         }
     }
 
-    function pushSnapshot() {
+    function renderCurrentSlide(pendingStroke) {
         const slide = slides[slideIndex];
-        if (!slide || !slide.history)
+        if (!slide || !ctx)
             return;
-        const snap = captureSnapshot();
-        if (snap)
-            slide.history.push(snap);
+        fillBackground(slide.bg);
+        for (let i = 0; i < slide.commands.length; i++) {
+            drawCommand(slide.commands[i]);
+        }
+        if (pendingStroke) {
+            drawCommand(pendingStroke);
+        }
+    }
+
+    function pushCommand(cmd) {
+        const slide = slides[slideIndex];
+        if (!slide)
+            return;
+        slide.commands.push(cmd);
+        if (slide.commands.length > MAX_HISTORY) {
+            slide.commands.shift();
+        }
+        slide.redo = [];
         syncToolbar();
     }
 
@@ -100,9 +156,9 @@
         const undoBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-undo'));
         const redoBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-redo'));
         if (undoBtn)
-            undoBtn.disabled = !(slide && slide.history && slide.history.canUndo());
+            undoBtn.disabled = !(slide && slide.commands.length > 0);
         if (redoBtn)
-            redoBtn.disabled = !(slide && slide.history && slide.history.canRedo());
+            redoBtn.disabled = !(slide && slide.redo.length > 0);
         const prevBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-prev-slide'));
         const nextBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-next-slide'));
         if (prevBtn)
@@ -127,56 +183,76 @@
         const scaleX = CANVAS_W / (rect.width || CANVAS_W);
         const scaleY = CANVAS_H / (rect.height || CANVAS_H);
         return {
-            x: (e.clientX - rect.left) * scaleX,
-            y: (e.clientY - rect.top) * scaleY,
+            x: Math.max(0, Math.min(CANVAS_W, (e.clientX - rect.left) * scaleX)),
+            y: Math.max(0, Math.min(CANVAS_H, (e.clientY - rect.top) * scaleY)),
         };
     }
 
-    function strokeSegment(x1, y1, x2, y2) {
-        if (!ctx)
-            return;
-        const slide = slides[slideIndex];
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        if (tool === 'eraser') {
-            ctx.strokeStyle = slide ? slide.bg : BG_WHITE;
-            ctx.lineWidth = Math.max(12, currentSize * 4);
-            ctx.globalAlpha = 1;
-        } else if (tool === 'highlighter') {
-            ctx.strokeStyle = currentColor;
-            ctx.lineWidth = Math.max(16, currentSize * 4);
-            ctx.globalAlpha = 0.28;
-        } else {
-            ctx.strokeStyle = currentColor;
-            ctx.lineWidth = currentSize;
-            ctx.globalAlpha = 1;
+    function removeInlineTextInput() {
+        if (activeTextInput && activeTextInput.parentElement) {
+            activeTextInput.parentElement.removeChild(activeTextInput);
         }
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-        ctx.restore();
+        activeTextInput = null;
     }
 
-    function drawTextAt(x, y) {
-        if (!ctx)
+    function openInlineTextInput(clientX, clientY, canvasX, canvasY) {
+        if (!canvas || !ctx)
             return;
-        const text = window.prompt('متن مورد نظر را برای درج روی تخته وارد کنید:');
-        if (!text || !text.trim())
+        removeInlineTextInput();
+        const wrap = canvas.parentElement;
+        if (!wrap)
             return;
-        ctx.save();
-        ctx.fillStyle = currentColor;
+        const wrapRect = wrap.getBoundingClientRect();
         const fontSize = Math.max(20, currentSize * 6);
-        ctx.font = '600 ' + fontSize + 'px Vazirmatn, Tahoma, sans-serif';
-        ctx.textBaseline = 'top';
-        ctx.direction = 'rtl';
-        const lines = text.split('\n');
-        for (let i = 0; i < lines.length; i++) {
-            ctx.fillText(lines[i], x, y + i * fontSize * 1.35);
-        }
-        ctx.restore();
-        pushSnapshot();
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'sr-wb-inline-input';
+        input.placeholder = 'متن را بنویسید و Enter بزنید...';
+        const relLeft = Math.max(8, Math.min(wrapRect.width - 180, clientX - wrapRect.left));
+        const relTop = Math.max(8, Math.min(wrapRect.height - 44, clientY - wrapRect.top));
+        input.style.left = relLeft + 'px';
+        input.style.top = relTop + 'px';
+
+        let finished = false;
+        const commit = function() {
+            if (finished)
+                return;
+            finished = true;
+            const value = input.value;
+            removeInlineTextInput();
+            if (value && value.trim()) {
+                const cmd = {
+                    type: 'text',
+                    color: currentColor,
+                    fontSize: fontSize,
+                    x: canvasX,
+                    y: canvasY,
+                    text: value.trim(),
+                };
+                pushCommand(cmd);
+                renderCurrentSlide(null);
+            }
+        };
+        const cancel = function() {
+            if (finished)
+                return;
+            finished = true;
+            removeInlineTextInput();
+        };
+
+        input.addEventListener('keydown', function(ev) {
+            if (ev.key === 'Enter') {
+                ev.preventDefault();
+                commit();
+            } else if (ev.key === 'Escape') {
+                ev.preventDefault();
+                cancel();
+            }
+        });
+        input.addEventListener('blur', commit);
+        wrap.appendChild(input);
+        activeTextInput = input;
+        input.focus();
     }
 
     function onPointerDown(e) {
@@ -185,66 +261,83 @@
         const pt = getCanvasCoords(e);
         if (tool === 'text') {
             e.preventDefault();
-            drawTextAt(pt.x, pt.y);
+            openInlineTextInput(e.clientX, e.clientY, pt.x, pt.y);
             return;
         }
+        removeInlineTextInput();
         e.preventDefault();
         drawing = true;
-        lastX = pt.x;
-        lastY = pt.y;
+        const slide = slides[slideIndex];
+        activeStroke = {
+            type: 'stroke',
+            tool: tool,
+            color: currentColor,
+            size: currentSize,
+            bg: slide ? slide.bg : BG_WHITE,
+            points: [[Math.round(pt.x * 10) / 10, Math.round(pt.y * 10) / 10]],
+        };
         try {
             canvas.setPointerCapture(e.pointerId);
         } catch (err) {
             // ignore
         }
-        strokeSegment(pt.x, pt.y, pt.x + 0.1, pt.y + 0.1);
+        renderCurrentSlide(activeStroke);
     }
 
     function onPointerMove(e) {
-        if (!drawing)
+        if (!drawing || !activeStroke)
             return;
         e.preventDefault();
         const pt = getCanvasCoords(e);
-        strokeSegment(lastX, lastY, pt.x, pt.y);
-        lastX = pt.x;
-        lastY = pt.y;
+        const rx = Math.round(pt.x * 10) / 10;
+        const ry = Math.round(pt.y * 10) / 10;
+        const pts = activeStroke.points;
+        const last = pts[pts.length - 1];
+        if (last && Math.hypot(rx - last[0], ry - last[1]) < 1.2)
+            return;
+        pts.push([rx, ry]);
+        renderCurrentSlide(activeStroke);
     }
 
     function onPointerUp() {
-        if (!drawing)
+        if (!drawing || !activeStroke)
             return;
         drawing = false;
-        pushSnapshot();
+        const finished = activeStroke;
+        activeStroke = null;
+        pushCommand(finished);
+        renderCurrentSlide(null);
     }
 
     function loadSlide(idx) {
         if (idx < 0 || idx >= slides.length)
             return;
+        removeInlineTextInput();
         slideIndex = idx;
-        const slide = slides[slideIndex];
-        const snap = slide.history ? slide.history.current() : null;
-        restoreSnapshot(snap);
+        renderCurrentSlide(null);
         syncToolbar();
     }
 
     function addSlide() {
+        removeInlineTextInput();
         const bg = slides[slideIndex] ? slides[slideIndex].bg : BG_WHITE;
-        const s = newSlide(bg);
-        slides.push(s);
+        slides.push(newSlide(bg));
         slideIndex = slides.length - 1;
-        fillBackground(bg);
-        pushSnapshot();
+        renderCurrentSlide(null);
+        syncToolbar();
     }
 
     function clearCurrentSlide() {
+        removeInlineTextInput();
         const slide = slides[slideIndex];
         if (!slide)
             return;
-        fillBackground(slide.bg);
-        pushSnapshot();
+        pushCommand({ type: 'clear', bg: slide.bg });
+        renderCurrentSlide(null);
     }
 
     function toggleBackground() {
+        removeInlineTextInput();
         const slide = slides[slideIndex];
         if (!slide)
             return;
@@ -257,8 +350,8 @@
             currentColor = '#1e293b';
             if (colorEl) colorEl.value = currentColor;
         }
-        fillBackground(slide.bg);
-        pushSnapshot();
+        renderCurrentSlide(null);
+        syncToolbar();
     }
 
     function downloadPNG() {
@@ -278,7 +371,7 @@
 
     function startKeepalive() {
         stopKeepalive();
-        // Gently nudge static canvas so late joiners see current slide immediately
+        // Gently nudge static canvas so late joiners receive current slide immediately
         keepaliveTimer = window.setInterval(function() {
             if (!isSharing || !ctx || !captureStream)
                 return;
@@ -351,6 +444,7 @@
     }
 
     function close() {
+        removeInlineTextInput();
         const panel = document.getElementById('whiteboard-panel');
         if (panel)
             panel.classList.add('invisible');
@@ -367,6 +461,7 @@
     }
 
     function setTool(nextTool) {
+        removeInlineTextInput();
         tool = nextTool;
         document.querySelectorAll('[data-wb-tool]').forEach(function(el) {
             el.classList.toggle('is-active', el.getAttribute('data-wb-tool') === nextTool);
@@ -385,8 +480,7 @@
         if (slides.length === 0) {
             slides.push(newSlide(BG_WHITE));
             slideIndex = 0;
-            fillBackground(BG_WHITE);
-            pushSnapshot();
+            renderCurrentSlide(null);
         }
 
         canvas.addEventListener('pointerdown', onPointerDown);
@@ -422,16 +516,16 @@
         };
         bind('wb-undo', function() {
             const s = slides[slideIndex];
-            if (!s || !s.history) return;
-            const snap = s.history.undo();
-            if (snap) restoreSnapshot(snap);
+            if (!s || s.commands.length === 0) return;
+            s.redo.push(s.commands.pop());
+            renderCurrentSlide(null);
             syncToolbar();
         });
         bind('wb-redo', function() {
             const s = slides[slideIndex];
-            if (!s || !s.history) return;
-            const snap = s.history.redo();
-            if (snap) restoreSnapshot(snap);
+            if (!s || s.redo.length === 0) return;
+            s.commands.push(s.redo.pop());
+            renderCurrentSlide(null);
             syncToolbar();
         });
         bind('wb-clear', clearCurrentSlide);
@@ -444,7 +538,7 @@
             if (isSharing)
                 stopShare(false);
             else
-                startShare().catch(function(e) { console.error(e); });
+                startShare().catch(reportError);
         });
         bind('wb-close-btn', function() {
             if (isSharing)

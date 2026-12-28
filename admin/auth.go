@@ -7,7 +7,10 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jech/galene/group"
 )
 
 const (
@@ -39,11 +42,38 @@ func randomHex(nBytes int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+var (
+	dummyAdminOnce sync.Once
+	dummyAdminPW   group.Password
+)
+
+func getDummyAdminPassword() group.Password {
+	dummyAdminOnce.Do(func() {
+		pw, err := hashPassword("timing-equalizer-placeholder-value", bcryptCostAdmin)
+		if err == nil {
+			dummyAdminPW = pw
+		}
+	})
+	return dummyAdminPW
+}
+
+func isLoopbackPeer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	if isLoopbackPeer(r) {
+		return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	}
+	return false
 }
 
 func clientIP(r *http.Request) string {
@@ -51,10 +81,18 @@ func clientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	// Trust proxy header only when peer is loopback (e.g., local Nginx)
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	// Trust proxy headers only when peer is loopback (e.g., local reverse proxy)
+	if isLoopbackPeer(r) {
 		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			return realIP
+			if ip := net.ParseIP(realIP); ip != nil {
+				return ip.String()
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if ip := net.ParseIP(first); ip != nil {
+				return ip.String()
+			}
 		}
 	}
 	return host
@@ -209,7 +247,7 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 func checkMutatingHeaders(r *http.Request) bool {
-	if r.Header.Get("X-Requested-With") != "SkyroomAdmin" {
+	if r.Header.Get("X-Requested-With") != "FastRoomAdmin" {
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {

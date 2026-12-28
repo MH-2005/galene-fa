@@ -119,7 +119,7 @@ body.galene {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    background: linear-gradient(135deg, var(--primary), #14b8a6);
     color: #fff;
     flex-shrink: 0;
     box-shadow: var(--shadow-sm);
@@ -366,6 +366,12 @@ body.galene {
 
 .sr-dropdown-item.is-danger:hover {
     background: var(--danger-soft);
+}
+
+.sr-dropdown-credit {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    justify-content: center;
 }
 
 .sr-dropdown-sep {
@@ -1383,6 +1389,7 @@ body.galene {
 }
 
 .sr-wb-canvas-wrap {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
@@ -1390,6 +1397,23 @@ body.galene {
     justify-content: center;
     padding: 0.75rem;
     overflow: hidden;
+}
+
+.sr-wb-inline-input {
+    position: absolute;
+    z-index: 20;
+    min-width: 10rem;
+    max-width: 60%;
+    padding: 0.3rem 0.55rem;
+    border: 2px solid var(--primary);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.96);
+    color: #0f172a;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    direction: rtl;
+    outline: none;
+    box-shadow: var(--shadow-md);
 }
 
 #whiteboard-canvas {
@@ -1450,9 +1474,9 @@ body.galene {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    background: linear-gradient(135deg, var(--primary), #14b8a6);
     color: #fff;
-    box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+    box-shadow: 0 8px 24px var(--primary-soft);
 }
 
 .sr-login-title {
@@ -1820,7 +1844,7 @@ body.galene {
 
 .toastify.info {
     background: #1e3a8a !important;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--primary);
     color: #fff !important;
 }
 

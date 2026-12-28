@@ -70,7 +70,7 @@ async function createObject(url, values) {
         body: JSON.stringify(values),
         headers: {
             'If-None-Match': '*',
-            'Content-Type:': 'application/json',
+            'Content-Type': 'application/json',
         }
     });
     if(!r.ok)
@@ -144,6 +144,7 @@ async function updateObject(url, values, etag) {
     }
     let r = await fetch(url, {
         method: 'PUT',
+        body: JSON.stringify(data),
         headers: {
             'Content-Type': 'application/json',
             'If-Match': old.etag,
@@ -283,6 +284,14 @@ async function updateUser(group, user, wildcard, values, etag) {
     return await updateObject(userURL(group, user, wildcard),  values, etag);
 }
 
+function utf8ToBase64(text) {
+    let bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++)
+        bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+}
+
 /**
  * setPassword sets a user's password.
  * If oldpassword is provided, then it is used for authentication instead
@@ -305,7 +314,7 @@ async function setPassword(group, user, wildcard, password, oldpassword) {
     if(oldpassword) {
         options.credentials = 'omit';
         options.headers['Authorization'] =
-            `Basic ${btoa(user + ':' + oldpassword)}`
+            `Basic ${utf8ToBase64(user + ':' + oldpassword)}`
     }
 
     let r = await fetch(userURL(group, user, wildcard) + '/.password', options);

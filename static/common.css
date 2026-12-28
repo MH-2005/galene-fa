@@ -7,35 +7,35 @@
     font-display: swap;
 }
 
-/* Skyroom Theme Tokens — Dark Slate Default + Light Mode */
+/* FastRoom Theme Tokens — Matte Carbon Default + Crisp Light Mode */
 :root,
 [data-theme="dark"] {
     color-scheme: dark;
 
-    --bg-canvas: #0f172a;
-    --bg-surface: #1e293b;
-    --bg-surface-2: #263348;
-    --bg-elevated: #283548;
-    --bg-hover: rgba(148, 163, 184, 0.12);
-    --bg-active: rgba(59, 130, 246, 0.18);
-    --bg-stage: #090e1a;
-    --bg-header: rgba(15, 23, 42, 0.94);
-    --bg-input: #0f172a;
-    --bg-backdrop: rgba(2, 6, 23, 0.72);
+    --bg-canvas: #0e1116;
+    --bg-surface: #151921;
+    --bg-surface-2: #1c222d;
+    --bg-elevated: #202734;
+    --bg-hover: rgba(148, 163, 184, 0.11);
+    --bg-active: rgba(20, 184, 166, 0.16);
+    --bg-stage: #080a0e;
+    --bg-header: rgba(14, 17, 22, 0.94);
+    --bg-input: #0f131a;
+    --bg-backdrop: rgba(4, 6, 10, 0.76);
 
-    --border: #334155;
-    --border-subtle: rgba(148, 163, 184, 0.16);
-    --border-strong: #475569;
+    --border: #2a3140;
+    --border-subtle: rgba(148, 163, 184, 0.14);
+    --border-strong: #3a4457;
 
     --text-primary: #f1f5f9;
     --text-secondary: #cbd5e1;
-    --text-muted: #94a3b8;
-    --text-inverse: #0f172a;
+    --text-muted: #8b95a7;
+    --text-inverse: #0e1116;
 
-    /* Brand & Semantic Colors */
-    --primary: #3b82f6;
-    --primary-hover: #2563eb;
-    --primary-soft: rgba(59, 130, 246, 0.16);
+    /* FastRoom Accent (Matte Teal — overridable via White-Label) */
+    --primary: #0d9488;
+    --primary-hover: #0f766e;
+    --primary-soft: rgba(20, 184, 166, 0.16);
 
     --success: #22c55e;
     --success-hover: #16a34a;
@@ -49,31 +49,31 @@
     --danger-hover: #dc2626;
     --danger-soft: rgba(239, 68, 68, 0.16);
 
-    /* Exact Skyroom Role Colors */
+    /* Role Colors */
     --role-admin: #ef4444;
     --role-admin-soft: rgba(239, 68, 68, 0.16);
-    --role-op: #3b82f6;
-    --role-op-soft: rgba(59, 130, 246, 0.16);
+    --role-op: #38bdf8;
+    --role-op-soft: rgba(56, 189, 248, 0.16);
     --role-present: #22c55e;
     --role-present-soft: rgba(34, 197, 94, 0.16);
     --role-guest: #f1f5f9;
     --role-guest-soft: rgba(241, 245, 249, 0.1);
 
     /* Chat Surfaces */
-    --msg-bg: #263348;
-    --msg-self-bg: rgba(59, 130, 246, 0.18);
-    --msg-op-bg: rgba(59, 130, 246, 0.12);
+    --msg-bg: #1c222d;
+    --msg-self-bg: rgba(20, 184, 166, 0.16);
+    --msg-op-bg: rgba(56, 189, 248, 0.11);
     --msg-private-bg: rgba(245, 158, 11, 0.12);
     --msg-private-border: rgba(245, 158, 11, 0.45);
-    --msg-system-bg: rgba(148, 163, 184, 0.1);
+    --msg-system-bg: rgba(148, 163, 184, 0.09);
 
-    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
-    --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
-    --shadow-lg: 0 20px 55px rgba(0, 0, 0, 0.55);
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+    --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.46);
+    --shadow-lg: 0 20px 55px rgba(0, 0, 0, 0.6);
 
     --scrollbar-track: transparent;
-    --scrollbar-thumb: rgba(148, 163, 184, 0.28);
-    --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
+    --scrollbar-thumb: rgba(139, 149, 167, 0.28);
+    --scrollbar-thumb-hover: rgba(139, 149, 167, 0.48);
 
     --radius-sm: 0.4rem;
     --radius-md: 0.65rem;
@@ -86,29 +86,29 @@
 [data-theme="light"] {
     color-scheme: light;
 
-    --bg-canvas: #f1f5f9;
+    --bg-canvas: #f4f6f8;
     --bg-surface: #ffffff;
     --bg-surface-2: #f8fafc;
     --bg-elevated: #ffffff;
     --bg-hover: rgba(15, 23, 42, 0.06);
-    --bg-active: rgba(37, 99, 235, 0.12);
-    --bg-stage: #0f172a;
+    --bg-active: rgba(13, 148, 136, 0.12);
+    --bg-stage: #0e1116;
     --bg-header: rgba(255, 255, 255, 0.96);
     --bg-input: #f8fafc;
-    --bg-backdrop: rgba(15, 23, 42, 0.48);
+    --bg-backdrop: rgba(14, 17, 22, 0.5);
 
-    --border: #cbd5e1;
-    --border-subtle: rgba(15, 23, 42, 0.1);
-    --border-strong: #94a3b8;
+    --border: #d1d9e2;
+    --border-subtle: rgba(15, 23, 42, 0.09);
+    --border-strong: #9aa6b5;
 
     --text-primary: #0f172a;
     --text-secondary: #334155;
     --text-muted: #64748b;
     --text-inverse: #f8fafc;
 
-    --primary: #2563eb;
-    --primary-hover: #1d4ed8;
-    --primary-soft: rgba(37, 99, 235, 0.1);
+    --primary: #0f766e;
+    --primary-hover: #115e59;
+    --primary-soft: rgba(15, 118, 110, 0.11);
 
     --success: #16a34a;
     --success-hover: #15803d;
@@ -124,23 +124,23 @@
 
     --role-admin: #dc2626;
     --role-admin-soft: rgba(220, 38, 38, 0.1);
-    --role-op: #2563eb;
-    --role-op-soft: rgba(37, 99, 235, 0.1);
+    --role-op: #0284c7;
+    --role-op-soft: rgba(2, 132, 199, 0.1);
     --role-present: #16a34a;
     --role-present-soft: rgba(22, 163, 74, 0.1);
     --role-guest: #1e293b;
     --role-guest-soft: rgba(30, 41, 59, 0.08);
 
     --msg-bg: #f1f5f9;
-    --msg-self-bg: rgba(37, 99, 235, 0.12);
-    --msg-op-bg: rgba(37, 99, 235, 0.08);
+    --msg-self-bg: rgba(15, 118, 110, 0.1);
+    --msg-op-bg: rgba(2, 132, 199, 0.08);
     --msg-private-bg: rgba(217, 119, 6, 0.1);
     --msg-private-border: rgba(217, 119, 6, 0.45);
     --msg-system-bg: rgba(100, 116, 139, 0.12);
 
-    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.08);
-    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
-    --shadow-lg: 0 20px 55px rgba(15, 23, 42, 0.18);
+    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.07);
+    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.11);
+    --shadow-lg: 0 20px 55px rgba(15, 23, 42, 0.16);
 
     --scrollbar-thumb: rgba(100, 116, 139, 0.3);
     --scrollbar-thumb-hover: rgba(100, 116, 139, 0.5);

@@ -122,6 +122,7 @@
         'client not found': 'کاربر مورد نظر در اتاق یافت نشد.',
         'user unknown': 'کاربر مورد نظر در اتاق یافت نشد.',
         'this user doesn\'t chat': 'ارسال پیام برای این کاربر ممکن نیست.',
+        'chat is locked': 'ارسال پیام در گفتگو توسط اپراتور قفل شده است.',
         'this is not a real user': 'این عملیات روی کاربر سیستمی مجاز نیست.',
         'join a group first': 'ابتدا وارد اتاق شوید.',
         'you are not joined': 'شما در این اتاق حضور ندارید.',
@@ -243,7 +244,7 @@
 
     /** @type {Record<string, string>} */
     const STRINGS = {
-        appName: 'اسکای‌روم',
+        appName: 'فَست‌روم',
         waitingStage: 'در انتظار شروع ارائه...',
         waitingStageSub: 'هنگامی که ارائه‌دهنده تصویر دسکتاپ، تخته سفید یا مدیا را به اشتراک بگذارد، اینجا نمایش داده می‌شود.',
         onlineLabel: 'آنلاین',

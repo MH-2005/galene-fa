@@ -59,7 +59,7 @@ func doJSON(h http.Handler, method, target string, body any, cookie *http.Cookie
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if withHeader {
-		req.Header.Set("X-Requested-With", "SkyroomAdmin")
+		req.Header.Set("X-Requested-With", "FastRoomAdmin")
 	}
 	if csrf != "" {
 		req.Header.Set("X-CSRF-Token", csrf)
