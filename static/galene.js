@@ -21,6 +21,75 @@
 'use strict';
 
 /**
+ * Skyroom localization and pure core helpers.
+ * @type {any}
+ */
+const SR_I18N = window['SkyroomI18n'];
+/** @type {any} */
+const SR_CORE = window['SkyroomCore'];
+/** @type {any} */
+const SR_SHELL = window['SkyroomShell'];
+
+/**
+ * Skyroom runtime state (roles, reconnect, private chat, whiteboard, stats).
+ */
+let lastPermissions = [];
+let groupData = {};
+let manualDisconnect = false;
+let wasKicked = false;
+let fatalJoinError = false;
+let wasJoined = false;
+let reconnectAttempt = 0;
+let reconnectTimer = null;
+let isReconnectAttempt = false;
+let lastJoinUsername = '';
+let lastJoinPassword = '';
+let privateTargetId = null;
+let privateTargetName = '';
+let unreadChatCount = 0;
+let pinnedLocalId = null;
+let whiteboardStreamId = null;
+let statsPollTimer = null;
+let prevStatsSnapshot = null;
+let desiredCamAudio = false;
+let desiredCamVideo = false;
+let activeAudioCtx = null;
+
+/**
+ * Play a gentle two-note Web Audio chime when an operator grants presenting rights.
+ */
+function playPromotionChime() {
+    if (getSettings().chimeEnabled === false)
+        return;
+    try {
+        const AudioCtx = window.AudioContext || window['webkitAudioContext'];
+        if (!AudioCtx)
+            return;
+        if (!activeAudioCtx)
+            activeAudioCtx = new AudioCtx();
+        if (activeAudioCtx.state === 'suspended')
+            activeAudioCtx.resume();
+        const now = activeAudioCtx.currentTime;
+        const notes = [523.25, 659.25]; // C5 -> E5
+        notes.forEach(function(freq, i) {
+            const osc = activeAudioCtx.createOscillator();
+            const gain = activeAudioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + i * 0.12);
+            gain.gain.setValueAtTime(0.001, now + i * 0.12);
+            gain.gain.exponentialRampToValueAtTime(0.08, now + i * 0.12 + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 0.28);
+            osc.connect(gain);
+            gain.connect(activeAudioCtx.destination);
+            osc.start(now + i * 0.12);
+            osc.stop(now + i * 0.12 + 0.3);
+        });
+    } catch (e) {
+        // ignore audio errors
+    }
+}
+
+/**
  * The name of the group that we join.
  *
  * @type {string}
@@ -198,6 +267,27 @@ function reflectSettings() {
         store = true;
     }
 
+    let chimebox = document.getElementById('chimebox');
+    if(chimebox instanceof HTMLInputElement) {
+        if(settings.hasOwnProperty('chimeEnabled'))
+            chimebox.checked = settings.chimeEnabled !== false;
+        else {
+            settings.chimeEnabled = chimebox.checked;
+            store = true;
+        }
+    }
+
+    let preset = settings.preset || 'balanced';
+    document.querySelectorAll('.sr-preset-card').forEach(function(card) {
+        card.classList.toggle('is-active', card.getAttribute('data-preset') === preset);
+    });
+
+    if(!settings.hasOwnProperty('resolution') && SR_CORE) {
+        let p = SR_CORE.resolveMediaPreset(preset);
+        settings.resolution = p.resolution;
+        store = true;
+    }
+
     if(store)
         storeSettings(settings);
 }
@@ -211,30 +301,92 @@ function isMobileLayout() {
 }
 
 /**
- * Conditionally hide the video pane.  If force is true, hide it even if
- * there are videos.
+ * Conditionally hide the video pane and toggle the Persian empty-stage state.
  *
  * @param {boolean} [force]
  */
 function hideVideo(force) {
-    let mediadiv = document.getElementById('peers');
-    if(mediadiv.childElementCount > 0 && !force)
+    let stageCount = document.getElementById('peers').childElementCount;
+    let stripCount = document.getElementById('webcam-strip').childElementCount;
+    let total = stageCount + stripCount;
+    if(total > 0 && !force) {
+        updateMediaStageLayout();
         return;
+    }
     setVisibility('video-container', false);
+    setVisibility('stage-empty', true);
+    let ws = document.getElementById('mainrow');
+    if(ws) ws.setAttribute('data-has-stage', 'false');
     scheduleReconsiderDownRate();
 }
 
 /**
- * Show the video pane.
+ * Show the video pane and update Skyroom stage/strip layout.
  */
 function showVideo() {
-    let hasmedia = document.getElementById('peers').childElementCount > 0;
-    if(isMobileLayout()) {
-        setVisibility('show-video', false);
-        setVisibility('collapse-video', hasmedia);
-    }
-    setVisibility('video-container', hasmedia);
+    updateMediaStageLayout();
     scheduleReconsiderDownRate();
+}
+
+/**
+ * Route media tiles cleanly between #peers (Main Stage) and #webcam-strip.
+ * When no screen share / whiteboard / media / pinned camera is active,
+ * webcams gracefully expand into the main stage grid.
+ */
+function updateMediaStageLayout() {
+    let peersDiv = document.getElementById('peers');
+    let stripDiv = document.getElementById('webcam-strip');
+    let ws = document.getElementById('mainrow');
+    if(!peersDiv || !stripDiv)
+        return;
+
+    let allStreams = [];
+    if(serverConnection) {
+        for(let id in serverConnection.up)
+            allStreams.push(serverConnection.up[id]);
+        for(let id in serverConnection.down)
+            allStreams.push(serverConnection.down[id]);
+    }
+
+    if(pinnedLocalId && !allStreams.some(s => s.localId === pinnedLocalId))
+        pinnedLocalId = null;
+
+    let hasStageContent = false;
+    allStreams.forEach(s => {
+        if(SR_CORE && SR_CORE.routeStreamZone(s.label, s.localId === pinnedLocalId) === 'stage')
+            hasStageContent = true;
+    });
+
+    if(ws)
+        ws.setAttribute('data-has-stage', hasStageContent ? 'true' : 'false');
+
+    let stageVisible = 0;
+    let stripVisible = 0;
+
+    allStreams.forEach(s => {
+        let el = document.getElementById('peer-' + s.localId);
+        if(!el)
+            return;
+        let isHidden = el.classList.contains('peer-hidden');
+        let zone = (hasStageContent && SR_CORE)
+            ? SR_CORE.routeStreamZone(s.label, s.localId === pinnedLocalId)
+            : 'stage';
+        if(zone === 'strip') {
+            if(el.parentElement !== stripDiv)
+                stripDiv.appendChild(el);
+            if(!isHidden)
+                stripVisible++;
+        } else {
+            if(el.parentElement !== peersDiv)
+                peersDiv.appendChild(el);
+            if(!isHidden)
+                stageVisible++;
+        }
+    });
+
+    stripDiv.classList.toggle('is-empty', stripVisible === 0);
+    setVisibility('video-container', stageVisible > 0);
+    setVisibility('stage-empty', stageVisible === 0);
 }
 
 /**
@@ -263,19 +415,20 @@ function setConnected(connected) {
     let connectionbox = document.getElementById('login-container');
     if(connected) {
         clearChat();
-        let testCamera =  /** @type{HTMLDetailsElement} */
+        let testCamera = /** @type{HTMLDetailsElement} */
             (document.getElementById('test-camera'));
-        // this causes the camera test to stop running
-        testCamera.open = false;
+        if(testCamera)
+            testCamera.open = false;
         userbox.classList.remove('invisible');
         connectionbox.classList.add('invisible');
         displayUsername();
         window.onresize = function(e) {
             scheduleReconsiderDownRate();
-        }
+        };
     } else {
         userbox.classList.add('invisible');
-        connectionbox.classList.remove('invisible');
+        if(!reconnectTimer)
+            connectionbox.classList.remove('invisible');
         hideVideo();
         window.onresize = null;
     }
@@ -315,7 +468,9 @@ function setChangePassword(username) {
  * Join a group.
  */
 async function join() {
-    let username = getInputElement('username').value.trim();
+    let username = isReconnectAttempt && lastJoinUsername
+        ? lastJoinUsername
+        : getInputElement('username').value.trim();
     let credentials;
     if(token) {
         pwAuth = false;
@@ -347,8 +502,13 @@ async function join() {
             console.warn(`Unexpected probing state ${probingState}`);
             probingState = null;
         }
-        let pw = getInputElement('password').value;
-        getInputElement('password').value = '';
+        let pwInput = getInputElement('password');
+        let pw = isReconnectAttempt ? lastJoinPassword : pwInput.value;
+        pwInput.value = '';
+        if(!isReconnectAttempt) {
+            lastJoinUsername = username;
+            lastJoinPassword = pw;
+        }
         if(!groupStatus.authServer) {
             pwAuth = true;
             credentials = pw;
@@ -362,6 +522,7 @@ async function join() {
             };
         }
     }
+    isReconnectAttempt = false;
 
     try {
         await serverConnection.join(group, username, credentials);
@@ -387,6 +548,40 @@ function onPeerConnection() {
     return conf;
 }
 
+function cancelReconnect() {
+    if(reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    setVisibility('reconnect-banner', false);
+}
+
+function scheduleReconnect() {
+    if(reconnectTimer !== null)
+        return;
+    let delay = SR_CORE ? SR_CORE.getReconnectDelay(reconnectAttempt) : 3000;
+    reconnectAttempt++;
+    let textEl = document.getElementById('reconnect-text');
+    if(textEl) {
+        let secs = SR_I18N ? SR_I18N.toPersianDigits(Math.round(delay / 1000)) : String(Math.round(delay / 1000));
+        let att = SR_I18N ? SR_I18N.toPersianDigits(reconnectAttempt) : String(reconnectAttempt);
+        textEl.textContent = `ارتباط با سرور قطع شد — تلاش مجدد (${att}) تا ${secs} ثانیه دیگر...`;
+    }
+    setVisibility('reconnect-banner', true);
+    reconnectTimer = setTimeout(async function() {
+        reconnectTimer = null;
+        if(manualDisconnect || wasKicked || fatalJoinError)
+            return;
+        try {
+            isReconnectAttempt = true;
+            await serverConnect();
+        } catch(e) {
+            isReconnectAttempt = false;
+            console.warn('Reconnect failed:', e);
+        }
+    }, delay);
+}
+
 /**
  * @this {ServerConnection}
  * @param {number} code
@@ -395,13 +590,35 @@ function onPeerConnection() {
 function gotClose(code, reason) {
     closeUpMedia();
     closeSafariStream();
-    setConnected(false);
+    if(window['SkyroomWhiteboard'] && window['SkyroomWhiteboard'].isSharing())
+        window['SkyroomWhiteboard'].stopShare(true);
+    whiteboardStreamId = null;
+    desiredCamAudio = false;
+    desiredCamVideo = false;
+    lastPermissions = [];
+    pinnedLocalId = null;
+    stopStatsPolling();
+
+    let shouldRetry = SR_CORE ? SR_CORE.shouldAutoReconnect({
+        manualDisconnect: manualDisconnect,
+        wasKicked: wasKicked,
+        fatalJoinError: fatalJoinError,
+        wasJoined: wasJoined,
+        closeCode: code,
+    }) : false;
+
+    if(shouldRetry) {
+        setConnected(false);
+        scheduleReconnect();
+    } else {
+        cancelReconnect();
+        wasJoined = false;
+        setConnected(false);
+    }
     if(code !== 1000) {
         console.warn('Socket close', code, reason);
     }
-    let form = document.getElementById('loginform');
-    if(!(form instanceof HTMLFormElement))
-        throw new Error('Bad type for loginform');
+    setButtonsVisibility();
 }
 
 /**
@@ -499,8 +716,9 @@ function getVisibility(id) {
  */
 function setButtonsVisibility() {
     let connected = serverConnection && serverConnection.socket;
-    let permissions = serverConnection.permissions;
+    let permissions = (serverConnection && serverConnection.permissions) || [];
     let canWebrtc = !(typeof RTCPeerConnection === 'undefined');
+    let isOp = permissions.indexOf('op') >= 0;
     let canPresent = canWebrtc &&
         ('mediaDevices' in navigator) &&
         ('getUserMedia' in navigator.mediaDevices) &&
@@ -509,47 +727,145 @@ function setButtonsVisibility() {
         ('mediaDevices' in navigator) &&
         ('getDisplayMedia' in navigator.mediaDevices) &&
         permissions.indexOf('present') >= 0;
-    let local = !!findUpMedia('camera');
-    let mediacount = document.getElementById('peers').childElementCount;
-    let mobilelayout = isMobileLayout();
+    let canRecord = isOp && permissions.indexOf('record') >= 0;
+    let canToken = permissions.indexOf('token') >= 0;
+    let canMessage = permissions.indexOf('message') >= 0;
+    let chatLocked = !!(groupData && groupData.chatLocked);
+    let canSendChat = connected && canMessage && (!chatLocked || isOp);
 
-    // don't allow multiple presentations
-    setVisibility('presentbutton', canPresent && !local);
-    setVisibility('unpresentbutton', local);
+    // Unified Skyroom toolbar hides legacy Enable/Disable buttons
+    setVisibility('presentbutton', false);
+    setVisibility('unpresentbutton', false);
 
-    setVisibility('mutebutton', !connected || canPresent);
-
-    // allow multiple shared documents
-    setVisibility('sharebutton', canShare);
+    setVisibility('mutebutton', !!connected && canPresent);
+    setVisibility('webcambutton', !!connected && canPresent);
+    setVisibility('sharebutton', !!connected && canShare);
+    setVisibility('whiteboardbutton', !!connected && canPresent);
+    setVisibility('mediabutton', !!connected && canPresent && canFile());
+    setVisibility('recordbutton', !!connected && canRecord);
+    setVisibility('raisehandbutton', !!connected);
 
     setVisibility('mediaoptions', canPresent);
     setVisibility('sendform', canPresent);
     setVisibility('simulcastform', canPresent);
 
-    setVisibility('collapse-video', mediacount && mobilelayout);
+    // Operator menus
+    setVisibility('chat-menu-btn', !!connected && isOp);
+    setVisibility('menu-close-room-btn', !!connected && isOp);
+    setVisibility('menu-invite-btn', !!connected && canToken);
+    let recLink = /** @type {HTMLAnchorElement|null} */(document.getElementById('menu-recordings-link'));
+    if(recLink) {
+        if(connected && canRecord && group) {
+            recLink.href = '/recordings/' + group.split('/').map(encodeURIComponent).join('/') + '/';
+            recLink.classList.remove('invisible');
+        } else {
+            recLink.classList.add('invisible');
+        }
+    }
+
+    // Room & Chat lock indicators
+    let isLocked = !!(groupStatus && groupStatus.locked);
+    setVisibility('locked-badge', isLocked);
+    let lockRoomLabel = document.getElementById('chat-lock-room-label');
+    if(lockRoomLabel)
+        lockRoomLabel.textContent = isLocked ? 'باز کردن ورود به اتاق' : 'قفل کردن ورود به اتاق';
+    let lockRoomIcon = document.getElementById('chat-lock-room-icon');
+    if(lockRoomIcon)
+        lockRoomIcon.setAttribute('href', isLocked ? '/icons.svg#icon-unlock' : '/icons.svg#icon-lock');
+
+    let chatLockLabel = document.getElementById('chat-lock-label');
+    if(chatLockLabel)
+        chatLockLabel.textContent = chatLocked ? 'باز کردن ارسال پیام' : 'قفل کردن ارسال پیام';
+    let chatLockIcon = document.getElementById('chat-lock-icon');
+    if(chatLockIcon)
+        chatLockIcon.setAttribute('href', chatLocked ? '/icons.svg#icon-unlock' : '/icons.svg#icon-lock');
+    setVisibility('chat-lock-banner', chatLocked);
+
+    // Chat read-only state
+    setVisibility('chat-readonly-bar', !!connected && !canSendChat);
+    setVisibility('chat-composer', !connected || canSendChat);
+    let inputEl = /** @type {HTMLTextAreaElement|null} */(document.getElementById('input'));
+    let sendBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('inputbutton'));
+    if(inputEl) inputEl.disabled = !canSendChat;
+    if(sendBtn) sendBtn.disabled = !canSendChat;
+
+    // Sync active toolbar indicators
+    syncMediaToolbarState();
+    syncRaiseHandButton();
+    syncRecordingIndicator();
+}
+
+function syncMediaToolbarState() {
+    let cam = findUpMedia('camera');
+    let hasAudio = !!(cam && cam.stream && cam.stream.getAudioTracks().length > 0);
+    let hasVideo = !!(cam && cam.stream && cam.stream.getVideoTracks().length > 0);
+    let isMuted = !!getSettings().localMute || !hasAudio;
+
+    let muteBtn = document.getElementById('mutebutton');
+    let muteIcon = document.getElementById('mute-icon');
+    if(muteBtn) {
+        muteBtn.classList.toggle('is-muted', isMuted);
+        muteBtn.classList.toggle('is-on-success', !isMuted && hasAudio);
+    }
+    if(muteIcon)
+        muteIcon.setAttribute('href', isMuted ? '/icons.svg#icon-mic-off' : '/icons.svg#icon-mic');
+
+    let wb = document.getElementById('webcambutton');
+    let wbIcon = document.getElementById('webcam-icon');
+    if(wb) {
+        wb.classList.toggle('is-on-success', hasVideo);
+        wb.classList.toggle('is-muted', !hasVideo);
+    }
+    if(wbIcon)
+        wbIcon.setAttribute('href', hasVideo ? '/icons.svg#icon-video' : '/icons.svg#icon-video-off');
+
+    let share = findUpMedia('screenshare');
+    let shareBtn = document.getElementById('sharebutton');
+    if(shareBtn)
+        shareBtn.classList.toggle('is-active', !!(share && share.id !== whiteboardStreamId));
+}
+
+function syncRaiseHandButton() {
+    let btn = document.getElementById('raisehandbutton');
+    if(!btn || !serverConnection)
+        return;
+    let me = serverConnection.users[serverConnection.id];
+    let raised = !!(me && me.data && me.data.raisehand);
+    btn.classList.toggle('is-hand-raised', raised);
+    btn.title = raised ? 'پایین آوردن دست' : 'بالا بردن دست (درخواست صحبت)';
+    btn.setAttribute('aria-label', btn.title);
+    let lbl = btn.querySelector('.sr-tool-label');
+    if(lbl)
+        lbl.textContent = raised ? 'پایین آوردن دست' : 'بالا بردن دست';
+}
+
+function syncRecordingIndicator() {
+    let recording = serverConnection && SR_CORE
+        ? SR_CORE.isRecordingActive(serverConnection.users)
+        : false;
+    setVisibility('recording-badge', recording);
+    let btn = document.getElementById('recordbutton');
+    let icon = document.getElementById('record-icon');
+    let label = document.getElementById('record-label');
+    if(btn)
+        btn.classList.toggle('is-recording', recording);
+    if(icon)
+        icon.setAttribute('href', recording ? '/icons.svg#icon-stop-square' : '/icons.svg#icon-record');
+    if(label)
+        label.textContent = recording ? 'توقف ضبط' : 'ضبط';
 }
 
 /**
- * Sets the local mute state.  If reflect is true, updates the stored settings.
+ * Sets the local mute state. If reflect is true, updates the stored settings.
  *
  * @param {boolean} mute
  * @param {boolean} [reflect]
  */
 function setLocalMute(mute, reflect) {
     muteLocalTracks(mute);
-    let button = document.getElementById('mutebutton');
-    let icon = button.querySelector("span .fas");
-    if(mute){
-        icon.classList.add('fa-microphone-slash');
-        icon.classList.remove('fa-microphone');
-        button.classList.add('muted');
-    } else {
-        icon.classList.remove('fa-microphone-slash');
-        icon.classList.add('fa-microphone');
-        button.classList.remove('muted');
-    }
     if(reflect)
         updateSettings({localMute: mute});
+    syncMediaToolbarState();
 }
 
 getSelectElement('videoselect').onchange = function(e) {
@@ -601,20 +917,102 @@ getInputElement('hqaudiobox').onchange = function(e) {
     replaceCameraStream();
 };
 
-document.getElementById('mutebutton').onclick = function(e) {
+document.getElementById('mutebutton').onclick = async function(e) {
     e.preventDefault();
-    let localMute = getSettings().localMute;
-    if (localMute && !findUpMedia('camera')) {
-        displayMessage('Please use Enable to enable your camera or microphone.');
-    } else {
-        localMute = !localMute;
-        setLocalMute(localMute, true);
+    let cam = findUpMedia('camera');
+    let hasAudio = !!(cam && cam.stream && cam.stream.getAudioTracks().length > 0);
+    if(!cam) {
+        desiredCamAudio = true;
+        desiredCamVideo = false;
+        setLocalMute(false, true);
+        await addLocalMedia(null, { audioOnly: true });
+        syncMediaToolbarState();
+        return;
     }
+    if(!hasAudio) {
+        desiredCamAudio = true;
+        desiredCamVideo = cam.stream.getVideoTracks().length > 0;
+        setLocalMute(false, true);
+        await addLocalMedia(cam.localId, { forceAudio: true, forceVideo: desiredCamVideo });
+        syncMediaToolbarState();
+        return;
+    }
+    let nextMute = !getSettings().localMute;
+    desiredCamAudio = !nextMute;
+    setLocalMute(nextMute, true);
+};
+
+document.getElementById('webcambutton').onclick = async function(e) {
+    e.preventDefault();
+    let cam = findUpMedia('camera');
+    let hasVideo = !!(cam && cam.stream && cam.stream.getVideoTracks().length > 0);
+    if(!cam) {
+        desiredCamVideo = true;
+        let audioOn = desiredCamAudio || !getSettings().localMute;
+        await addLocalMedia(null, { forceVideo: true, forceAudio: audioOn });
+        syncMediaToolbarState();
+        return;
+    }
+    if(hasVideo) {
+        let hasAudio = cam.stream.getAudioTracks().length > 0 && !getSettings().localMute;
+        desiredCamVideo = false;
+        if(hasAudio) {
+            await addLocalMedia(cam.localId, { audioOnly: true });
+        } else {
+            closeUpMedia('camera');
+        }
+    } else {
+        desiredCamVideo = true;
+        let hasAudio = cam.stream.getAudioTracks().length > 0;
+        await addLocalMedia(cam.localId, { forceVideo: true, forceAudio: hasAudio });
+    }
+    syncMediaToolbarState();
 };
 
 document.getElementById('sharebutton').onclick = function(e) {
     e.preventDefault();
-    addShareMedia();
+    let existing = findUpMedia('screenshare');
+    if(existing && existing.id !== whiteboardStreamId) {
+        existing.close();
+        syncMediaToolbarState();
+    } else {
+        addShareMedia();
+    }
+};
+
+document.getElementById('raisehandbutton').onclick = function(e) {
+    e.preventDefault();
+    if(!serverConnection || !serverConnection.socket)
+        return;
+    let me = serverConnection.users[serverConnection.id];
+    let raised = !!(me && me.data && me.data.raisehand);
+    serverConnection.userAction('setdata', serverConnection.id, {
+        raisehand: raised ? null : true,
+    });
+    displayMessage(raised ? SR_I18N.strings.handLoweredToast : SR_I18N.strings.handRaisedToast);
+};
+
+document.getElementById('mediabutton').onclick = function(e) {
+    e.preventDefault();
+    presentFile();
+};
+
+document.getElementById('whiteboardbutton').onclick = function(e) {
+    e.preventDefault();
+    if(!window['SkyroomWhiteboard'])
+        return;
+    if(window['SkyroomWhiteboard'].isOpen())
+        window['SkyroomWhiteboard'].close();
+    else
+        window['SkyroomWhiteboard'].open();
+};
+
+document.getElementById('recordbutton').onclick = function(e) {
+    e.preventDefault();
+    if(!serverConnection || !serverConnection.socket)
+        return;
+    let recording = SR_CORE.isRecordingActive(serverConnection.users);
+    serverConnection.groupAction(recording ? 'unrecord' : 'record');
 };
 
 getSelectElement('filterselect').onchange = async function(e) {
@@ -639,19 +1037,7 @@ getSelectElement('filterselect').onchange = async function(e) {
  */
 function getMaxVideoThroughput() {
     let v = getSettings().send;
-    switch(v) {
-    case 'lowest':
-        return 150000;
-    case 'low':
-        return 300000;
-    case 'normal':
-        return 700000;
-    case 'unlimited':
-        return null;
-    default:
-        console.error('Unknown video quality', v);
-        return 700000;
-    }
+    return SR_CORE ? SR_CORE.bitrateForSendSetting(v) : 700000;
 }
 
 getSelectElement('sendselect').onchange = async function(e) {
@@ -1051,7 +1437,7 @@ function doSimulcast() {
     default:
         let count = 0;
         for(let n in serverConnection.users) {
-            if(!serverConnection.users[n].permissions["system"]) {
+            if(!SR_I18N.isSystemClient(serverConnection.users[n].permissions)) {
                 count++;
                 if(count > 2)
                     break;
@@ -1258,16 +1644,21 @@ function replaceCameraStream() {
 
 /**
  * @param {string} [localId]
+ * @param {{ audioOnly?: boolean, forceAudio?: boolean, forceVideo?: boolean }} [opts]
  */
-async function addLocalMedia(localId) {
+async function addLocalMedia(localId, opts) {
     let settings = getSettings();
+    let options = opts || {};
+
+    let wantAudio = options.audioOnly ? true : (options.forceAudio !== undefined ? options.forceAudio : !!settings.audio);
+    let wantVideo = options.audioOnly ? false : (options.forceVideo !== undefined ? options.forceVideo : !!settings.video);
 
     /** @type{boolean|MediaTrackConstraints} */
-    let audio = settings.audio ? {deviceId: settings.audio} : false;
+    let audio = wantAudio ? (settings.audio ? {deviceId: settings.audio} : true) : false;
     /** @type{boolean|MediaTrackConstraints} */
-    let video = settings.video ? {deviceId: settings.video} : false;
+    let video = wantVideo ? (settings.video ? {deviceId: settings.video} : true) : false;
 
-    if(video) {
+    if(video && typeof video === 'object') {
         let resolution = settings.resolution;
         if(resolution) {
             video.width = { ideal: resolution[0] };
@@ -1276,11 +1667,11 @@ async function addLocalMedia(localId) {
             video.width = { min: 640, ideal: 1920 };
             video.height = { min: 400, ideal: 1080 };
         } else {
-            video.aspectRatio = { ideal: 4/3 };
+            video.aspectRatio = { ideal: 16/9 };
         }
     }
 
-    if(audio) {
+    if(audio && typeof audio === 'object') {
         if(!settings.preprocessing) {
             audio.echoCancellation = false;
             audio.noiseSuppression = false;
@@ -1324,7 +1715,7 @@ async function addLocalMedia(localId) {
         if(filter)
             c.userdata.filterDefinition = filter;
         else
-            displayWarning(`Unknown filter ${settings.filter}`);
+            displayWarning(`فیلتر ناشناخته: ${settings.filter}`);
     }
 
     try {
@@ -1395,7 +1786,7 @@ async function addFileMedia(file) {
         /** @ts-ignore */
         stream = video.mozCaptureStream();
     else {
-        displayError("This browser doesn't support file playback");
+        displayError('مرورگر شما از پخش فایل مدیا پشتیبانی نمی‌کند.');
         return;
     }
 
@@ -1415,7 +1806,7 @@ async function addFileMedia(file) {
     let muted = getSettings().localMute;
     if(presenting && !muted) {
         setLocalMute(true, true);
-        displayWarning('You have been muted');
+        displayWarning(SR_I18N.strings.mutedForMediaToast);
     }
 
     await setMedia(c, false, video);
@@ -1692,6 +2083,7 @@ function showHideMedia(c, elt) {
         elt.classList.remove('peer-hidden');
     else
         elt.classList.add('peer-hidden');
+    updateMediaStageLayout();
 }
 
 /**
@@ -1770,12 +2162,9 @@ function getVideoButton(container, name) {
  * @param {HTMLElement} slider
  */
 function setVolumeButton(muted, button, slider) {
-    if(!muted) {
-        button.classList.remove("fa-volume-mute");
-        button.classList.add("fa-volume-up");
-    } else {
-        button.classList.remove("fa-volume-up");
-        button.classList.add("fa-volume-mute");
+    let useEl = button.querySelector ? button.querySelector('use') : null;
+    if(useEl) {
+        useEl.setAttribute('href', muted ? '/icons.svg#icon-volume-x' : '/icons.svg#icon-volume-2');
     }
 
     if(!(slider instanceof HTMLInputElement))
@@ -1797,6 +2186,17 @@ function registerControlHandlers(localId, media, container) {
         };
     }
 
+    let pin = getVideoButton(container, 'video-pin');
+    if(pin) {
+        pin.onclick = function(event) {
+            event.preventDefault();
+            pinnedLocalId = (pinnedLocalId === localId) ? null : localId;
+            updateMediaStageLayout();
+            resizePeers();
+            scheduleReconsiderDownRate();
+        };
+    }
+
     let stop = getVideoButton(container, 'video-stop');
     if(stop) {
         stop.onclick = function(event) {
@@ -1805,6 +2205,8 @@ function registerControlHandlers(localId, media, container) {
                 let c = serverConnection.findByLocalId(localId);
                 if(!c)
                     throw new Error('Closing unknown stream');
+                if(c.id === whiteboardStreamId && window['SkyroomWhiteboard'])
+                    window['SkyroomWhiteboard'].stopShare(true);
                 c.close();
             } catch(e) {
                 console.error(e);
@@ -1814,21 +2216,21 @@ function registerControlHandlers(localId, media, container) {
     }
 
     let volume = getVideoButton(container, 'volume');
-    if (volume) {
+    if(volume) {
         volume.onclick = function(event) {
             let target = /** @type{HTMLElement} */(event.target);
-            if(!target.classList.contains('volume-mute'))
-                // if click on volume slider, do nothing
+            let muteBtn = target.closest ? /** @type{HTMLElement|null} */(target.closest('.volume-mute')) : null;
+            if(!muteBtn)
                 return;
             event.preventDefault();
             media.muted = !media.muted;
-            setVolumeButton(media.muted, target,
+            setVolumeButton(media.muted, muteBtn,
                             getVideoButton(volume, "volume-slider"));
         };
         volume.oninput = function() {
-          let slider = /** @type{HTMLInputElement} */
-              (getVideoButton(volume, "volume-slider"));
-          media.volume = parseFloat(slider.value)/100;
+            let slider = /** @type{HTMLInputElement} */
+                (getVideoButton(volume, "volume-slider"));
+            media.volume = parseFloat(slider.value) / 100;
         };
     }
 
@@ -1840,11 +2242,11 @@ function registerControlHandlers(localId, media, container) {
                 if(media.requestPictureInPicture) {
                     media.requestPictureInPicture();
                 } else {
-                    displayWarning('Picture in Picture not supported.');
+                    displayWarning('قابلیت تصویر در تصویر پشتیبانی نمی‌شود.');
                 }
             };
         } else {
-            pip.style.display = 'none';
+            pip.classList.add('invisible');
         }
     }
 
@@ -1862,11 +2264,11 @@ function registerControlHandlers(localId, media, container) {
                     /** @ts-ignore */
                     media.webkitRequestFullscreen();
                 } else {
-                    displayWarning('Full screen not supported!');
+                    displayWarning('حالت تمام‌صفحه پشتیبانی نمی‌شود.');
                 }
             };
         } else {
-            fs.style.display = 'none';
+            fs.classList.add('invisible');
         }
     }
 }
@@ -1875,18 +2277,22 @@ function registerControlHandlers(localId, media, container) {
  * @param {string} localId
  */
 function delMedia(localId) {
-    let mediadiv = document.getElementById('peers');
     let peer = document.getElementById('peer-' + localId);
     if(!peer)
-        throw new Error('Removing unknown media');
+        return;
 
     let media = /** @type{HTMLVideoElement} */
         (document.getElementById('media-' + localId));
 
-    media.srcObject = null;
-    mediadiv.removeChild(peer);
+    if(media)
+        media.srcObject = null;
+    if(peer.parentElement)
+        peer.parentElement.removeChild(peer);
+    if(pinnedLocalId === localId)
+        pinnedLocalId = null;
 
     setButtonsVisibility();
+    updateMediaStageLayout();
     resizePeers();
     hideVideo();
 }
@@ -1919,9 +2325,9 @@ function setMediaStatus(c) {
 
     if(!c.up && state === 'failed') {
         let from = c.username ?
-            `from user ${c.username}` :
-            'from anonymous user';
-        displayWarning(`Cannot receive media ${from}, still trying...`);
+            `از کاربر ${c.username}` :
+            'از کاربر ناشناس';
+        displayWarning(`دریافت مدیا ${from} ناموفق بود؛ تلاش مجدد ادامه دارد...`);
     }
 }
 
@@ -1956,40 +2362,27 @@ function updateLabelElement(label) {
 }
 
 function resizePeers() {
-    // Window resize can call this method too early
     if (!serverConnection)
         return;
-    let count =
-        Object.keys(serverConnection.up).length +
-        Object.keys(serverConnection.down).length;
     let peers = document.getElementById('peers');
-    let columns = Math.ceil(Math.sqrt(count));
-    if (!count)
-        // No video, nothing to resize.
+    if (!peers)
         return;
-    let container = document.getElementById("video-container");
-    // Peers div has total padding of 40px, we remove 40 on offsetHeight
-    // Grid has row-gap of 5px
-    let rows = Math.ceil(count / columns);
-    let margins = (rows - 1) * 5 + 40;
-
-    if (count <= 2 && container.offsetHeight > container.offsetWidth) {
-        peers.style['grid-template-columns'] = "repeat(1, 1fr)";
-        rows = count;
-    } else {
-        peers.style['grid-template-columns'] = `repeat(${columns}, 1fr)`;
+    let visibleStage = 0;
+    for (let i = 0; i < peers.children.length; i++) {
+        if (!peers.children[i].classList.contains('peer-hidden'))
+            visibleStage++;
     }
-    if (count === 1)
+    if (!visibleStage)
         return;
-    let max_video_height = (peers.offsetHeight - margins) / rows;
+    let cols = visibleStage === 1 ? 1 : Math.ceil(Math.sqrt(visibleStage));
+    let rows = Math.ceil(visibleStage / cols);
+    peers.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    peers.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
     let media_list = peers.querySelectorAll(".media");
-    for(let i = 0; i < media_list.length; i++) {
+    for (let i = 0; i < media_list.length; i++) {
         let media = media_list[i];
-        if(!(media instanceof HTMLMediaElement)) {
-            console.warn('Unexpected media');
-            continue;
-        }
-        media.style['max-height'] = max_video_height + "px";
+        if (media instanceof HTMLMediaElement)
+            media.style.maxHeight = '';
     }
 }
 
@@ -2035,7 +2428,7 @@ function inviteMenu() {
     let d = /** @type {HTMLDialogElement} */
         (document.getElementById('invite-dialog'));
     if(!('HTMLDialogElement' in window) || !d.showModal) {
-        displayError("This browser doesn't support modal dialogs");
+        displayError('مرورگر شما از پنجره محاوره‌ای پشتیبانی نمی‌کند.');
         return;
     }
     d.returnValue = '';
@@ -2070,7 +2463,7 @@ document.getElementById('invite-dialog').onclose = function(e) {
         try {
             notBefore = dateFromInput(nb.value);
         } catch(e) {
-            displayError(`Couldn't parse ${nb.value}: ${e.message}`);
+            displayError(`تاریخ نامعتبر (${nb.value}): ${e.message}`);
             return;
         }
     }
@@ -2080,7 +2473,7 @@ document.getElementById('invite-dialog').onclose = function(e) {
         try {
             expires = dateFromInput(ex.value);
         } catch(e) {
-            displayError(`Couldn't parse ${ex.value}: ${e.message}`);
+            displayError(`تاریخ نامعتبر (${ex.value}): ${e.message}`);
             return;
         }
     }
@@ -2094,169 +2487,447 @@ document.getElementById('invite-dialog').onclose = function(e) {
     makeToken(template);
 };
 
-/**
- * @param {HTMLElement} elt
- */
-function userMenu(elt) {
-    if(!elt.id.startsWith('user-'))
-        throw new Error('Unexpected id for user menu');
-    let id = elt.id.slice('user-'.length);
-    let user = serverConnection.users[id];
-    if(!user)
-        throw new Error("Couldn't find user")
-    let items = [];
-    if(id === serverConnection.id) {
-        let mydata = serverConnection.users[serverConnection.id].data;
-        if(mydata['raisehand'])
-            items.push({label: 'Unraise hand', onClick: () => {
-                serverConnection.userAction(
-                    'setdata', serverConnection.id, {'raisehand': null},
-                );
-            }});
-        else
-            items.push({label: 'Raise hand', onClick: () => {
-                serverConnection.userAction(
-                    'setdata', serverConnection.id, {'raisehand': true},
-                );
-            }});
-        if(serverConnection.version !== "1" &&
-           serverConnection.permissions.indexOf('token') >= 0) {
-            items.push({label: 'Invite user', onClick: () => {
-                inviteMenu();
-            }});
-        }
-        if(serverConnection.permissions.indexOf('present') >= 0 && canFile())
-            items.push({label: 'Broadcast file', onClick: presentFile});
-        items.push({label: 'Restart media', onClick: renegotiateStreams});
-    } else {
-        items.push({label: 'Send file', onClick: () => {
-            sendFile(id);
-        }});
-        if(serverConnection.permissions.indexOf('op') >= 0) {
-            items.push({type: 'seperator'}); // sic
-            if(user.permissions.indexOf('present') >= 0)
-                items.push({label: 'Forbid presenting', onClick: () => {
-                    serverConnection.userAction('unpresent', id);
-                }});
-            else
-                items.push({label: 'Allow presenting', onClick: () => {
-                    serverConnection.userAction('present', id);
-                }});
-            items.push({label: 'Mute', onClick: () => {
-                serverConnection.userMessage('mute', id);
-            }});
-            items.push({label: 'Kick out', onClick: () => {
-                serverConnection.userAction('kick', id);
-            }});
-            items.push({label: 'Identify', onClick: () => {
-                serverConnection.userAction('identify', id);
-            }});
-        }
-    }
-    /** @ts-ignore */
-    new Contextual({
-        items: items,
-    });
+// =========================================================================
+// Skyroom Incremental Users List (optimized for 200 concurrent attendees)
+// =========================================================================
+const userRows = new Map();
+const raisedTimestamps = new Map();
+const dirtyUserIds = new Set();
+let userListFlushScheduled = false;
+let userListNeedsSort = false;
+let expandedUserId = null;
+let userSearchQuery = '';
+let userSearchDebounce = null;
+let raiseOrderCounter = 1;
+
+function makeSvgIcon(iconName, extraClass) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'icon icon-sm' + (extraClass ? ' ' + extraClass : ''));
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '/icons.svg#' + iconName);
+    svg.appendChild(use);
+    return svg;
 }
 
-/**
- * @param {string} id
- * @param {user} userinfo
- */
-function addUser(id, userinfo) {
-    let div = document.getElementById('users');
-    let user = document.createElement('div');
-    user.id = 'user-' + id;
-    user.classList.add("user-p");
-    setUserStatus(id, user, userinfo);
-    user.addEventListener('click', function(e) {
-        let elt = e.currentTarget;
-        if(!elt || !(elt instanceof HTMLElement))
-            throw new Error("Couldn't find user div");
-        userMenu(elt);
-    });
+function makeActionChip(label, action, userId, cls, roleArg) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sr-chip-btn' + (cls ? ' ' + cls : '');
+    btn.textContent = label;
+    btn.dataset.action = action;
+    btn.dataset.userId = userId;
+    if (roleArg)
+        btn.dataset.role = roleArg;
+    return btn;
+}
 
-    let us = div.children;
+function buildUserActionsDrawer(id, userinfo) {
+    const wrap = document.createElement('div');
+    wrap.className = 'sr-user-actions';
+    const isSelf = id === serverConnection.id;
+    const myPerms = serverConnection.permissions || [];
+    const amOp = myPerms.indexOf('op') >= 0;
 
-    if(id === serverConnection.id) {
-        if(us.length === 0)
-            div.appendChild(user);
-        else
-            div.insertBefore(user, us[0]);
-        return;
+    if (isSelf) {
+        const row = document.createElement('div');
+        row.className = 'sr-user-quick-row';
+        const raised = !!(userinfo.data && userinfo.data.raisehand);
+        row.appendChild(makeActionChip(raised ? 'پایین آوردن دست' : 'بالا بردن دست', 'toggle-hand', id, raised ? 'is-approve' : ''));
+        row.appendChild(makeActionChip('تازه‌سازی صدا و تصویر', 'renegotiate', id, ''));
+        if (myPerms.indexOf('present') >= 0 && canFile())
+            row.appendChild(makeActionChip('پخش فایل مدیا', 'broadcast-file', id, ''));
+        if (myPerms.indexOf('token') >= 0)
+            row.appendChild(makeActionChip('دعوت کاربر', 'invite', id, ''));
+        wrap.appendChild(row);
+        return wrap;
     }
 
-    if(userinfo.username) {
-        for(let i = 0; i < us.length; i++) {
-            let child = us[i];
-            let childid = child.id.slice('user-'.length);
-            if(childid === serverConnection.id)
-                continue;
-            let childuser = serverConnection.users[childid] || null;
-            let childname = (childuser && childuser.username) || null;
-            if(!childname || stringCompare(childname, userinfo.username) > 0) {
-                div.insertBefore(user, child);
-                return;
+    const perms = userinfo.permissions || [];
+    const hasPresent = perms.indexOf('present') >= 0;
+    const hasMessage = perms.indexOf('message') >= 0;
+    const handRaised = !!(userinfo.data && userinfo.data.raisehand);
+    const roleMeta = SR_I18N.getRoleMeta(perms);
+
+    if (amOp) {
+        const quick = document.createElement('div');
+        quick.className = 'sr-user-quick-row';
+        if (handRaised && !hasPresent) {
+            quick.appendChild(makeActionChip('تأیید صحبت', 'approve-hand', id, 'is-approve'));
+        }
+        quick.appendChild(makeActionChip(hasPresent ? 'لغو ارائه' : 'اعطای ارائه', hasPresent ? 'unpresent' : 'present', id, hasPresent ? 'is-danger' : 'is-approve'));
+        if (hasPresent)
+            quick.appendChild(makeActionChip('قطع میکروفون', 'mute', id, ''));
+        wrap.appendChild(quick);
+
+        const roleRow = document.createElement('div');
+        roleRow.className = 'sr-user-quick-row';
+        roleRow.appendChild(makeActionChip('اپراتور', 'set-role', id, roleMeta.key === 'op' ? 'is-selected' : '', 'op'));
+        roleRow.appendChild(makeActionChip('ارائه‌دهنده', 'set-role', id, roleMeta.key === 'present' ? 'is-selected' : '', 'present'));
+        roleRow.appendChild(makeActionChip('کاربر عادی', 'set-role', id, roleMeta.key === 'guest' ? 'is-selected' : '', 'guest'));
+        wrap.appendChild(roleRow);
+    }
+
+    const opsRow = document.createElement('div');
+    opsRow.className = 'sr-user-quick-row';
+    opsRow.appendChild(makeActionChip('پیام خصوصی', 'private-msg', id, 'is-primary'));
+    opsRow.appendChild(makeActionChip('ارسال فایل', 'send-file', id, ''));
+    if (amOp) {
+        opsRow.appendChild(makeActionChip(hasMessage ? 'بستن چت' : 'باز کردن چت', hasMessage ? 'shutup' : 'unshutup', id, ''));
+        opsRow.appendChild(makeActionChip('اطلاعات IP', 'identify', id, ''));
+        opsRow.appendChild(makeActionChip('اخراج', 'kick', id, 'is-danger'));
+    }
+    wrap.appendChild(opsRow);
+    return wrap;
+}
+
+function createUserRowEntry(id) {
+    const item = document.createElement('div');
+    item.id = 'user-' + id;
+    item.className = 'sr-user-item';
+    item.setAttribute('role', 'listitem');
+    item.dataset.userId = id;
+
+    const row = document.createElement('div');
+    row.className = 'sr-user-row';
+
+    const avatar = document.createElement('div');
+    avatar.className = 'sr-user-avatar';
+
+    const meta = document.createElement('div');
+    meta.className = 'sr-user-meta';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'sr-user-name';
+    meta.appendChild(nameEl);
+
+    const selfTag = document.createElement('span');
+    selfTag.className = 'sr-user-self-tag invisible';
+    selfTag.textContent = SR_I18N.strings.selfBadge;
+    meta.appendChild(selfTag);
+
+    const indicators = document.createElement('div');
+    indicators.className = 'sr-user-indicators';
+
+    const handBadge = document.createElement('span');
+    handBadge.className = 'sr-hand-badge invisible';
+    handBadge.title = 'درخواست صحبت (دست بالا)';
+    handBadge.appendChild(makeSvgIcon('icon-hand'));
+
+    const micBadge = document.createElement('span');
+    micBadge.className = 'sr-media-badge is-on invisible';
+    micBadge.title = 'میکروفون فعال';
+    micBadge.appendChild(makeSvgIcon('icon-mic'));
+
+    const camBadge = document.createElement('span');
+    camBadge.className = 'sr-media-badge is-on invisible';
+    camBadge.title = 'وبکم فعال';
+    camBadge.appendChild(makeSvgIcon('icon-video'));
+
+    const screenBadge = document.createElement('span');
+    screenBadge.className = 'sr-media-badge is-on invisible';
+    screenBadge.title = 'اشتراک صفحه';
+    screenBadge.appendChild(makeSvgIcon('icon-screen-share'));
+
+    const chatMuteBadge = document.createElement('span');
+    chatMuteBadge.className = 'sr-media-badge is-chat-muted invisible';
+    chatMuteBadge.title = 'امکان ارسال پیام بسته است';
+    chatMuteBadge.appendChild(makeSvgIcon('icon-lock'));
+
+    indicators.appendChild(handBadge);
+    indicators.appendChild(screenBadge);
+    indicators.appendChild(camBadge);
+    indicators.appendChild(micBadge);
+    indicators.appendChild(chatMuteBadge);
+
+    row.appendChild(avatar);
+    row.appendChild(meta);
+    row.appendChild(indicators);
+    item.appendChild(row);
+
+    return {
+        el: item,
+        avatarEl: avatar,
+        nameEl: nameEl,
+        selfTagEl: selfTag,
+        handEl: handBadge,
+        micEl: micBadge,
+        camEl: camBadge,
+        screenEl: screenBadge,
+        chatMuteEl: chatMuteBadge,
+        actionsEl: null,
+        roleKey: '',
+    };
+}
+
+function patchUserRow(id, entry, userinfo) {
+    const perms = userinfo.permissions || [];
+    const roleMeta = SR_I18N.getRoleMeta(perms);
+    const displayName = userinfo.username ? userinfo.username : SR_I18N.strings.anonymous;
+    const isSelf = serverConnection && id === serverConnection.id;
+
+    if (entry.roleKey !== roleMeta.colorClass) {
+        if (entry.roleKey)
+            entry.el.classList.remove(entry.roleKey);
+        entry.el.classList.add(roleMeta.colorClass);
+        entry.roleKey = roleMeta.colorClass;
+    }
+
+    entry.nameEl.textContent = displayName;
+    entry.avatarEl.textContent = displayName.trim().charAt(0) || '؟';
+    entry.selfTagEl.classList.toggle('invisible', !isSelf);
+    entry.el.title = displayName + ' — ' + roleMeta.label;
+
+    const handRaised = !!(userinfo.data && userinfo.data.raisehand);
+    entry.el.classList.toggle('is-hand-raised', handRaised);
+    entry.handEl.classList.toggle('invisible', !handRaised);
+
+    let hasMic = false, hasCam = false, hasScreen = false;
+    if (userinfo.streams) {
+        for (let label in userinfo.streams) {
+            const kinds = userinfo.streams[label];
+            if (label === 'screenshare' || label === 'video')
+                hasScreen = true;
+            else {
+                if (kinds.audio) hasMic = true;
+                if (kinds.video) hasCam = true;
             }
         }
     }
+    entry.micEl.classList.toggle('invisible', !hasMic);
+    entry.camEl.classList.toggle('invisible', !hasCam);
+    entry.screenEl.classList.toggle('invisible', !hasScreen);
+    entry.chatMuteEl.classList.toggle('invisible', perms.indexOf('message') >= 0);
 
-    div.appendChild(user);
-}
+    const matchesSearch = !userSearchQuery || displayName.toLowerCase().indexOf(userSearchQuery) >= 0;
+    entry.el.classList.toggle('is-hidden', !matchesSearch);
 
- /**
-  * @param {string} id
-  * @param {user} userinfo
-  */
-function changeUser(id, userinfo) {
-    let elt = document.getElementById('user-' + id);
-    if(!elt) {
-        console.warn('Unknown user ' + id);
-        return;
+    const isExpanded = expandedUserId === id;
+    entry.el.classList.toggle('is-expanded', isExpanded);
+    if (isExpanded) {
+        const nextDrawer = buildUserActionsDrawer(id, userinfo);
+        if (entry.actionsEl)
+            entry.el.replaceChild(nextDrawer, entry.actionsEl);
+        else
+            entry.el.appendChild(nextDrawer);
+        entry.actionsEl = nextDrawer;
+    } else if (entry.actionsEl) {
+        entry.el.removeChild(entry.actionsEl);
+        entry.actionsEl = null;
     }
-    setUserStatus(id, elt, userinfo);
 }
 
-/**
- * @param {string} id
- * @param {HTMLElement} elt
- * @param {user} userinfo
- */
-function setUserStatus(id, elt, userinfo) {
-    elt.textContent = userinfo.username ? userinfo.username : '(anon)';
-    if(userinfo.data.raisehand)
-        elt.classList.add('user-status-raisehand');
-    else
-        elt.classList.remove('user-status-raisehand');
+function updateAttendeeCounts() {
+    const count = (serverConnection && SR_CORE) ? SR_CORE.countAttendees(serverConnection.users) : 0;
+    const onlineText = document.getElementById('online-count-text');
+    const panelCount = document.getElementById('users-panel-count');
+    if (onlineText)
+        onlineText.textContent = SR_I18N.formatCount(count);
+    if (panelCount)
+        panelCount.textContent = SR_I18N.toPersianDigits(count);
+}
 
-    let microphone=false, camera = false;
-    for(let label in userinfo.streams) {
-        for(let kind in userinfo.streams[label]) {
-            if(kind === 'audio')
-                microphone = true;
+function flushUserList() {
+    userListFlushScheduled = false;
+    const container = document.getElementById('users');
+    if (!container || !serverConnection)
+        return;
+
+    // 1. Patch only dirty rows (incremental updates for 200 users)
+    dirtyUserIds.forEach(function(id) {
+        const info = serverConnection.users[id];
+        const existing = userRows.get(id);
+        if (!info || SR_I18N.isSystemClient(info.permissions)) {
+            if (existing) {
+                if (existing.el.parentElement === container)
+                    container.removeChild(existing.el);
+                userRows.delete(id);
+            }
+            raisedTimestamps.delete(id);
+            if (expandedUserId === id)
+                expandedUserId = null;
+            return;
+        }
+        const entry = existing || createUserRowEntry(id);
+        if (!existing) {
+            userRows.set(id, entry);
+            userListNeedsSort = true;
+        }
+        if (info.data && info.data.raisehand) {
+            if (!raisedTimestamps.has(id))
+                raisedTimestamps.set(id, raiseOrderCounter++);
+        } else {
+            raisedTimestamps.delete(id);
+        }
+        patchUserRow(id, entry, info);
+    });
+    dirtyUserIds.clear();
+
+    // 2. Re-order only when sort key changed (move existing DOM nodes without recreation)
+    if (userListNeedsSort) {
+        userListNeedsSort = false;
+        const list = [];
+        userRows.forEach(function(entry, id) {
+            const info = serverConnection.users[id];
+            if (!info) return;
+            list.push({
+                id: id,
+                username: info.username || '',
+                permissions: info.permissions || [],
+                data: info.data || {},
+                raisedAt: raisedTimestamps.get(id) || 0,
+                el: entry.el,
+            });
+        });
+        list.sort(function(a, b) { return SR_CORE.compareUsers(a, b, SR_I18N); });
+        let cursor = container.firstElementChild;
+        for (let i = 0; i < list.length; i++) {
+            const node = list[i].el;
+            if (node !== cursor)
+                container.insertBefore(node, cursor);
             else
-                camera = true;
+                cursor = cursor.nextElementSibling;
         }
     }
-    if(camera) {
-        elt.classList.remove('user-status-microphone');
-        elt.classList.add('user-status-camera');
-    } else if(microphone) {
-        elt.classList.add('user-status-microphone');
-        elt.classList.remove('user-status-camera');
-    } else {
-        elt.classList.remove('user-status-microphone');
-        elt.classList.remove('user-status-camera');
+
+    // 3. Empty search notice
+    const emptyEl = document.getElementById('users-empty');
+    if (emptyEl) {
+        let visible = 0;
+        userRows.forEach(function(entry) {
+            if (!entry.el.classList.contains('is-hidden'))
+                visible++;
+        });
+        emptyEl.classList.toggle('invisible', visible > 0 || userRows.size === 0);
+    }
+
+    updateAttendeeCounts();
+    syncRecordingIndicator();
+    syncRaiseHandButton();
+}
+
+function scheduleUserListFlush(id, resort) {
+    if (id)
+        dirtyUserIds.add(id);
+    if (resort)
+        userListNeedsSort = true;
+    if (userListFlushScheduled)
+        return;
+    userListFlushScheduled = true;
+    if (typeof requestAnimationFrame === 'function')
+        requestAnimationFrame(flushUserList);
+    else
+        setTimeout(flushUserList, 16);
+}
+
+function handleUserRowAction(action, id, roleArg) {
+    if (!serverConnection || !serverConnection.users[id])
+        return;
+    const target = serverConnection.users[id];
+    const targetName = target.username || SR_I18N.strings.anonymous;
+    switch (action) {
+    case 'toggle-hand': {
+        const raised = !!(target.data && target.data.raisehand);
+        serverConnection.userAction('setdata', serverConnection.id, {
+            raisehand: raised ? null : true,
+        });
+        break;
+    }
+    case 'renegotiate':
+        renegotiateStreams();
+        displayMessage('اتصال صدا و تصویر تازه‌سازی شد.');
+        break;
+    case 'broadcast-file':
+        presentFile();
+        break;
+    case 'invite':
+        inviteMenu();
+        break;
+    case 'approve-hand':
+        serverConnection.userAction('present', id);
+        displaySuccess(`درخواست صحبت «${targetName}» تأیید شد.`);
+        break;
+    case 'present':
+        serverConnection.userAction('present', id);
+        break;
+    case 'unpresent':
+        serverConnection.userAction('unpresent', id);
+        break;
+    case 'mute':
+        serverConnection.userMessage('mute', id);
+        displayMessage(`دستور قطع میکروفون به «${targetName}» ارسال شد.`);
+        break;
+    case 'set-role': {
+        const verbs = SR_CORE.computeRoleActions(target.permissions || [], roleArg);
+        verbs.forEach(function(verb) {
+            serverConnection.userAction(verb, id);
+        });
+        displaySuccess(`نقش «${targetName}» به‌روزرسانی شد.`);
+        break;
+    }
+    case 'private-msg':
+        setPrivateTarget(id, targetName);
+        if (SR_SHELL && isMobileLayout())
+            SR_SHELL.setMobileTab('chat');
+        else if (SR_SHELL && document.getElementById('left-sidebar').getAttribute('data-side-mode') === 'tabs')
+            SR_SHELL.setSideTab('chat');
+        break;
+    case 'send-file':
+        sendFile(id);
+        break;
+    case 'shutup':
+        serverConnection.userAction('shutup', id);
+        break;
+    case 'unshutup':
+        serverConnection.userAction('unshutup', id);
+        break;
+    case 'identify':
+        if (confirm(SR_I18N.strings.confirmIdentify))
+            serverConnection.userAction('identify', id);
+        break;
+    case 'kick':
+        if (confirm(`${SR_I18N.strings.confirmKickPrefix}\n(${targetName})`))
+            serverConnection.userAction('kick', id, 'اخراج توسط اپراتور');
+        break;
     }
 }
 
-/**
- * @param {string} id
- */
-function delUser(id) {
-    let div = document.getElementById('users');
-    let user = document.getElementById('user-' + id);
-    div.removeChild(user);
+function initUsersListDelegation() {
+    const container = document.getElementById('users');
+    if (container) {
+        container.addEventListener('click', function(e) {
+            const target = /** @type {HTMLElement} */(e.target);
+            const actionBtn = target.closest ? /** @type {HTMLElement|null} */(target.closest('[data-action]')) : null;
+            if (actionBtn) {
+                e.stopPropagation();
+                handleUserRowAction(actionBtn.dataset.action, actionBtn.dataset.userId, actionBtn.dataset.role);
+                return;
+            }
+            const item = target.closest ? /** @type {HTMLElement|null} */(target.closest('.sr-user-item')) : null;
+            if (!item || !item.dataset.userId)
+                return;
+            const clickedId = item.dataset.userId;
+            const prev = expandedUserId;
+            expandedUserId = (expandedUserId === clickedId) ? null : clickedId;
+            if (prev)
+                scheduleUserListFlush(prev, false);
+            scheduleUserListFlush(clickedId, false);
+        });
+    }
+
+    const searchInput = /** @type {HTMLInputElement|null} */(document.getElementById('user-search'));
+    if (searchInput) {
+        searchInput.addEventListener('input', function() {
+            if (userSearchDebounce !== null)
+                clearTimeout(userSearchDebounce);
+            userSearchDebounce = setTimeout(function() {
+                userSearchDebounce = null;
+                userSearchQuery = searchInput.value.trim().toLowerCase();
+                userRows.forEach(function(_, id) { dirtyUserIds.add(id); });
+                scheduleUserListFlush(null, false);
+            }, 100);
+        });
+    }
 }
 
 /**
@@ -2266,17 +2937,17 @@ function delUser(id) {
 function gotUser(id, kind) {
     switch(kind) {
     case 'add':
-        addUser(id, serverConnection.users[id]);
-        if(Object.keys(serverConnection.users).length === 3)
+        scheduleUserListFlush(id, true);
+        if(SR_CORE.countAttendees(serverConnection.users) === 3)
             reconsiderSendParameters();
         break;
     case 'delete':
-        delUser(id);
-        if(Object.keys(serverConnection.users).length < 3)
+        scheduleUserListFlush(id, true);
+        if(SR_CORE.countAttendees(serverConnection.users) < 3)
             scheduleReconsiderParameters();
         break;
     case 'change':
-        changeUser(id, serverConnection.users[id]);
+        scheduleUserListFlush(id, true);
         break;
     default:
         console.warn('Unknown user kind', kind);
@@ -2285,17 +2956,14 @@ function gotUser(id, kind) {
 }
 
 function displayUsername() {
-    document.getElementById('userspan').textContent = serverConnection.username;
-    let op = serverConnection.permissions.indexOf('op') >= 0;
-    let present = serverConnection.permissions.indexOf('present') >= 0;
-    let text = '';
-    if(op && present)
-        text = '(op, presenter)';
-    else if(op)
-        text = 'operator';
-    else if(present)
-        text = 'presenter';
-    document.getElementById('permspan').textContent = text;
+    let userspan = document.getElementById('userspan');
+    let permspan = document.getElementById('permspan');
+    if(!userspan || !permspan)
+        return;
+    userspan.textContent = (serverConnection && serverConnection.username) || '';
+    let meta = SR_I18N.getRoleMeta((serverConnection && serverConnection.permissions) || []);
+    permspan.textContent = meta.label;
+    permspan.className = 'sr-dropdown-role sr-role-text ' + meta.colorClass;
 }
 
 let presentRequested = null;
@@ -2313,14 +2981,12 @@ function capitalise(s) {
  * @param {string} title
  */
 function setTitle(title) {
-    function set(title) {
-        document.title = title;
-        document.getElementById('title').textContent = title;
-    }
-    if(title)
-        set(title);
-    else
-        set('Galène');
+    let text = title || SR_I18N.strings.appName;
+    document.title = text;
+    let titleEl = document.getElementById('title');
+    if(titleEl) titleEl.textContent = text;
+    let loginTitle = document.getElementById('login-room-title');
+    if(loginTitle) loginTitle.textContent = text;
 }
 
 /**
@@ -2361,19 +3027,41 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
     presentRequested = null;
 
     switch(kind) {
-    case 'fail':
+    case 'fail': {
+        fatalJoinError = true;
+        cancelReconnect();
         if(probingState === 'probing' && error === 'need-username') {
             probingState = 'need-username';
+            if(SR_SHELL)
+                SR_SHELL.setLoginTab('guest');
             setVisibility('passwordform', false);
+            setVisibility('guest-password-wrap', false);
+            let tabs = document.querySelector('.sr-tabs');
+            if(tabs) tabs.classList.add('invisible');
         } else {
+            lastJoinPassword = '';
             token = null;
-            displayError('The server said: ' + message);
+            let form = document.getElementById('loginform');
+            if(form) form.removeAttribute('data-token-ready');
+            let isGuestMode = form && form.getAttribute('data-login-mode') === 'guest';
+            let faMsg = (isGuestMode && /^not authori/i.test(String(message || '')))
+                ? SR_I18N.strings.guestReservedError
+                : SR_I18N.translateError(message);
+            let loginErr = document.getElementById('login-error');
+            if(loginErr) {
+                loginErr.textContent = faMsg;
+                loginErr.classList.remove('invisible');
+            }
+            displayError(faMsg);
         }
         closeSafariStream();
         this.close();
         setButtonsVisibility();
         return;
+    }
     case 'redirect':
+        fatalJoinError = true;
+        lastJoinPassword = '';
         closeSafariStream();
         this.close();
         token = null;
@@ -2386,49 +3074,113 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         setChangePassword(null);
         return;
     case 'join':
-    case 'change':
+    case 'change': {
         if(probingState === 'probing') {
             probingState = 'success';
+            let form = document.getElementById('loginform');
+            if(form) form.setAttribute('data-token-ready', 'true');
+            if(SR_SHELL)
+                SR_SHELL.setLoginTab('account');
+            let tabs = document.querySelector('.sr-tabs');
+            if(tabs) tabs.classList.add('invisible');
             setVisibility('userform', false);
             setVisibility('passwordform', false);
+            setVisibility('guest-password-wrap', false);
             closeSafariStream();
             this.close();
             setButtonsVisibility();
             return;
         } else {
+            let form = document.getElementById('loginform');
+            if(form) form.removeAttribute('data-token-ready');
             token = null;
         }
-        // don't discard endPoint and friends
+
+        let prevLocked = !!groupStatus.locked;
+        let prevChatLocked = !!groupData.chatLocked;
+        let prevPerms = lastPermissions.slice();
+
+        // Don't discard endpoint and friends
         for(let key in status)
             groupStatus[key] = status[key];
+        // permissionsChangedAction omits data; preserve cached groupData unless provided
+        if(data !== undefined && data !== null)
+            groupData = data;
+
+        lastPermissions = (perms || []).slice();
         setTitle((status && status.displayName) || capitalise(group));
         displayUsername();
         setButtonsVisibility();
         setChangePassword(pwAuth && !!groupStatus.canChangePassword &&
-                          serverConnection.username
-        );
+                          serverConnection.username);
         openSafariStream();
-        if(kind === 'change')
+
+        if(kind === 'change') {
+            let diff = SR_CORE.diffPermissions(prevPerms, lastPermissions);
+            if(diff.presentGranted) {
+                playPromotionChime();
+                displaySuccess(SR_I18N.strings.promotedToast);
+                let me = serverConnection.users[serverConnection.id];
+                if(me && me.data && me.data.raisehand) {
+                    serverConnection.userAction('setdata', serverConnection.id, {raisehand: null});
+                }
+            } else if(diff.presentRevoked) {
+                if(window['SkyroomWhiteboard'] && window['SkyroomWhiteboard'].isSharing())
+                    window['SkyroomWhiteboard'].stopShare(true);
+                whiteboardStreamId = null;
+                closeUpMedia();
+                desiredCamAudio = false;
+                desiredCamVideo = false;
+                displayWarning(SR_I18N.strings.demotedToast);
+            }
+            if(diff.opGranted)
+                displaySuccess(SR_I18N.strings.opGrantedToast);
+            else if(diff.opRevoked)
+                displayWarning(SR_I18N.strings.opRevokedToast);
+            if(diff.messageGranted)
+                displaySuccess(SR_I18N.strings.chatUnmutedToast);
+            else if(diff.messageRevoked)
+                displayWarning(SR_I18N.strings.chatMutedToast);
+
+            if(!!groupStatus.locked !== prevLocked) {
+                displayWarning(groupStatus.locked ? SR_I18N.strings.roomLockedToast : SR_I18N.strings.roomUnlockedToast);
+            }
+            if(!!groupData.chatLocked !== prevChatLocked) {
+                displayWarning(groupData.chatLocked ? SR_I18N.strings.chatLockedToast : SR_I18N.strings.chatUnlockedToast);
+            }
             return;
+        }
+        wasJoined = true;
+        fatalJoinError = false;
+        wasKicked = false;
+        reconnectAttempt = 0;
+        cancelReconnect();
         break;
+    }
     default:
         token = null;
-        displayError('Unknown join message');
+        displayError('پیام ورود ناشناخته از سرور دریافت شد.');
         closeSafariStream();
         this.close();
         return;
     }
 
+    let loginErr = document.getElementById('login-error');
+    if(loginErr) {
+        loginErr.textContent = '';
+        loginErr.classList.add('invisible');
+    }
+
     let input = /** @type{HTMLTextAreaElement} */
         (document.getElementById('input'));
-    input.placeholder = 'Type /help for help';
-    setTimeout(() => {input.placeholder = '';}, 8000);
+    if(input)
+        input.placeholder = SR_I18N.strings.chatPlaceholder;
 
-    if(status.locked)
-        displayWarning('This group is locked');
+    if(status && status.locked)
+        displayWarning(SR_I18N.strings.roomLockedToast);
 
     if(typeof RTCPeerConnection === 'undefined')
-        displayWarning("This browser doesn't support WebRTC");
+        displayWarning('مرورگر شما از WebRTC پشتیبانی نمی‌کند.');
     else
         this.request(mapRequest(getSettings().request));
 
@@ -2437,25 +3189,14 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
        serverConnection.permissions.indexOf('present') >= 0 &&
        !findUpMedia('camera')) {
         if(present) {
-            if(present === 'mike')
-                updateSettings({video: ''});
-            else if(present === 'both')
-                delSetting('video');
-            reflectSettings();
-
-            let button = getButtonElement('presentbutton');
-            button.disabled = true;
-            try {
-                await addLocalMedia();
-            } finally {
-                button.disabled = false;
-            }
-        } else {
-            displayMessage(
-                "Press Enable to enable your camera or microphone"
-            );
+            let wantVideo = present === 'both';
+            desiredCamAudio = true;
+            desiredCamVideo = wantVideo;
+            setLocalMute(false, true);
+            await addLocalMedia(null, { forceAudio: true, forceVideo: wantVideo });
         }
     }
+    setButtonsVisibility();
 }
 
 /**
@@ -2466,23 +3207,23 @@ function gotFileTransfer(f) {
     let p = document.createElement('p');
     if(f.up)
         p.textContent =
-        `We have offered to send a file called "${f.name}" ` +
-        `to user ${f.username}.`;
+        `پیشنهاد ارسال فایل «${f.name}» برای ${f.username} ثبت شد.`;
     else
         p.textContent =
-        `User ${f.username} offered to send us a file ` +
-        `called "${f.name}" of size ${f.size}.`
+        `کاربر ${f.username} فایل «${f.name}» با حجم ${SR_I18N.formatBytesFa(f.size)} برای شما ارسال کرده است.`;
     let bno = null, byes = null;
     if(!f.up) {
         byes = document.createElement('button');
-        byes.textContent = 'Accept';
+        byes.className = 'btn btn-sm btn-success';
+        byes.textContent = 'دریافت';
         byes.onclick = function(e) {
             f.receive();
         };
         byes.id = "byes-" + f.fullid();
     }
     bno = document.createElement('button');
-    bno.textContent = f.up ? 'Cancel' : 'Reject';
+    bno.className = 'btn btn-sm btn-danger';
+    bno.textContent = f.up ? 'لغو ارسال' : 'رد کردن';
     bno.onclick = function(e) {
         f.cancel();
     };
@@ -2491,7 +3232,7 @@ function gotFileTransfer(f) {
     status.id = 'status-' + f.fullid();
     if(!f.up) {
         status.textContent =
-            '(Choosing "Accept" will disclose your IP address.)';
+            '(پذیرش فایل، آدرس IP شما را برای فرستنده نمایان می‌کند.)';
     }
     let statusp = document.createElement('p');
     statusp.id = 'statusp-' + f.fullid();
@@ -2598,15 +3339,15 @@ function gotFileTransferEvent(state, data) {
         break;
     case 'connecting':
         delFileStatusButtons(f, true, false);
-        setFileStatus(f, 'Connecting...');
+        setFileStatus(f, 'در حال اتصال...');
         createFileProgress(f, f.size);
         break;
     case 'connected':
-        setFileStatus(f, f.up ? 'Sending...' : 'Receiving...', f.datalen);
+        setFileStatus(f, f.up ? 'در حال ارسال...' : 'در حال دریافت...', f.datalen);
         break;
     case 'done':
         delFileStatusButtons(f, true, true, true);
-        setFileStatus(f, 'Done.');
+        setFileStatus(f, 'انتقال با موفقیت انجام شد.');
         if(!f.up) {
             let url = URL.createObjectURL(data);
             let a = document.createElement('a');
@@ -2621,9 +3362,9 @@ function gotFileTransferEvent(state, data) {
     case 'cancelled':
         delFileStatusButtons(f, true, true, true);
         if(data)
-            setFileStatus(f, `Cancelled: ${data.toString()}.`);
+            setFileStatus(f, `لغو شد: ${SR_I18N.translateError(data)}`);
         else
-            setFileStatus(f, 'Cancelled.');
+            setFileStatus(f, 'لغو شد.');
         break;
     case 'closed':
         break;
@@ -2679,8 +3420,14 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             console.error(`Got unprivileged message of kind ${kind}`);
             return;
         }
-        let from = id ? (username || 'Anonymous') : 'The Server';
-        displayError(`${from} said: ${message}`, kind);
+        if(kind === 'kicked') {
+            wasKicked = true;
+            lastJoinPassword = '';
+            cancelReconnect();
+        }
+        let translated = SR_I18N.translateError(message);
+        let text = id ? `${username || SR_I18N.strings.anonymous}: ${translated}` : translated;
+        displayError(text, kind);
         break;
     }
     case 'mute': {
@@ -2688,9 +3435,10 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             console.error(`Got unprivileged message of kind ${kind}`);
             return;
         }
+        desiredCamAudio = false;
         setLocalMute(true, true);
-        let by = username ? ' by ' + username : '';
-        displayWarning(`You have been muted${by}`);
+        let by = username ? ` توسط ${username}` : '';
+        displayWarning(`میکروفون شما${by} قطع شد.`);
         break;
     }
     case 'clearchat': {
@@ -2709,34 +3457,36 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             return;
         }
         if(error) {
-            displayError(`Token operation failed: ${message}`)
-            return
+            displayError(`خطا در عملیات دعوت‌نامه: ${SR_I18N.translateError(message)}`);
+            return;
         }
         if(typeof message !== 'object') {
-            displayError('Unexpected type for token');
+            displayError('پاسخ نامعتبر برای لینک دعوت دریافت شد.');
             return;
         }
         let f = formatToken(message, false);
         let body = formatText(f[0] + ': ' + f[1]);
         if(navigator.clipboard &&
            typeof navigator.clipboard.writeText === 'function') {
-            let button = addButton(body, 'Copy invitation', 'fa-copy');
+            let button = addButton(body, 'کپی لینک دعوت', 'fa-copy');
+            button.textContent = 'کپی';
             button.onclick = async() => {
                 try {
-                    await navigator.clipboard.writeText(f[0] + ': ' + f[1]);
-                    displayMessage('Invitation copied to clipboard');
+                    await navigator.clipboard.writeText(f[1]);
+                    displaySuccess(SR_I18N.strings.inviteCopied);
                 } catch(e) {
                     console.warn('Copy failed:', e);
-                    displayError("Couldn't copy invitation");
+                    displayError(SR_I18N.strings.inviteCopyFailed);
                 }
             };
         }
         if(typeof navigator.share === 'function') {
-            let button = addButton(body, 'Share invitation', 'fa-share-square');
+            let button = addButton(body, 'اشتراک‌گذاری دعوت', 'fa-share-square');
+            button.textContent = 'اشتراک';
             button.onclick = async () => {
                 try {
                     await navigator.share({
-                        title: `Invitation to Galene group ${message.group}`,
+                        title: `دعوت به اتاق ${message.group}`,
                         text: f[0],
                         url: f[1],
                     });
@@ -2744,7 +3494,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                     if(e.name === 'AbortError')
                         return;
                     console.warn('Share failed:', e);
-                    displayError("Couldn't share invitation");
+                    displayError('اشتراک‌گذاری انجام نشد.');
                 }
             };
         }
@@ -2757,8 +3507,8 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             return;
         }
         if(error) {
-            displayError(`Token operation failed: ${message}`)
-            return
+            displayError(`خطا در عملیات دعوت‌نامه: ${SR_I18N.translateError(message)}`);
+            return;
         }
         let s = '';
         for(let i = 0; i < message.length; i++) {
@@ -2774,12 +3524,12 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             return;
         }
         let u = message.username ?
-            'username ' + message.username :
-            'unknown username';
+            'نام کاربری: ' + message.username :
+            'نام کاربری نامشخص';
         let a = message.address ?
-            'address ' + message.address :
-            'unknown address';
-        localMessage(`User ${message.id} has ${u} and ${a}.`);
+            'آدرس IP: ' + message.address :
+            'آدرس نامشخص';
+        localMessage(`اطلاعات کاربر — ${u} | ${a}`);
         break;
     }
     case 'subgrouplist': {
@@ -2789,7 +3539,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         }
         let div = document.createElement('div');
         if(message.length == 0) {
-            div.textContent = 'No subgroups.';
+            div.textContent = 'زیرگروهی وجود ندارد.';
         } else {
             let base = groupsBase();
             for(let i = 0; i < message.length; i++) {
@@ -2807,9 +3557,8 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                 }
                 div.appendChild(g);
                 let count =
-                    !(sg.clientCount) ? ': empty' :
-                    sg.clientCount == 1 ? ': 1 client' :
-                    `: ${sg.clientCount} clients`
+                    !(sg.clientCount) ? ': خالی' :
+                    `: ${SR_I18N.formatCount(sg.clientCount)}`;
                 div.appendChild(document.createTextNode(count));
             }
         }
@@ -2902,11 +3651,45 @@ function formatText(text) {
  * @returns {string}
  */
 function formatTime(time) {
-    let delta = Date.now() - time.getTime();
-    let m = time.getMinutes();
-    if(delta > -30000)
-        return time.getHours() + ':' + ((m < 10) ? '0' : '') + m;
-    return time.toLocaleString();
+    return SR_I18N.formatTimeFa(time);
+}
+
+function setPrivateTarget(id, name) {
+    privateTargetId = id || null;
+    privateTargetName = name || '';
+    let bar = document.getElementById('private-target-bar');
+    let nameEl = document.getElementById('private-target-name');
+    if(nameEl)
+        nameEl.textContent = privateTargetName;
+    if(bar)
+        bar.classList.toggle('invisible', !privateTargetId);
+    let inputEl = document.getElementById('input');
+    if(inputEl && privateTargetId)
+        inputEl.focus();
+}
+
+function isChatNearBottom(box) {
+    return (box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+}
+
+function updateUnreadPill() {
+    let pill = document.getElementById('new-messages-btn');
+    let text = document.getElementById('new-messages-text');
+    if(!pill || !text)
+        return;
+    if(unreadChatCount > 0) {
+        text.textContent = `${SR_I18N.toPersianDigits(unreadChatCount)} پیام جدید`;
+        pill.classList.remove('invisible');
+    } else {
+        pill.classList.add('invisible');
+    }
+}
+
+let activeMsgPopover = null;
+function closeMessagePopover() {
+    if(activeMsgPopover && activeMsgPopover.parentElement)
+        activeMsgPopover.parentElement.removeChild(activeMsgPopover);
+    activeMsgPopover = null;
 }
 
 /**
@@ -2937,8 +3720,16 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
         return;
     }
 
+    let isSelf = !!(serverConnection && peerId === serverConnection.id);
+    let senderObj = (serverConnection && peerId) ? serverConnection.users[peerId] : null;
+    let roleMeta = senderObj
+        ? SR_I18N.getRoleMeta(senderObj.permissions || [])
+        : (privileged ? { key: 'op', colorClass: 'role-op' } : { key: 'guest', colorClass: 'role-guest' });
+
     let row = document.createElement('div');
     row.classList.add('message-row');
+    if(isSelf)
+        row.classList.add('is-self');
     let container = document.createElement('div');
     container.classList.add('message');
     row.appendChild(container);
@@ -2946,8 +3737,10 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
     footer.classList.add('message-footer');
     if(!peerId)
         container.classList.add('message-system');
-    if(serverConnection && peerId === serverConnection.id)
+    if(isSelf)
         container.classList.add('message-sender');
+    if(privileged || roleMeta.key === 'op' || roleMeta.key === 'admin')
+        container.classList.add('message-op');
     if(dest)
         container.classList.add('message-private');
 
@@ -2956,13 +3749,14 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
     if(peerId) {
         container.dataset.peerId = peerId;
         container.dataset.username = nick;
+        container.addEventListener('contextmenu', function(e) {
+            e.preventDefault();
+            chatMessageMenu(container, e);
+        });
         container.addEventListener('click', function(e) {
             if(e.detail !== 2)
                 return;
-            let elt = e.currentTarget;
-            if(!elt || !(elt instanceof HTMLElement))
-                throw new Error("Couldn't find chat message div");
-            chatMessageMenu(elt);
+            chatMessageMenu(container, e);
         });
     }
 
@@ -2990,17 +3784,15 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
 
         if(doHeader) {
             let header = document.createElement('p');
-            let u = dest && serverConnection.users[dest];
+            let u = dest && serverConnection && serverConnection.users[dest];
             let name = (u && u.username);
-            // messages with null id are sent by the server
-            if(id || nick) {
+            if(id || nick || peerId) {
                 let user = document.createElement('span');
                 if(dest)
-                    user.textContent =
-                        `${nick || '(anon)'} \u2192 ${name || '(anon)'}`;
+                    user.textContent = `${nick || SR_I18N.strings.anonymous} ← ${name || SR_I18N.strings.anonymous}`;
                 else
-                    user.textContent = (nick || '(anon)');
-                user.classList.add('message-user');
+                    user.textContent = nick || SR_I18N.strings.anonymous;
+                user.classList.add('message-user', 'sr-role-text', roleMeta.colorClass);
                 header.appendChild(user);
             }
             header.classList.add('message-header');
@@ -3023,33 +3815,37 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
         lastMessage.time = (time || null);
     } else {
         let asterisk = document.createElement('span');
-        asterisk.textContent = '*';
-        asterisk.classList.add('message-me-asterisk');
+        asterisk.textContent = '* ';
         let user = document.createElement('span');
-        user.textContent = nick || '(anon)';
-        user.classList.add('message-me-user');
-        body.classList.add('message-me-content');
+        user.textContent = (nick || SR_I18N.strings.anonymous) + ' ';
+        user.classList.add('sr-role-text', roleMeta.colorClass);
+        body.classList.add('inline');
         container.appendChild(asterisk);
         container.appendChild(user);
         container.appendChild(body);
-        container.classList.add('message-me');
         lastMessage = {};
     }
     container.appendChild(footer);
 
     let box = document.getElementById('box');
+    let stick = isSelf || history || isChatNearBottom(box);
     box.appendChild(row);
-    if(box.scrollHeight > box.clientHeight) {
-        box.scrollTop = box.scrollHeight - box.clientHeight;
+    if(stick) {
+        box.scrollTop = box.scrollHeight;
+        unreadChatCount = 0;
+    } else {
+        unreadChatCount++;
     }
-
-    return;
+    updateUnreadPill();
 }
 
 /**
+ * Lightweight RTL popover replacing legacy Contextual menu on chat messages.
  * @param {HTMLElement} elt
+ * @param {MouseEvent} [ev]
  */
-function chatMessageMenu(elt) {
+function chatMessageMenu(elt, ev) {
+    closeMessagePopover();
     if(!(serverConnection && serverConnection.permissions &&
          serverConnection.permissions.indexOf('op') >= 0))
         return;
@@ -3058,34 +3854,58 @@ function chatMessageMenu(elt) {
     let peerId = elt.dataset.peerId;
     if(!peerId)
         return;
-    let username = elt.dataset.username;
-    let u = username || 'user';
+    let username = elt.dataset.username || SR_I18N.strings.anonymous;
 
-    let items = [];
-    if(messageId)
-        items.push({label: 'Delete message', onClick: () => {
+    let pop = document.createElement('div');
+    pop.className = 'sr-popover';
+    let addItem = function(label, danger, fn) {
+        let b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sr-dropdown-item' + (danger ? ' is-danger' : '');
+        b.textContent = label;
+        b.onclick = function() {
+            closeMessagePopover();
+            fn();
+        };
+        pop.appendChild(b);
+    };
+
+    if(peerId !== serverConnection.id) {
+        addItem(`پیام خصوصی به ${username}`, false, function() {
+            setPrivateTarget(peerId, username);
+        });
+    }
+    if(messageId) {
+        addItem('حذف این پیام', true, function() {
             serverConnection.groupAction('clearchat', {
                 id: messageId,
                 userId: peerId,
             });
-        }});
-    items.push({label: `Delete all from ${u}`,
-                onClick: () => {
-                    serverConnection.groupAction('clearchat', {
-                        userId: peerId,
-                    });
-                }});
-    items.push({label: `Identify ${u}`, onClick: () => {
-        serverConnection.userAction('identify', peerId);
-    }});
-    items.push({label: `Kick out ${u}`, onClick: () => {
-        serverConnection.userAction('kick', peerId);
-    }});
-
-    /** @ts-ignore */
-    new Contextual({
-        items: items,
+        });
+    }
+    addItem(`حذف همه پیام‌های ${username}`, true, function() {
+        serverConnection.groupAction('clearchat', {
+            userId: peerId,
+        });
     });
+    if(peerId !== serverConnection.id) {
+        addItem(`اطلاعات IP کاربر ${username}`, false, function() {
+            if(confirm(SR_I18N.strings.confirmIdentify))
+                serverConnection.userAction('identify', peerId);
+        });
+        addItem(`اخراج ${username}`, true, function() {
+            if(confirm(`${SR_I18N.strings.confirmKickPrefix}\n(${username})`))
+                serverConnection.userAction('kick', peerId, 'اخراج توسط اپراتور');
+        });
+    }
+
+    let rect = elt.getBoundingClientRect();
+    let x = ev ? ev.clientX : rect.left;
+    let y = ev ? ev.clientY : rect.bottom;
+    pop.style.top = Math.min(window.innerHeight - 220, Math.max(8, y)) + 'px';
+    pop.style.left = Math.min(window.innerWidth - 200, Math.max(8, x - 90)) + 'px';
+    document.body.appendChild(pop);
+    activeMsgPopover = pop;
 }
 
 /**
@@ -3137,6 +3957,8 @@ function clearChat(id, userId) {
     let box = document.getElementById('box');
     if(!id && !userId) {
         box.textContent = '';
+        unreadChatCount = 0;
+        updateUnreadPill();
         return;
     }
 
@@ -3192,7 +4014,7 @@ function recordingPredicate() {
 }
 
 commands.help = {
-    description: 'display this help',
+    description: 'نمایش راهنمای دستورات',
     f: (c, r) => {
         /** @type {string[]} */
         let cs = [];
@@ -3245,7 +4067,7 @@ commands.unset = {
 };
 
 commands.leave = {
-    description: "leave group",
+    description: 'خروج از اتاق',
     f: (c, r) => {
         if(!serverConnection)
             throw new Error('Not connected');
@@ -3255,7 +4077,7 @@ commands.leave = {
 
 commands.clear = {
     predicate: operatorPredicate,
-    description: 'clear the chat history',
+    description: 'پاک کردن تاریخچه گفتگو',
     f: (c, r) => {
         serverConnection.groupAction('clearchat');
     }
@@ -3263,7 +4085,7 @@ commands.clear = {
 
 commands.lock = {
     predicate: operatorPredicate,
-    description: 'lock this group',
+    description: 'قفل کردن ورود به اتاق',
     parameters: '[message]',
     f: (c, r) => {
         serverConnection.groupAction('lock', r);
@@ -3272,7 +4094,7 @@ commands.lock = {
 
 commands.unlock = {
     predicate: operatorPredicate,
-    description: 'unlock this group, revert the effect of /lock',
+    description: 'باز کردن قفل اتاق',
     f: (c, r) => {
         serverConnection.groupAction('unlock');
     }
@@ -3280,7 +4102,7 @@ commands.unlock = {
 
 commands.record = {
     predicate: recordingPredicate,
-    description: 'start recording',
+    description: 'شروع ضبط جلسه',
     f: (c, r) => {
         serverConnection.groupAction('record');
     }
@@ -3288,7 +4110,7 @@ commands.record = {
 
 commands.unrecord = {
     predicate: recordingPredicate,
-    description: 'stop recording',
+    description: 'توقف ضبط جلسه',
     f: (c, r) => {
         serverConnection.groupAction('unrecord');
     }
@@ -3296,7 +4118,7 @@ commands.unrecord = {
 
 commands.subgroups = {
     predicate: operatorPredicate,
-    description: 'list subgroups',
+    description: 'فهرست زیرگروه‌ها',
     f: (c, r) => {
         serverConnection.groupAction('subgroups');
     }
@@ -3327,10 +4149,11 @@ commands.msgsubgroup = {
         if(!id)
             throw new Error(`Unknown user ${p[0]}`);
         let url = document.location.href + p[1];
-        let m = `Please join the group at <${encodeURI(url)}/>.`;
+        let m = `لطفاً به زیرگروه <${encodeURI(url)}/> بپیوندید.`;
+        let isOp = serverConnection.permissions.indexOf('op') >= 0;
         serverConnection.chat('', id, m);
-        addToChatbox(serverConnection.id, null, id, serverConnection.username,
-                     new Date(), false, false, '', m);
+        addToChatbox(null, serverConnection.id, id, serverConnection.username,
+                     new Date(), isOp, false, '', m);
     }
 }
 
@@ -3409,7 +4232,7 @@ function makeToken(template) {
 
 commands.invite = {
     predicate: makeTokenPredicate,
-    description: "create an invitation link",
+    description: 'ساخت لینک دعوت',
     parameters: "[username] [expiration]",
     f: (c, r) => {
         let p = parseCommand(r);
@@ -3439,7 +4262,7 @@ function parseToken(t) {
 
 commands.reinvite = {
     predicate: editTokenPredicate,
-    description: "extend an invitation link",
+    description: 'تمدید لینک دعوت',
     parameters: "link [expiration]",
     f: (c, r) => {
         let p = parseCommand(r);
@@ -3455,7 +4278,7 @@ commands.reinvite = {
 
 commands.revoke = {
     predicate: editTokenPredicate,
-    description: "revoke an invitation link",
+    description: 'لغو لینک دعوت',
     parameters: "link",
     f: (c, r) => {
         let token = parseToken(r);
@@ -3468,7 +4291,7 @@ commands.revoke = {
 
 commands.listtokens = {
     predicate: editTokenPredicate,
-    description: "list invitation links",
+    description: 'فهرست لینک‌های دعوت',
     f: (c, r) => {
         serverConnection.groupAction('listtokens');
     }
@@ -3482,7 +4305,7 @@ function renegotiateStreams() {
 }
 
 commands.renegotiate = {
-    description: 'renegotiate media streams',
+    description: 'تازه‌سازی استریم‌های مدیا',
     f: (c, r) => {
         renegotiateStreams();
     }
@@ -3495,14 +4318,14 @@ commands.replace = {
 };
 
 commands.sharescreen = {
-    description: 'start a screen share',
+    description: 'شروع اشتراک صفحه',
     f: (c, r) => {
         addShareMedia();
     }
 }
 
 commands.unsharescreen = {
-    description: 'stop screen share',
+    description: 'توقف اشتراک صفحه',
     f: (c, r) => {
         closeUpMedia('screenshare');
     }
@@ -3559,7 +4382,7 @@ function findUserId(user) {
 
 commands.msg = {
     parameters: 'user message',
-    description: 'send a private message',
+    description: 'ارسال پیام خصوصی',
     f: (c, r) => {
         let p = parseCommand(r);
         if(!p[0])
@@ -3567,9 +4390,10 @@ commands.msg = {
         let id = findUserId(p[0]);
         if(!id)
             throw new Error(`Unknown user ${p[0]}`);
+        let isOp = serverConnection.permissions.indexOf('op') >= 0;
         serverConnection.chat('', id, p[1]);
-        addToChatbox(serverConnection.id, null, id, serverConnection.username,
-                     new Date(), false, false, '', p[1]);
+        addToChatbox(null, serverConnection.id, id, serverConnection.username,
+                     new Date(), isOp, false, '', p[1]);
     }
 };
 
@@ -3599,78 +4423,78 @@ function userMessage(c, r) {
 
 commands.kick = {
     parameters: 'user [message]',
-    description: 'kick out a user',
+    description: 'اخراج کاربر',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.identify = {
     parameters: 'user [message]',
-    description: 'identify a user',
+    description: 'مشاهده اطلاعات و IP کاربر',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.op = {
     parameters: 'user',
-    description: 'give operator status',
+    description: 'اعطای نقش اپراتور',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.unop = {
     parameters: 'user',
-    description: 'revoke operator status',
+    description: 'لغو نقش اپراتور',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.present = {
     parameters: 'user',
-    description: 'give user the right to present',
+    description: 'اعطای دسترسی ارائه',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.unpresent = {
     parameters: 'user',
-    description: 'revoke the right to present',
+    description: 'لغو دسترسی ارائه',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.shutup = {
     parameters: 'user',
-    description: 'revoke the right to send chat messages',
+    description: 'بستن امکان ارسال پیام کاربر',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.unshutup = {
     parameters: 'user',
-    description: 'give the right to send chat messages',
+    description: 'باز کردن امکان ارسال پیام کاربر',
     predicate: operatorPredicate,
     f: userCommand,
 };
 
 commands.mute = {
     parameters: 'user',
-    description: 'mute a remote user',
+    description: 'قطع میکروفون کاربر',
     predicate: operatorPredicate,
     f: userMessage,
 };
 
 commands.muteall = {
-    description: 'mute all remote users',
+    description: 'قطع میکروفون همه کاربران',
     predicate: operatorPredicate,
     f: (c, r) => {
-        serverConnection.userMessage('mute', null, null, true);
+        serverConnection.userMessage('mute', '', null, true);
     }
 }
 
 commands.warn = {
     parameters: 'user message',
-    description: 'send a warning to a user',
+    description: 'ارسال هشدار به یک کاربر',
     predicate: operatorPredicate,
     f: (c, r) => {
         userMessage('warning', r);
@@ -3679,7 +4503,7 @@ commands.warn = {
 
 commands.wall = {
     parameters: 'message',
-    description: 'send a warning to all users',
+    description: 'ارسال پیام هشدار به همه',
     predicate: operatorPredicate,
     f: (c, r) => {
         if(!r)
@@ -3689,7 +4513,7 @@ commands.wall = {
 };
 
 commands.raise = {
-    description: 'raise hand',
+    description: 'بالا بردن دست',
     f: (c, r) => {
         serverConnection.userAction(
             "setdata", serverConnection.id, {"raisehand": true},
@@ -3698,7 +4522,7 @@ commands.raise = {
 }
 
 commands.unraise = {
-    description: 'unraise hand',
+    description: 'پایین آوردن دست',
     f: (c, r) => {
         serverConnection.userAction(
             "setdata", serverConnection.id, {"raisehand": null},
@@ -3735,7 +4559,7 @@ function presentFile() {
 }
 
 commands.presentfile = {
-    description: 'broadcast a video or audio file',
+    description: 'پخش فایل صوتی یا تصویری برای همه',
     f: (c, r) => {
         presentFile();
     },
@@ -3774,7 +4598,7 @@ function sendFile(id) {
 
 commands.sendfile = {
     parameters: 'user',
-    description: 'send a file (this will disclose your IP address)',
+    description: 'ارسال مستقیم فایل به کاربر (IP نمایش داده می‌شود)',
     f: (c, r) => {
         let p = parseCommand(r);
         if(!p[0])
@@ -3835,14 +4659,14 @@ async function relayTest() {
 
 commands['relay-test'] = {
     f: async (c, r) => {
-        localMessage('Relay test in progress...');
+        localMessage('در حال بررسی سرور Relay (TURN)...');
         try {
             let s = Date.now();
             let rtt = await relayTest();
             let e = Date.now();
-            localMessage(`Relay test successful in ${e-s}ms, RTT ${rtt}ms`);
+            localMessage(`تست Relay موفق بود: زمان ${SR_I18N.toPersianDigits(e - s)}ms، تأخیر ${SR_I18N.toPersianDigits(rtt)}ms`);
         } catch(e) {
-            localMessage(`Relay test failed: ${e}`);
+            localMessage(`تست Relay ناموفق بود: ${SR_I18N.translateError(e)}`);
         }
     }
 }
@@ -3879,9 +4703,7 @@ function handleInput() {
             } else {
                 let c = commands[cmd];
                 if(!c) {
-                    displayError(
-                        `Unknown command /${cmd}, type /help for help`
-                    );
+                    displayError(`دستور ناشناخته /${cmd} — برای راهنما /help را بنویسید.`);
                     return;
                 }
                 if(c.predicate) {
@@ -3906,12 +4728,21 @@ function handleInput() {
     }
 
     if(!serverConnection || !serverConnection.socket) {
-        displayError("Not connected.");
+        displayError("ارتباط با سرور برقرار نیست.");
         return;
     }
 
     try {
-        serverConnection.chat(me ? 'me' : '', '', message);
+        if(privateTargetId && serverConnection.users[privateTargetId]) {
+            let isOp = serverConnection.permissions.indexOf('op') >= 0;
+            serverConnection.chat('', privateTargetId, message);
+            addToChatbox(null, serverConnection.id, privateTargetId, serverConnection.username,
+                         new Date(), isOp, false, '', message);
+        } else {
+            if(privateTargetId)
+                setPrivateTarget(null, '');
+            serverConnection.chat(me ? 'me' : '', '', message);
+        }
     } catch(e) {
         console.error(e);
         displayError(e);
@@ -3932,38 +4763,31 @@ document.getElementById('input').onkeypress = function(e) {
 
 function chatResizer(e) {
     e.preventDefault();
-    let full_width = document.getElementById("mainrow").offsetWidth;
-    let left = document.getElementById("left");
-    let right = document.getElementById("right");
-
+    let resizer = document.getElementById('resizer');
+    let side = document.getElementById('left-sidebar');
+    if(!side || !resizer)
+        return;
     let start_x = e.clientX;
-    let start_width = left.offsetWidth;
+    let start_width = side.offsetWidth;
+    resizer.classList.add('is-dragging');
 
-    function start_drag(e) {
-        let left_width = (start_width + e.clientX - start_x) * 100 / full_width;
-        // set min chat width to 300px
-        let min_left_width = 300 * 100 / full_width;
-        if (left_width < min_left_width) {
-          return;
-        }
-        left.style.flex = left_width.toString();
-        right.style.flex = (100 - left_width).toString();
+    function start_drag(ev) {
+        // RTL: side panel is on the right edge, dragging left increases width
+        let next_width = start_width + (start_x - ev.clientX);
+        if(next_width < 280) next_width = 280;
+        if(next_width > 480) next_width = 480;
+        side.style.width = next_width + 'px';
     }
-    function stop_drag(e) {
-        document.documentElement.removeEventListener(
-            'mousemove', start_drag, false,
-        );
-        document.documentElement.removeEventListener(
-            'mouseup', stop_drag, false,
-        );
+    function stop_drag() {
+        resizer.classList.remove('is-dragging');
+        document.documentElement.removeEventListener('mousemove', start_drag, false);
+        document.documentElement.removeEventListener('mouseup', stop_drag, false);
+        resizePeers();
+        scheduleReconsiderDownRate();
     }
 
-    document.documentElement.addEventListener(
-        'mousemove', start_drag, false,
-    );
-    document.documentElement.addEventListener(
-        'mouseup', stop_drag, false,
-    );
+    document.documentElement.addEventListener('mousemove', start_drag, false);
+    document.documentElement.addEventListener('mouseup', stop_drag, false);
 }
 
 document.getElementById('resizer').addEventListener('mousedown', chatResizer, false);
@@ -3973,8 +4797,7 @@ document.getElementById('resizer').addEventListener('mousedown', chatResizer, fa
  * @param {string} [level]
  */
 function displayError(message, level) {
-    if(message instanceof Error)
-        message = message.message;
+    let text = SR_I18N ? SR_I18N.translateError(message) : String(message);
     if(!level)
         level = "error";
     let position = 'center';
@@ -3982,7 +4805,8 @@ function displayError(message, level) {
 
     switch(level) {
     case "info":
-        position = 'right';
+    case "success":
+        position = 'left';
         gravity = 'bottom';
         break;
     case "warning":
@@ -3994,8 +4818,8 @@ function displayError(message, level) {
 
     /** @ts-ignore */
     Toastify({
-        text: message,
-        duration: 4000,
+        text: text,
+        duration: 4200,
         close: true,
         position: position,
         gravity: gravity,
@@ -4017,6 +4841,13 @@ function displayMessage(message) {
     return displayError(message, "info");
 }
 
+/**
+ * @param {unknown} message
+ */
+function displaySuccess(message) {
+    return displayError(message, "success");
+}
+
 document.getElementById('loginform').onsubmit = async function(e) {
     e.preventDefault();
 
@@ -4024,7 +4855,8 @@ document.getElementById('loginform').onsubmit = async function(e) {
     if(!(form instanceof HTMLFormElement))
         throw new Error('Bad type for loginform');
 
-    setVisibility('passwordform', true);
+    if(form.getAttribute('data-token-ready') !== 'true')
+        setVisibility('passwordform', true);
 
     if(getInputElement('presentboth').checked)
         presentRequested = 'both';
@@ -4113,66 +4945,336 @@ getSelectElement('test-audioselect').onchange = async function(e) {
 };
 
 document.getElementById('disconnectbutton').onclick = function(e) {
-    serverConnection.close();
-    closeNav();
+    manualDisconnect = true;
+    wasJoined = false;
+    lastJoinPassword = '';
+    lastJoinUsername = '';
+    isReconnectAttempt = false;
+    cancelReconnect();
+    if(serverConnection)
+        serverConnection.close();
+    if(SR_SHELL) {
+        SR_SHELL.closeAllDropdowns();
+        let tabs = document.querySelector('.sr-tabs');
+        if(tabs) tabs.classList.remove('invisible');
+    }
+    let lf = document.getElementById('loginform');
+    if(lf) lf.removeAttribute('data-token-ready');
 };
 
-function openNav() {
-    document.getElementById("sidebarnav").classList.add("is-open");
+// Close message popover on outside click
+document.addEventListener('click', closeMessagePopover);
+
+// Private chat chip cancel
+let privateCancelBtn = document.getElementById('private-target-cancel');
+if(privateCancelBtn)
+    privateCancelBtn.addEventListener('click', function() { setPrivateTarget(null, ''); });
+
+// Chat smart auto-scroll pill
+let chatBoxEl = document.getElementById('box');
+let newMsgBtn = document.getElementById('new-messages-btn');
+if(chatBoxEl) {
+    chatBoxEl.addEventListener('scroll', function() {
+        if(isChatNearBottom(chatBoxEl)) {
+            unreadChatCount = 0;
+            updateUnreadPill();
+        }
+    });
+}
+if(newMsgBtn && chatBoxEl) {
+    newMsgBtn.addEventListener('click', function() {
+        chatBoxEl.scrollTop = chatBoxEl.scrollHeight;
+        unreadChatCount = 0;
+        updateUnreadPill();
+    });
 }
 
-function closeNav() {
-    document.getElementById("sidebarnav").classList.remove("is-open");
+// Chat operator menu actions
+let chatClearBtn = document.getElementById('chat-clear-btn');
+if(chatClearBtn) {
+    chatClearBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(serverConnection && confirm(SR_I18N.strings.confirmClearChat))
+            serverConnection.groupAction('clearchat');
+    });
+}
+let chatLockRoomBtn = document.getElementById('chat-lock-room-btn');
+if(chatLockRoomBtn) {
+    chatLockRoomBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        serverConnection.groupAction(groupStatus.locked ? 'unlock' : 'lock');
+    });
+}
+let chatLockBtn = document.getElementById('chat-lock-btn');
+if(chatLockBtn) {
+    chatLockBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        let next = !(groupData && groupData.chatLocked);
+        serverConnection.groupAction('setdata', { chatLocked: next ? true : null });
+    });
+}
+let chatMuteAllBtn = document.getElementById('chat-muteall-btn');
+if(chatMuteAllBtn) {
+    chatMuteAllBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        serverConnection.userMessage('mute', '', null, true);
+        displaySuccess('دستور قطع میکروفون به تمام کاربران ارسال شد.');
+    });
 }
 
-document.getElementById('sidebarCollapse').onclick = function(e) {
-    document.getElementById("left-sidebar").classList.toggle("active");
-    document.getElementById("mainrow").classList.toggle("full-width-active");
-};
+// Room Menu: Invite + Close Room modal actions
+let menuInviteBtn = document.getElementById('menu-invite-btn');
+if(menuInviteBtn) {
+    menuInviteBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        inviteMenu();
+    });
+}
+let lockOnlyBtn = document.getElementById('close-room-lock-only-btn');
+if(lockOnlyBtn) {
+    lockOnlyBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeModal('close-room-modal');
+        if(!serverConnection) return;
+        serverConnection.groupAction('lock', 'جلسه به پایان رسید');
+        displaySuccess('ورود کاربران جدید قفل شد.');
+    });
+}
+let endAllBtn = document.getElementById('close-room-end-all-btn');
+if(endAllBtn) {
+    endAllBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeModal('close-room-modal');
+        if(!serverConnection) return;
+        serverConnection.groupAction('lock', 'جلسه توسط اپراتور به پایان رسید');
+        for(let id in serverConnection.users) {
+            if(id === serverConnection.id) continue;
+            let u = serverConnection.users[id];
+            if(!u || SR_I18N.isSystemClient(u.permissions)) continue;
+            if((u.permissions || []).indexOf('op') >= 0) continue;
+            serverConnection.userAction('kick', id, 'جلسه توسط اپراتور به پایان رسید');
+        }
+        displaySuccess('اتاق قفل شد و جلسه برای کاربران عادی به پایان رسید.');
+    });
+}
 
-document.getElementById('openside').onclick = function(e) {
-    e.preventDefault();
-    if(document.getElementById("sidebarnav").classList.contains("is-open"))
-        closeNav();
-    else
-        openNav();
-};
+// 200-user video quality preset cards
+document.querySelectorAll('.sr-preset-card').forEach(function(card) {
+    card.addEventListener('click', async function() {
+        let key = card.getAttribute('data-preset') || 'balanced';
+        let preset = SR_CORE.resolveMediaPreset(key);
+        updateSettings({
+            preset: preset.preset,
+            resolution: preset.resolution,
+            send: preset.send,
+            simulcast: preset.simulcast,
+        });
+        document.querySelectorAll('.sr-preset-card').forEach(function(c) {
+            c.classList.toggle('is-active', c.getAttribute('data-preset') === preset.preset);
+        });
+        let sendSel = document.getElementById('sendselect');
+        if(sendSel instanceof HTMLSelectElement)
+            sendSel.value = preset.send;
+        if(key === 'high')
+            displayWarning('در جلسات پرجمعیت، استفاده هم‌زمان چند ارائه‌دهنده با کیفیت 1080p ممکن است پهنای باند سرور را پر کند.');
+        if(serverConnection && serverConnection.socket) {
+            await reconsiderSendParameters();
+            let cam = findUpMedia('camera');
+            if(cam && cam.stream && cam.stream.getVideoTracks().length > 0) {
+                let hasAudio = cam.stream.getAudioTracks().length > 0;
+                addLocalMedia(cam.localId, { forceVideo: true, forceAudio: hasAudio });
+            }
+        }
+    });
+});
 
+let chimeInput = document.getElementById('chimebox');
+if(chimeInput instanceof HTMLInputElement) {
+    chimeInput.addEventListener('change', function() {
+        updateSettings({ chimeEnabled: chimeInput.checked });
+    });
+}
 
-document.getElementById('clodeside').onclick = function(e) {
-    e.preventDefault();
-    closeNav();
-};
+// On-demand WebRTC Connection Quality Stats (zero background CPU when closed)
+async function pollConnectionStats() {
+    if(!serverConnection)
+        return;
+    let rxBytes = 0, txBytes = 0, packetsReceived = 0, packetsLost = 0;
+    let rttSamples = [];
+    const inspect = async function(map, isUp) {
+        for(let id in map) {
+            let st = map[id];
+            if(!st || !st.pc || !st.pc.getStats) continue;
+            try {
+                let report = await st.pc.getStats();
+                report.forEach(function(r) {
+                    if(r.type === 'candidate-pair' && (r.nominated || r.selected || r.state === 'succeeded')) {
+                        if(typeof r.currentRoundTripTime === 'number')
+                            rttSamples.push(r.currentRoundTripTime);
+                    } else if(!isUp && r.type === 'inbound-rtp') {
+                        if(typeof r.bytesReceived === 'number') rxBytes += r.bytesReceived;
+                        if(typeof r.packetsReceived === 'number') packetsReceived += r.packetsReceived;
+                        if(typeof r.packetsLost === 'number') packetsLost += Math.max(0, r.packetsLost);
+                    } else if(isUp && r.type === 'outbound-rtp') {
+                        if(typeof r.bytesSent === 'number') txBytes += r.bytesSent;
+                    }
+                });
+            } catch(e) {
+                // ignore closed peer connection
+            }
+        }
+    };
+    await inspect(serverConnection.up, true);
+    await inspect(serverConnection.down, false);
 
-document.getElementById('collapse-video').onclick = function(e) {
-    e.preventDefault();
-    setVisibility('collapse-video', false);
-    setVisibility('show-video', true);
-    hideVideo(true);
-};
+    let curr = {
+        timestamp: Date.now(),
+        rxBytes: rxBytes,
+        txBytes: txBytes,
+        packetsReceived: packetsReceived,
+        packetsLost: packetsLost,
+        rttSec: rttSamples.length > 0 ? rttSamples.reduce((a, b) => a + b, 0) / rttSamples.length : -1,
+    };
+    let stats = SR_CORE.computeBitrateAndLoss(prevStatsSnapshot, curr);
+    prevStatsSnapshot = curr;
 
-document.getElementById('show-video').onclick = function(e) {
-    e.preventDefault();
-    setVisibility('video-container', true);
-    setVisibility('collapse-video', true);
-    setVisibility('show-video', false);
-};
+    let setTxt = function(id, val) {
+        let el = document.getElementById(id);
+        if(el) el.textContent = val;
+    };
+    setTxt('stat-rtt', stats.rttMs !== null ? `${SR_I18N.toPersianDigits(stats.rttMs)} ms` : '—');
+    setTxt('stat-loss', `${SR_I18N.toPersianDigits(stats.lossPct)}%`);
+    setTxt('stat-rx', `${SR_I18N.toPersianDigits(stats.rxKbps)} kbps`);
+    setTxt('stat-tx', `${SR_I18N.toPersianDigits(stats.txKbps)} kbps`);
+    let summary = document.getElementById('stat-summary');
+    if(summary) {
+        if(!serverConnection.socket)
+            summary.textContent = 'اتصال برقرار نیست.';
+        else if(stats.rttMs === null)
+            summary.textContent = 'اتصال وب‌سوکت فعال است؛ در حال حاضر استریم مدیای فعالی وجود ندارد.';
+        else if(stats.lossPct > 5 || stats.rttMs > 250)
+            summary.textContent = 'کیفیت اتصال ضعیف است. پیشنهاد می‌شود از تنظیمات، دریافت تصویر را روی «کیفیت کم» بگذارید.';
+        else
+            summary.textContent = 'کیفیت اتصال پایدار و مطلوب است.';
+    }
+}
 
-document.getElementById('close-chat').onclick = function(e) {
-    e.preventDefault();
-    setVisibility('left', false);
-    setVisibility('show-chat', true);
-    resizePeers();
-};
+function startStatsPolling() {
+    stopStatsPolling();
+    prevStatsSnapshot = null;
+    pollConnectionStats();
+    statsPollTimer = setInterval(pollConnectionStats, 1500);
+}
 
-document.getElementById('show-chat').onclick = function(e) {
-    e.preventDefault();
-    setVisibility('left', true);
-    setVisibility('show-chat', false);
-    resizePeers();
-};
+function stopStatsPolling() {
+    if(statsPollTimer !== null) {
+        clearInterval(statsPollTimer);
+        statsPollTimer = null;
+    }
+    prevStatsSnapshot = null;
+}
+window['SkyroomStopStats'] = stopStatsPolling;
+
+let menuStatsBtn = document.getElementById('menu-stats-btn');
+if(menuStatsBtn)
+    menuStatsBtn.addEventListener('click', startStatsPolling);
+['stats-close-btn', 'stats-done-btn'].forEach(function(id) {
+    let el = document.getElementById(id);
+    if(el) el.addEventListener('click', stopStatsPolling);
+});
+let statsModalEl = document.getElementById('stats-modal');
+if(statsModalEl) {
+    statsModalEl.addEventListener('click', function(e) {
+        if(e.target === statsModalEl) stopStatsPolling();
+    });
+}
+let statsRenegBtn = document.getElementById('stats-renegotiate-btn');
+if(statsRenegBtn) {
+    statsRenegBtn.addEventListener('click', function() {
+        renegotiateStreams();
+        displayMessage('اتصال صدا و تصویر در حال تازه‌سازی است...');
+    });
+}
+
+// Reconnect Banner controls & browser 'online' recovery
+let retryBtn = document.getElementById('reconnect-retry-btn');
+if(retryBtn) {
+    retryBtn.addEventListener('click', function() {
+        if(reconnectTimer !== null) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        isReconnectAttempt = true;
+        serverConnect();
+    });
+}
+let backLoginBtn = document.getElementById('reconnect-login-btn');
+if(backLoginBtn) {
+    backLoginBtn.addEventListener('click', function() {
+        manualDisconnect = true;
+        wasJoined = false;
+        lastJoinPassword = '';
+        lastJoinUsername = '';
+        isReconnectAttempt = false;
+        cancelReconnect();
+        setConnected(false);
+    });
+}
+window.addEventListener('online', function() {
+    if(wasJoined && !manualDisconnect && !wasKicked && !fatalJoinError &&
+       (!serverConnection || !serverConnection.socket)) {
+        if(reconnectTimer !== null) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        isReconnectAttempt = true;
+        serverConnect();
+    }
+});
+
+// Initialize Whiteboard publishing hook
+if(window['SkyroomWhiteboard']) {
+    window['SkyroomWhiteboard'].init({
+        onError: function(err) {
+            displayError(SR_I18N.translateError(err));
+        },
+        onStartShare: async function(stream) {
+            let c = newUpStream();
+            c.label = 'screenshare';
+            whiteboardStreamId = c.id;
+            await setUpStream(c, stream);
+            let origClose = c.onclose;
+            c.onclose = async function(replace) {
+                if(!replace && whiteboardStreamId === c.id) {
+                    whiteboardStreamId = null;
+                    window['SkyroomWhiteboard'].stopShare(true);
+                }
+                if(origClose)
+                    await origClose.call(c, replace);
+            };
+            await setMedia(c, false);
+            setButtonsVisibility();
+        },
+        onStopShare: function() {
+            if(whiteboardStreamId && serverConnection && serverConnection.up[whiteboardStreamId]) {
+                let c = serverConnection.up[whiteboardStreamId];
+                whiteboardStreamId = null;
+                c.close();
+            } else {
+                whiteboardStreamId = null;
+            }
+            setButtonsVisibility();
+        },
+    });
+}
+
+// Initialize delegated incremental user list handlers
+initUsersListDelegation();
 
 async function serverConnect() {
+    manualDisconnect = false;
+    fatalJoinError = false;
     if(serverConnection && serverConnection.socket)
         serverConnection.close();
     serverConnection = new ServerConnection();
@@ -4200,7 +5302,7 @@ async function serverConnect() {
         await serverConnection.connect(url);
     } catch(e) {
         console.error(e);
-        displayError(`Couldn't connect to ${url}: ${e.message}`);
+        displayError('اتصال به سرور برقرار نشد.');
     }
 }
 
@@ -4212,7 +5314,7 @@ async function start() {
         groupStatus = await r.json()
     } catch(e) {
         console.error(e);
-        displayWarning("Couldn't fetch status: " + e);
+        displayWarning('امکان دریافت وضعیت اتاق وجود ندارد.');
         groupStatus = {};
     }
 
@@ -4233,6 +5335,14 @@ async function start() {
     if(window.location.search)
         window.history.replaceState(null, '', window.location.pathname);
     setTitle(groupStatus.displayName || capitalise(group));
+    if(groupStatus.description) {
+        let descEl = document.getElementById('login-room-desc');
+        if(descEl) {
+            descEl.textContent = groupStatus.description;
+            descEl.classList.remove('invisible');
+        }
+    }
+    setVisibility('guest-password-wrap', !!groupStatus.guestPasswordRequired);
 
     addFilters();
     await setMediaChoices(false);
@@ -4247,7 +5357,9 @@ async function start() {
         window.location.href = groupStatus.authPortal;
     } else {
         setVisibility('login-container', true);
-        document.getElementById('username').focus()
+        let guestInput = document.getElementById('guest-name');
+        if(guestInput)
+            guestInput.focus();
     }
     setViewportHeight();
 }

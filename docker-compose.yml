@@ -1,0 +1,18 @@
+services:
+  fastroom:
+    build: .
+    container_name: fastroom
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      # Change before production deployment (or use the one-time /admin/ setup screen)
+      GALENE_ADMIN_USER: ${GALENE_ADMIN_USER:-}
+      GALENE_ADMIN_PASS: ${GALENE_ADMIN_PASS:-}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./groups:/app/groups
+      - ./data:/app/data
+      - ./recordings:/app/recordings

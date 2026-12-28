@@ -1,6 +1,7 @@
 package webserver
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -33,6 +35,12 @@ var StaticRoot string
 var staticRoot *os.Root
 
 var Insecure bool
+
+// AdminHandler serves /admin/ when configured by the main binary.
+var AdminHandler http.Handler
+
+// BrandingHandler serves public /branding.json for White-Label settings.
+var BrandingHandler http.Handler
 
 func Serve(address string, dataDir string) error {
 	var err error
@@ -51,6 +59,16 @@ func Serve(address string, dataDir string) error {
 	http.HandleFunc("/ws", wsHandler)
 	http.HandleFunc("/public-groups.json", publicHandler)
 	http.HandleFunc("/galene-api/", apiHandler)
+	http.HandleFunc("/admin",
+		func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
+		})
+	if AdminHandler != nil {
+		http.Handle("/admin/", AdminHandler)
+	}
+	if BrandingHandler != nil {
+		http.Handle("/branding.json", BrandingHandler)
+	}
 
 	s := &http.Server{
 		Addr:              address,
@@ -108,6 +126,14 @@ func cspHeader(w http.ResponseWriter, connect string) {
 
 	// Require correct MIME type to load CSS and JS
 	w.Header().Add("X-Content-Type-Options", "nosniff")
+
+	// Mitigate clickjacking
+	w.Header().Add("X-Frame-Options", "DENY")
+
+	// Enforce HTTPS on TLS deployments (skip on local -insecure HTTP)
+	if !Insecure {
+		w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
 }
 
 func notFound(w http.ResponseWriter) {
@@ -162,8 +188,55 @@ func methodNotAllowed(w http.ResponseWriter, methods string) {
 
 const (
 	normalCacheControl       = "max-age=1800"
-	veryCachableCacheControl = "max-age=86400"
+	veryCachableCacheControl = "public, max-age=86400"
+	immutableCacheControl    = "public, max-age=604800, immutable"
 )
+
+var gzipPool = sync.Pool{
+	New: func() any {
+		gz, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return gz
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz *gzip.Writer
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	return g.gz.Write(b)
+}
+
+func isCompressibleExt(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".css", ".svg", ".html", ".json":
+		return true
+	default:
+		return false
+	}
+}
+
+func serveCompressedContent(w http.ResponseWriter, r *http.Request, name string, modTime time.Time, rs io.ReadSeeker) {
+	if r.Method == http.MethodGet &&
+		r.Header.Get("Range") == "" &&
+		isCompressibleExt(name) &&
+		strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Del("Content-Length")
+		gz := gzipPool.Get().(*gzip.Writer)
+		gz.Reset(w)
+		defer func() {
+			_ = gz.Close()
+			gz.Reset(io.Discard)
+			gzipPool.Put(gz)
+		}()
+		http.ServeContent(&gzipResponseWriter{ResponseWriter: w, gz: gz}, r, name, modTime, rs)
+		return
+	}
+	http.ServeContent(w, r, name, modTime, rs)
+}
 
 func redirect(w http.ResponseWriter, r *http.Request) bool {
 	conf, err := group.GetConfiguration()
@@ -193,7 +266,10 @@ func makeCachable(w http.ResponseWriter, p string, fi os.FileInfo, cachable bool
 	}
 
 	cc := normalCacheControl
-	if strings.HasPrefix(p, "/third-party/") {
+	clean := "/" + strings.TrimPrefix(p, "/")
+	if strings.HasSuffix(strings.ToLower(clean), ".woff2") {
+		cc = immutableCacheControl
+	} else if strings.HasPrefix(clean, "/third-party/") || strings.HasPrefix(clean, "/fonts/") || clean == "/icons.svg" {
 		cc = veryCachableCacheControl
 	}
 
@@ -268,7 +344,7 @@ func (fh *fileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	makeCachable(w, p, fi, true)
-	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+	serveCompressedContent(w, r, fi.Name(), fi.ModTime(), f)
 }
 
 // serveFile is similar to http.ServeFile, except that it doesn't check
@@ -292,7 +368,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, root *os.Root, p string) 
 	}
 
 	makeCachable(w, p, fi, true)
-	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+	serveCompressedContent(w, r, fi.Name(), fi.ModTime(), f)
 }
 
 func parseGroupName(prefix string, p string) string {

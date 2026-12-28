@@ -1,134 +1,190 @@
-// Copyright (c) 2020 by Juliusz Chroboczek.
-
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-// THE SOFTWARE.
-
 'use strict';
 
-document.getElementById('groupform').onsubmit = async function(e) {
-    e.preventDefault();
-    clearError();
-    let groupinput = document.getElementById('group')
-    let button = document.getElementById('submitbutton');
+(function() {
+    /** @type {any} */
+    const i18n = window['SkyroomI18n'] || {
+        toPersianDigits: function(v) { return String(v); },
+        formatCount: function(n) { return n + ' نفر'; },
+        translateError: function(e) { return String(e); },
+    };
 
-    let group = groupinput.value.trim();
-    if(group === '')
-        return;
-    let url = '/group/' + group + '/';
-    let statusUrl = url + '.status.json';
+    function syncThemeIcon() {
+        const useEl = document.getElementById('theme-toggle-icon');
+        if (!useEl)
+            return;
+        const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+        useEl.setAttribute('href', theme === 'dark' ? '/icons.svg#icon-sun' : '/icons.svg#icon-moon');
+    }
 
-    try {
-        groupinput.disabled = true;
-        button.disabled = true;
-        try {
-            let resp = await fetch(statusUrl, {
-                method: 'HEAD',
-            });
-            if(!resp.ok) {
-                if(resp.status === 404)
-                    displayError('No such group');
-                else
-                    displayError(`The server said: ${resp.status} ${resp.statusText}`);
+    const themeBtn = document.getElementById('theme-toggle');
+    if (themeBtn) {
+        syncThemeIcon();
+        themeBtn.addEventListener('click', function() {
+            const current = document.documentElement.getAttribute('data-theme') || 'dark';
+            const next = current === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', next);
+            try {
+                window.localStorage.setItem('fastroom.theme', next);
+            } catch (e) {
+                // ignore storage errors
+            }
+            syncThemeIcon();
+        });
+    }
+
+    function applyBrandingToPortal(b) {
+        if (!b || typeof b !== 'object')
+            return;
+        if (b.brandName) {
+            document.title = b.brandName + ' — ورود به اتاق جلسه';
+            const fb = document.getElementById('footer-brand');
+            if (fb) fb.textContent = b.brandName;
+        }
+        if (b.homeTitle) {
+            const t = document.getElementById('title');
+            if (t) t.textContent = b.homeTitle;
+        }
+        if (b.welcomeText) {
+            const w = document.getElementById('welcome-text');
+            if (w) w.textContent = b.welcomeText;
+        }
+    }
+    if (window['FastRoomBranding'])
+        applyBrandingToPortal(window['FastRoomBranding']);
+    document.addEventListener('fastroom:branding', function(ev) {
+        applyBrandingToPortal(/** @type {CustomEvent} */(ev).detail);
+    });
+
+    let clearErrorTimeout = null;
+
+    function clearError() {
+        if (clearErrorTimeout != null) {
+            clearTimeout(clearErrorTimeout);
+            clearErrorTimeout = null;
+        }
+        const p = document.getElementById('errormessage');
+        if (p)
+            p.textContent = '';
+    }
+
+    function displayError(message) {
+        clearError();
+        const p = document.getElementById('errormessage');
+        if (p)
+            p.textContent = message;
+        clearErrorTimeout = setTimeout(clearError, 4000);
+    }
+
+    const form = document.getElementById('groupform');
+    if (form) {
+        form.onsubmit = async function(e) {
+            e.preventDefault();
+            clearError();
+            const groupinput = /** @type {HTMLInputElement} */(document.getElementById('group'));
+            const button = /** @type {HTMLButtonElement} */(document.getElementById('submitbutton'));
+
+            const raw = groupinput.value.trim().replace(/^\/+|\/+$/g, '');
+            if (raw === '') {
+                displayError('لطفاً نام اتاق را وارد کنید.');
                 return;
             }
-        } catch(e) {
-            displayError(`Couldn't connect: ${e.toString()}`);
+            const encoded = raw.split('/').map(encodeURIComponent).join('/');
+            const url = '/group/' + encoded + '/';
+            const statusUrl = url + '.status';
+
+            try {
+                groupinput.disabled = true;
+                button.disabled = true;
+                const resp = await fetch(statusUrl, { method: 'HEAD' });
+                if (!resp.ok) {
+                    if (resp.status === 404)
+                        displayError('اتاقی با این نام پیدا نشد.');
+                    else
+                        displayError('خطای سرور: ' + i18n.toPersianDigits(resp.status));
+                    return;
+                }
+            } catch (err) {
+                displayError(i18n.translateError(err));
+                return;
+            } finally {
+                groupinput.disabled = false;
+                button.disabled = false;
+            }
+
+            location.href = url;
+        };
+    }
+
+    async function listPublicGroups() {
+        const div = document.getElementById('public-groups');
+        const listEl = document.getElementById('public-groups-list');
+        if (!div || !listEl)
+            return;
+
+        let groups;
+        try {
+            const r = await fetch('/public-groups.json');
+            if (!r.ok)
+                throw new Error(String(r.status));
+            groups = await r.json();
+        } catch (err) {
+            listEl.textContent = 'امکان دریافت فهرست اتاق‌ها وجود ندارد.';
+            div.classList.remove('nogroups');
+            div.classList.add('groups');
             return;
         }
-    } finally {
-        groupinput.disabled = false;
-        button.disabled = false;
-    }
 
-    location.href = url;
-};
+        if (!Array.isArray(groups) || groups.length === 0) {
+            div.classList.remove('groups');
+            div.classList.add('nogroups');
+            return;
+        }
 
-var clearErrorTimeout = null;
-
-function displayError(message) {
-    clearError();
-    let p = document.getElementById('errormessage');
-    p.textContent = message;
-    clearErrorTimeout = setTimeout(() => {
-        let p = document.getElementById('errormessage');
-        p.textContent = '';
-        clearErrorTimeout = null;
-    }, 2500);
-}
-
-function clearError() {
-    if(clearErrorTimeout != null) {
-        clearTimeout(clearErrorTimeout);
-        clearErrorTimeout = null;
-    }
-}
-
-async function listPublicGroups() {
-    let div = document.getElementById('public-groups');
-    let table = document.getElementById('public-groups-table');
-
-    let l;
-    try {
-        let r = await fetch('/public-groups.json');
-        if(!r.ok)
-            throw new Error(`${r.status} ${r.statusText}`);
-        l = await r.json();
-    } catch(e) {
-        table.textContent = `Couldn't fetch groups: ${e}`;
         div.classList.remove('nogroups');
         div.classList.add('groups');
-        return;
-    }
+        listEl.replaceChildren();
 
-    if (l.length === 0) {
-        table.textContent = '(No groups found.)';
-        div.classList.remove('groups');
-        div.classList.add('nogroups');
-        return;
-    }
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < groups.length; i++) {
+            const group = groups[i];
+            const item = document.createElement('a');
+            item.className = 'portal-group-item';
+            item.href = group.location;
 
-    div.classList.remove('nogroups');
-    div.classList.add('groups');
+            const info = document.createElement('div');
+            info.className = 'portal-group-info';
 
-    for(let i = 0; i < l.length; i++) {
-        let group = l[i];
-        let tr = document.createElement('tr');
-        let td = document.createElement('td');
-        let a = document.createElement('a');
-        a.textContent = group.displayName || group.name;
-        a.href = group.location;
-        td.appendChild(a);
-        tr.appendChild(td);
-        let td2 = document.createElement('td');
-        if(group.description)
-            td2.textContent = group.description;
-        tr.appendChild(td2);
-        let td3 = document.createElement('td');
-        if(!group.redirect) {
-            let locked = group.locked ? ', locked' : '';
-            td3.textContent = `(${group.clientCount} clients${locked})`;
-        } else {
-            td3.textContent = '(remote)';
+            const name = document.createElement('span');
+            name.className = 'portal-group-name';
+            name.textContent = group.displayName || group.name;
+            info.appendChild(name);
+
+            if (group.description) {
+                const desc = document.createElement('span');
+                desc.className = 'portal-group-desc';
+                desc.textContent = group.description;
+                info.appendChild(desc);
+            }
+            item.appendChild(info);
+
+            const meta = document.createElement('span');
+            meta.className = 'portal-group-meta tabular-nums';
+            if (group.redirect) {
+                meta.textContent = 'خارجی';
+            } else {
+                const count = typeof group.clientCount === 'number' ? group.clientCount : 0;
+                if (group.locked) {
+                    meta.classList.add('is-locked');
+                    meta.textContent = i18n.formatCount(count) + ' • قفل';
+                } else {
+                    meta.textContent = i18n.formatCount(count);
+                }
+            }
+            item.appendChild(meta);
+            frag.appendChild(item);
         }
-        tr.appendChild(td3);
-        table.appendChild(tr);
+        listEl.appendChild(frag);
     }
-}
 
-
-listPublicGroups();
+    listPublicGroups();
+})();

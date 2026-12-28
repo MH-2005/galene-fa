@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -72,9 +73,15 @@ type webClient struct {
 	writerDone  chan struct{}
 	actions     *unbounded.Channel[any]
 
-	mu   sync.Mutex
-	down map[string]*rtpDownConnection
-	up   map[string]*rtpUpConnection
+	mu      sync.Mutex
+	down    map[string]*rtpDownConnection
+	up      map[string]*rtpUpConnection
+	upCount atomic.Int32
+}
+
+// UpStreamCount returns the active upstream count without locking RTP hot paths.
+func (c *webClient) UpStreamCount() int {
+	return int(c.upCount.Load())
 }
 
 func (c *webClient) Group() *group.Group {
@@ -186,6 +193,7 @@ func addUpConn(c *webClient, id, label string, offer string) (*rtpUpConnection, 
 	}
 
 	c.up[id] = conn
+	c.upCount.Add(1)
 
 	conn.pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		sendICE(c, id, candidate)
@@ -226,6 +234,7 @@ func delUpConn(c *webClient, id string, userId string, push bool) error {
 	replace := conn.getReplace(false)
 
 	delete(c.up, id)
+	c.upCount.Add(-1)
 	g := c.group
 	c.mu.Unlock()
 
@@ -1577,6 +1586,11 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		}
 		if !slices.Contains(c.permissions, required) {
 			return c.error(group.UserError("not authorised"))
+		}
+		if m.Type == "chat" && m.Kind != "caption" && !slices.Contains(c.permissions, "op") {
+			if locked, _ := g.Data()["chatLocked"].(bool); locked {
+				return c.error(group.UserError("chat is locked"))
+			}
 		}
 
 		id := m.Id

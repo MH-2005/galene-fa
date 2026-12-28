@@ -1,22 +1,6 @@
 // Copyright (c) 2020-2026 by Juliusz Chroboczek.
-
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-// THE SOFTWARE.
+// Modified for FastRoom Persian UI: persist non-ephemeral preferences in localStorage
+// while keeping tab-scoped state (localMute) in sessionStorage.
 
 'use strict';
 
@@ -37,49 +21,99 @@
  * @property {boolean} [preprocessing]
  * @property {boolean} [hqaudio]
  * @property {boolean} [forceRelay]
+ * @property {string} [preset]
+ * @property {boolean} [chimeEnabled]
  */
 
-/**
- * fallbackSettings is used to store settings if session storage is not
- * available.
- *
- * @type{settings}
- */
+const PERSISTENT_STORAGE_KEY = 'fastroom.settings';
+const LEGACY_PERSISTENT_STORAGE_KEY = 'skyroom.settings';
+const SESSION_STORAGE_KEY = 'settings';
+const SESSION_ONLY_KEYS = { localMute: true };
+
+/** @type {settings} */
 let fallbackSettings = null;
 
 /**
- * Overwrite settings with the parameter.  This uses session storage if
- * available, and the global variable fallbackSettings otherwise.
- *
- * @param {settings} settings
+ * @param {Storage|undefined} store
+ * @param {string} key
+ * @returns {settings}
  */
-function storeSettings(settings) {
+function readJSONStore(store, key) {
+    if (!store)
+        return {};
     try {
-        window.sessionStorage.setItem('settings', JSON.stringify(settings));
-        fallbackSettings = null;
-    } catch(e) {
-        console.warn("Couldn't store settings:", e);
-        fallbackSettings = settings;
+        let raw = store.getItem(key);
+        if (!raw)
+            return {};
+        let parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (e) {
+        console.warn("Couldn't retrieve settings:", e);
+        return {};
     }
 }
 
 /**
- * Return the current value of stored settings.  This always returns
- * a dictionary, even when there are no stored settings.
+ * Overwrite settings with the parameter. Non-ephemeral keys go to localStorage,
+ * while tab-scoped keys (like localMute) go to sessionStorage.
+ *
+ * @param {settings} settings
+ */
+function storeSettings(settings) {
+    /** @type {settings} */
+    let persistent = {};
+    /** @type {settings} */
+    let session = {};
+    for (let key in settings) {
+        if (SESSION_ONLY_KEYS[key])
+            session[key] = settings[key];
+        else
+            persistent[key] = settings[key];
+    }
+
+    let ok = false;
+    try {
+        if (window.localStorage) {
+            window.localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify(persistent));
+            ok = true;
+        }
+    } catch (e) {
+        console.warn("Couldn't store persistent settings:", e);
+    }
+    try {
+        if (window.sessionStorage) {
+            window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+            ok = true;
+        }
+    } catch (e) {
+        console.warn("Couldn't store session settings:", e);
+    }
+    fallbackSettings = ok ? null : Object.assign({}, settings);
+}
+
+/**
+ * Return the merged value of stored settings (localStorage + sessionStorage).
  *
  * @returns {settings}
  */
 function getSettings() {
-    /** @type {settings} */
-    let settings;
-    try {
-        let json = window.sessionStorage.getItem('settings');
-        settings = JSON.parse(json);
-    } catch(e) {
-        console.warn("Couldn't retrieve settings:", e);
-        settings = fallbackSettings;
+    if (fallbackSettings)
+        return Object.assign({}, fallbackSettings);
+    let persistent = readJSONStore(window.localStorage, PERSISTENT_STORAGE_KEY);
+    if (Object.keys(persistent).length === 0) {
+        let legacy = readJSONStore(window.localStorage, LEGACY_PERSISTENT_STORAGE_KEY);
+        if (Object.keys(legacy).length > 0) {
+            persistent = legacy;
+            try {
+                window.localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify(legacy));
+                window.localStorage.removeItem(LEGACY_PERSISTENT_STORAGE_KEY);
+            } catch (e) {
+                // ignore migration errors
+            }
+        }
     }
-    return settings || {};
+    let session = readJSONStore(window.sessionStorage, SESSION_STORAGE_KEY);
+    return Object.assign({}, persistent, session);
 }
 
 /**
@@ -89,8 +123,22 @@ function getSettings() {
  */
 function updateSettings(settings) {
     let s = getSettings();
-    for(let key in settings)
+    for (let key in settings)
         s[key] = settings[key];
+    storeSettings(s);
+}
+
+/**
+ * Update a single key/value pair in the stored settings.
+ *
+ * @param {string} key
+ * @param {any} value
+ */
+function delSetting(key) {
+    let s = getSettings();
+    if (!(key in s))
+        return;
+    delete s[key];
     storeSettings(s);
 }
 
@@ -104,17 +152,4 @@ function updateSetting(key, value) {
     let s = {};
     s[key] = value;
     updateSettings(s);
-}
-
-/**
- * Remove a single key/value pair from the stored settings.
- *
- * @param {string} key
- */
-function delSetting(key) {
-    let s = getSettings();
-    if(!(key in s))
-        return;
-    delete(s[key]);
-    storeSettings(s);
 }

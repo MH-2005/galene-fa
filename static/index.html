@@ -1,39 +1,55 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fa" dir="rtl" data-theme="dark">
   <head>
-    <title>Galène</title>
+    <title>فَست‌روم — ورود به اتاق جلسه</title>
     <meta charset="utf-8">
+    <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="/common.css">
     <link rel="stylesheet" href="/mainpage.css">
-    <link rel="stylesheet" type="text/css" href="/galene.css"/>
-    <link rel="author" href="https://www.irif.fr/~jch/"/>
+    <script src="/theme-init.js"></script>
   </head>
 
   <body>
-  
-    <div class="home">
-      <h1 id="title" class="navbar-brand">Galène</h1>
+    <button id="theme-toggle" type="button" class="portal-theme-btn" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
+      <svg class="icon" aria-hidden="true"><use id="theme-toggle-icon" href="/icons.svg#icon-sun"></use></svg>
+    </button>
 
-      <form id="groupform">
-        <label for="group">Group:</label>
-        <input id="group" type="text" name="group" class="form-control form-control-inline" autofocus/>
-        <input id='submitbutton' type="submit" value="Join" class="btn btn-default btn-large"/><br/>
-      </form>
+    <main class="portal-wrap">
+      <section class="portal-card">
+        <div class="portal-brand">
+          <div class="portal-logo">
+            <svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#icon-logo"></use></svg>
+          </div>
+          <h1 id="title">فَست‌روم</h1>
+          <p id="welcome-text" class="portal-subtitle">نام اتاق مورد نظر را وارد کنید یا از فهرست اتاق‌های عمومی وارد شوید.</p>
+        </div>
 
-      <p id="errormessage"></p>
-  
-      <div id="public-groups" class="nogroups">
-        <h2>Public groups</h2>
-  
-        <table id="public-groups-table"></table>
-      </div>
-    </div>
+        <form id="groupform" class="portal-form" novalidate>
+          <label for="group" class="portal-label">نام یا شناسه اتاق</label>
+          <div class="portal-input-row">
+            <input id="group" type="text" name="group" class="form-control bidi" placeholder="مثلاً: seminar" autocomplete="off" autofocus/>
+            <button id="submitbutton" type="submit" class="btn btn-primary btn-large">ورود به اتاق</button>
+          </div>
+        </form>
+
+        <p id="errormessage" class="portal-error" role="alert"></p>
+
+        <div id="public-groups" class="nogroups">
+          <div class="portal-section-head">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+            <h2>اتاق‌های عمومی فعال</h2>
+          </div>
+          <div id="public-groups-list" class="portal-groups-list"></div>
+        </div>
+      </section>
+    </main>
+
     <footer class="signature">
-      <p><a href="https://galene.org/">Galène</a> by <a href="https://www.irif.fr/~jch/" rel="author">Juliusz Chroboczek</a></p>
+      <p>پلتفرم جلسات آنلاین <strong id="footer-brand">فَست‌روم</strong> — توسعه توسط <a href="https://mr-hk.ir" target="_blank" rel="noopener noreferrer">mr-hk.ir</a></p>
     </footer>
-    
+
+    <script src="/i18n-fa.js" defer></script>
     <script src="/mainpage.js" defer></script>
-    
   </body>
 </html>

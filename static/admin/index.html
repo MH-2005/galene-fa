@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="dark">
+  <head>
+    <title>پنل مدیریت — فَست‌روم</title>
+    <meta charset="utf-8">
+    <meta name="author" content="mr-hk.ir">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="/common.css"/>
+    <link rel="stylesheet" href="/admin/admin.css"/>
+    <script src="/theme-init.js"></script>
+  </head>
+
+  <body class="adm-body">
+    <!-- Toast Container -->
+    <div id="adm-toasts" class="adm-toasts" aria-live="polite"></div>
+
+    <!-- Auth / First-Run Setup View -->
+    <div id="auth-view" class="adm-auth-wrap invisible">
+      <button id="auth-theme-btn" type="button" class="adm-theme-float" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
+        <svg class="icon" aria-hidden="true"><use id="auth-theme-icon" href="/icons.svg#icon-sun"></use></svg>
+      </button>
+
+      <section class="adm-auth-card">
+        <div class="adm-auth-head">
+          <div class="adm-logo">
+            <svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#icon-shield"></use></svg>
+          </div>
+          <h1 id="auth-title">ورود به پنل مدیریت</h1>
+          <p id="auth-subtitle" class="adm-muted">مدیریت کلاس‌ها، کاربران و نظارت زنده بر ظرفیت سرور</p>
+        </div>
+
+        <form id="auth-form" class="adm-form" novalidate>
+          <div class="adm-field">
+            <label for="auth-username">نام کاربری مدیر کل</label>
+            <input id="auth-username" type="text" class="form-control bidi" autocomplete="username" placeholder="admin" required/>
+          </div>
+          <div class="adm-field">
+            <label for="auth-password">رمز عبور</label>
+            <input id="auth-password" type="password" class="form-control" autocomplete="current-password" placeholder="رمز عبور" required/>
+          </div>
+          <div id="auth-confirm-wrap" class="adm-field invisible">
+            <label for="auth-password-confirm">تکرار رمز عبور</label>
+            <input id="auth-password-confirm" type="password" class="form-control" autocomplete="new-password" placeholder="تکرار رمز عبور"/>
+          </div>
+          <p id="auth-error" class="adm-error invisible" role="alert"></p>
+          <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-large">ورود به پنل</button>
+        </form>
+      </section>
+    </div>
+
+    <!-- Main Admin Application -->
+    <div id="admin-app" class="adm-app invisible">
+      <!-- Top Header -->
+      <header class="adm-header">
+        <div class="adm-header-start">
+          <span class="adm-logo-sm" aria-hidden="true">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-logo"></use></svg>
+          </span>
+          <div>
+            <h1 id="adm-brand-title" class="adm-brand-title">پنل مدیریت فَست‌روم</h1>
+            <span class="adm-brand-sub">مدیریت کلاس‌ها، کاربران و گزارش‌ها</span>
+          </div>
+        </div>
+
+        <nav class="adm-tabs" role="tablist" aria-label="بخش‌های پنل مدیریت">
+          <button id="tab-dashboard" type="button" class="adm-tab is-active" data-tab="dashboard" role="tab" aria-selected="true">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+            <span>داشبورد زنده</span>
+          </button>
+          <button id="tab-classes" type="button" class="adm-tab" data-tab="classes" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
+            <span>کلاس‌ها</span>
+          </button>
+          <button id="tab-users" type="button" class="adm-tab" data-tab="users" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+            <span>کاربران</span>
+          </button>
+          <button id="tab-attendance" type="button" class="adm-tab" data-tab="attendance" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-check"></use></svg>
+            <span>حضور و غیاب</span>
+          </button>
+          <button id="tab-recordings" type="button" class="adm-tab" data-tab="recordings" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-folder"></use></svg>
+            <span>ضبط‌ها</span>
+          </button>
+          <button id="tab-settings" type="button" class="adm-tab" data-tab="settings" role="tab" aria-selected="false">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-settings"></use></svg>
+            <span>تنظیمات</span>
+          </button>
+        </nav>
+
+        <div class="adm-header-end">
+          <span id="adm-username-badge" class="adm-user-pill">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-shield"></use></svg>
+            <span id="adm-username-text">admin</span>
+          </span>
+          <button id="adm-refresh-btn" type="button" class="adm-icon-btn" title="به‌روزرسانی" aria-label="به‌روزرسانی">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-refresh"></use></svg>
+          </button>
+          <button id="adm-theme-btn" type="button" class="adm-icon-btn" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
+            <svg class="icon icon-sm" aria-hidden="true"><use id="adm-theme-icon" href="/icons.svg#icon-sun"></use></svg>
+          </button>
+          <button id="adm-logout-btn" type="button" class="btn btn-sm btn-danger" title="خروج از پنل">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-log-out"></use></svg>
+            <span class="adm-hide-sm">خروج</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="adm-main">
+        <!-- TAB 1: Live Dashboard -->
+        <section id="pane-dashboard" class="adm-pane" role="tabpanel">
+          <div id="pub-warning-banner" class="adm-warning-banner invisible" role="alert">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-alert"></use></svg>
+            <span id="pub-warning-text">هشدار منابع: تعداد استریم‌های ویدیویی/صوتی فعال از حد پیشنهادی سرور فراتر رفته است.</span>
+          </div>
+
+          <div class="adm-kpi-grid">
+            <!-- Global Capacity Gauge Card -->
+            <article class="adm-card adm-card-wide">
+              <div class="adm-card-head">
+                <span class="adm-card-label">جمع کل کاربران آنلاین (تمام کلاس‌ها)</span>
+                <span id="cap-pct-badge" class="adm-pill tabular-nums">∞</span>
+              </div>
+              <div class="adm-kpi-value tabular-nums" id="cap-total-text">۰ / نامحدود</div>
+              <div class="adm-gauge-track">
+                <div id="cap-gauge-bar" class="adm-gauge-fill is-ok"></div>
+              </div>
+              <p class="adm-card-hint">اپراتورها (<code>op</code>) حتی در صورت تکمیل ظرفیت نیز می‌توانند وارد کلاس شوند.</p>
+            </article>
+
+            <!-- Active Publishers Card -->
+            <article class="adm-card">
+              <div class="adm-card-head">
+                <span class="adm-card-label">ارائه‌دهندگان فعال</span>
+                <svg class="icon icon-sm adm-muted" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
+              </div>
+              <div id="pub-count-text" class="adm-kpi-value tabular-nums">۰</div>
+              <p id="pub-streams-hint" class="adm-card-hint tabular-nums">۰ استریم ارسالی (حد پیشنهادی پویا بر اساس CPU)</p>
+            </article>
+
+            <!-- Server Health Card -->
+            <article class="adm-card">
+              <div class="adm-card-head">
+                <span class="adm-card-label">سلامت سرور</span>
+                <svg class="icon icon-sm adm-muted" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+              </div>
+              <div class="adm-health-grid tabular-nums">
+                <div><span>رم:</span> <strong id="health-ram-text">—</strong></div>
+                <div><span>پردازنده:</span> <strong id="health-cpu-text">—</strong></div>
+                <div><span>Goroutines:</span> <strong id="health-goroutines-text">—</strong></div>
+                <div><span>آپتایم:</span> <strong id="health-uptime-text">—</strong></div>
+              </div>
+            </article>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-section-head">
+              <h2>وضعیت زنده کلاس‌ها و اتاق‌ها</h2>
+              <button id="dash-new-class-btn" type="button" class="btn btn-sm btn-primary">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-plus"></use></svg>
+                <span>کلاس جدید</span>
+              </button>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>نام کلاس</th>
+                    <th>شناسه</th>
+                    <th>آنلاین / سقف</th>
+                    <th>ارائه‌دهنده</th>
+                    <th>وضعیت</th>
+                    <th>عملیات سریع</th>
+                  </tr>
+                </thead>
+                <tbody id="rooms-tbody"></tbody>
+              </table>
+            </div>
+            <p id="rooms-empty" class="adm-empty invisible">هنوز کلاسی تعریف نشده است.</p>
+          </section>
+        </section>
+
+        <!-- TAB 2: Classes / Rooms Management -->
+        <section id="pane-classes" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-toolbar">
+            <h2>مدیریت کلاس‌ها و اتاق‌ها</h2>
+            <button id="new-class-btn" type="button" class="btn btn-primary">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-plus"></use></svg>
+              <span>ایجاد کلاس جدید</span>
+            </button>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>عنوان کلاس</th>
+                    <th>شناسه (Slug)</th>
+                    <th>حالت ورود</th>
+                    <th>ظرفیت / آنلاین</th>
+                    <th>امکانات</th>
+                    <th>اعضا</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="classes-tbody"></tbody>
+              </table>
+            </div>
+            <p id="classes-empty" class="adm-empty invisible">کلاسی ثبت نشده است. با دکمه «ایجاد کلاس جدید» شروع کنید.</p>
+          </section>
+        </section>
+
+        <!-- TAB 3: Users & Bulk CSV Import -->
+        <section id="pane-users" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-toolbar">
+            <h2>مدیریت کاربران سراسری</h2>
+            <div class="adm-toolbar-actions">
+              <button id="open-bulk-btn" type="button" class="btn btn-ghost">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-upload"></use></svg>
+                <span>ورود گروهی (CSV / اکسل)</span>
+              </button>
+              <button id="new-user-btn" type="button" class="btn btn-primary">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-plus"></use></svg>
+                <span>کاربر جدید</span>
+              </button>
+            </div>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-filters">
+              <div class="adm-search-wrap">
+                <svg class="icon icon-sm adm-search-icon" aria-hidden="true"><use href="/icons.svg#icon-search"></use></svg>
+                <input id="users-search" type="search" class="form-control adm-search-input bidi" placeholder="جستجو بر اساس نام یا نام کاربری..."/>
+              </div>
+              <select id="users-role-filter" class="select adm-filter-select" aria-label="فیلتر نقش">
+                <option value="">همه نقش‌ها</option>
+                <option value="op">اپراتور</option>
+                <option value="present">ارائه‌دهنده</option>
+                <option value="message">کاربر عادی</option>
+                <option value="observe">شنونده (بدون چت)</option>
+              </select>
+              <select id="users-class-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
+                <option value="">همه کلاس‌ها</option>
+              </select>
+            </div>
+
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>نام و نام خانوادگی</th>
+                    <th>نام کاربری</th>
+                    <th>نقش پیش‌فرض</th>
+                    <th>کلاس‌های مجاز</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="users-tbody"></tbody>
+              </table>
+            </div>
+            <p id="users-empty" class="adm-empty invisible">کاربری یافت نشد.</p>
+          </section>
+        </section>
+
+        <!-- TAB 4: Attendance Reports -->
+        <section id="pane-attendance" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-toolbar">
+            <h2>گزارش حضور و غیاب</h2>
+            <div class="adm-toolbar-actions">
+              <a id="att-export-btn" href="/admin/api/attendance/export.csv" class="btn btn-primary" download="attendance.csv">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+                <span>خروجی CSV / اکسل</span>
+              </a>
+              <button id="att-clear-btn" type="button" class="btn btn-danger">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-trash"></use></svg>
+                <span>پاکسازی تاریخچه</span>
+              </button>
+            </div>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-filters">
+              <div class="adm-search-wrap">
+                <svg class="icon icon-sm adm-search-icon" aria-hidden="true"><use href="/icons.svg#icon-search"></use></svg>
+                <input id="att-search" type="search" class="form-control adm-search-input bidi" placeholder="جستجو بر اساس نام کاربر یا کلاس..."/>
+              </div>
+              <select id="att-group-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
+                <option value="">همه کلاس‌ها</option>
+              </select>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>کلاس</th>
+                    <th>نام کاربر</th>
+                    <th>نقش</th>
+                    <th>زمان ورود</th>
+                    <th>زمان خروج</th>
+                    <th>مدت حضور</th>
+                    <th>وضعیت</th>
+                  </tr>
+                </thead>
+                <tbody id="att-tbody"></tbody>
+              </table>
+            </div>
+            <p id="att-empty" class="adm-empty invisible">رکورد حضور و غیابی ثبت نشده است.</p>
+          </section>
+        </section>
+
+        <!-- TAB 5: Recordings Management -->
+        <section id="pane-recordings" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-toolbar">
+            <h2>مدیریت فایل‌های ضبط‌شده</h2>
+            <div class="adm-disk-summary">
+              <span id="rec-total-files" class="adm-pill tabular-nums">۰ فایل</span>
+              <span id="rec-total-size" class="adm-pill is-blue tabular-nums">۰ بایت</span>
+              <button id="rec-refresh-btn" type="button" class="btn btn-ghost btn-sm">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-refresh"></use></svg>
+                <span>به‌روزرسانی</span>
+              </button>
+            </div>
+          </div>
+
+          <section class="adm-card">
+            <div class="adm-filters">
+              <select id="rec-group-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
+                <option value="">همه کلاس‌ها</option>
+              </select>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>کلاس</th>
+                    <th>نام فایل</th>
+                    <th>حجم</th>
+                    <th>تاریخ تغییر</th>
+                    <th>عملیات</th>
+                  </tr>
+                </thead>
+                <tbody id="rec-tbody"></tbody>
+              </table>
+            </div>
+            <p id="rec-empty" class="adm-empty invisible">هیچ فایل ضبط‌شده‌ای یافت نشد.</p>
+          </section>
+        </section>
+
+        <!-- TAB 6: Global Settings & White-Label Branding -->
+        <section id="pane-settings" class="adm-pane invisible" role="tabpanel">
+          <div class="adm-settings-grid">
+            <section class="adm-card">
+              <h2>تنظیمات ظرفیت و سرور</h2>
+              <form id="settings-form" class="adm-form">
+                <div class="adm-field">
+                  <label for="set-global-max">سقف کل کاربران هم‌زمان در همه کلاس‌ها (۰ = نامحدود)</label>
+                  <input id="set-global-max" type="number" min="0" max="10000" class="form-control tabular-nums" value="0" required/>
+                  <span class="adm-card-hint">مقدار ۰ به معنی بدون سقف است. در صورت پر شدن ظرفیت، کاربران جدید پیام فارسی دریافت می‌کنند اما اپراتورها (<code>op</code>) همچنان وارد می‌شوند.</span>
+                </div>
+                <div class="adm-field">
+                  <label for="set-pub-limit">حد هشدار تعداد استریم‌های ویدیویی/صوتی هم‌زمان</label>
+                  <input id="set-pub-limit" type="number" min="1" max="100" class="form-control tabular-nums" value="4" required/>
+                  <span class="adm-card-hint">مقدار پیش‌فرض به‌صورت پویا بر اساس تعداد هسته‌های CPU سرور محاسبه می‌شود.</span>
+                </div>
+                <div class="adm-field">
+                  <label for="set-base-url">آدرس عمومی سرور (اختیاری — برای کپی لینک پشت Nginx)</label>
+                  <input id="set-base-url" type="text" class="form-control bidi" placeholder="https://meet.example.com"/>
+                  <span class="adm-card-hint">در صورت وارد کردن، باید با <code>http://</code> یا <code>https://</code> شروع شود.</span>
+                </div>
+                <hr/>
+                <h2>برندینگ اختصاصی (White-Label)</h2>
+                <div class="adm-field">
+                  <label for="brand-name">نام برند</label>
+                  <input id="brand-name" type="text" class="form-control bidi" value="فَست‌روم"/>
+                </div>
+                <div class="adm-field">
+                  <label for="brand-home-title">عنوان صفحه اصلی</label>
+                  <input id="brand-home-title" type="text" class="form-control bidi" value="فَست‌روم"/>
+                </div>
+                <div class="adm-field">
+                  <label for="brand-welcome">متن خوش‌آمدگویی</label>
+                  <input id="brand-welcome" type="text" class="form-control bidi"/>
+                </div>
+                <div class="adm-field">
+                  <label for="brand-color-hex">رنگ اصلی برند</label>
+                  <div class="adm-color-row">
+                    <input id="brand-color-picker" type="color" class="adm-color-picker" value="#0d9488" aria-label="انتخاب رنگ برند"/>
+                    <input id="brand-color-hex" type="text" class="form-control adm-mono" value="#0d9488" pattern="#[0-9a-fA-F]{6}"/>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-primary">ذخیره تنظیمات و برندینگ</button>
+              </form>
+            </section>
+
+            <section class="adm-card">
+              <h2>تغییر رمز عبور سوپرادمین</h2>
+              <form id="pw-form" class="adm-form">
+                <div class="adm-field">
+                  <label for="pw-current">رمز عبور فعلی</label>
+                  <input id="pw-current" type="password" class="form-control" autocomplete="current-password" required/>
+                </div>
+                <div class="adm-field">
+                  <label for="pw-new">رمز عبور جدید (حداقل ۸ کاراکتر)</label>
+                  <input id="pw-new" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                </div>
+                <div class="adm-field">
+                  <label for="pw-new-confirm">تکرار رمز عبور جدید</label>
+                  <input id="pw-new-confirm" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                </div>
+                <button type="submit" class="btn btn-warning">به‌روزرسانی رمز عبور مدیر کل</button>
+              </form>
+            </section>
+          </div>
+        </section>
+      </main>
+      <footer class="adm-footer">
+        <span id="adm-footer-brand">فَست‌روم</span> — توسعه توسط <a href="https://mr-hk.ir" target="_blank" rel="noopener noreferrer">mr-hk.ir</a>
+      </footer>
+    </div>
+
+    <!-- Class Create / Edit Modal -->
+    <div id="class-modal" class="adm-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="class-modal-title">
+      <div class="adm-modal">
+        <div class="adm-modal-header">
+          <h2 id="class-modal-title">ایجاد کلاس جدید</h2>
+          <button id="class-modal-close" type="button" class="adm-icon-btn" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <form id="class-form">
+          <div class="adm-modal-body">
+          <div class="adm-two-col">
+            <div class="adm-field">
+              <label for="cls-display">عنوان کلاس</label>
+              <input id="cls-display" type="text" class="form-control bidi" placeholder="مثلاً: ریاضی ۱ — گروه الف" required/>
+            </div>
+            <div class="adm-field">
+              <label for="cls-slug">شناسه آدرس (انگلیسی)</label>
+              <input id="cls-slug" type="text" class="form-control bidi" placeholder="class-a" pattern="[a-zA-Z0-9_\-]{2,48}" required/>
+            </div>
+          </div>
+
+          <div class="adm-two-col">
+            <div class="adm-field">
+              <label for="cls-desc">توضیحات کوتاه</label>
+              <input id="cls-desc" type="text" class="form-control bidi" placeholder="اختیاری"/>
+            </div>
+            <div class="adm-field">
+              <label for="cls-max">سقف ظرفیت کلاس</label>
+              <input id="cls-max" type="number" min="0" max="10000" class="form-control tabular-nums" value="100"/>
+            </div>
+          </div>
+
+          <fieldset class="adm-fieldset">
+            <legend>حالت ورود کاربران</legend>
+            <div class="adm-radio-cards">
+              <label class="adm-radio-card">
+                <input type="radio" name="cls-access" value="open" checked/>
+                <span><strong>ورود آزاد میهمان</strong><small>فقط با نام و نام خانوادگی</small></span>
+              </label>
+              <label class="adm-radio-card">
+                <input type="radio" name="cls-access" value="password"/>
+                <span><strong>رمز عمومی کلاس</strong><small>میهمان‌ها با رمز مشترک</small></span>
+              </label>
+              <label class="adm-radio-card">
+                <input type="radio" name="cls-access" value="private"/>
+                <span><strong>فقط ثبت‌نام‌شده‌ها</strong><small>کلاس خصوصی</small></span>
+              </label>
+            </div>
+            <div id="cls-guest-pw-wrap" class="adm-field invisible">
+              <label for="cls-guest-pw">رمز عمومی میهمان (در ویرایش اگر خالی بماند، رمز قبلی حفظ می‌شود)</label>
+              <input id="cls-guest-pw" type="password" class="form-control" autocomplete="new-password"/>
+            </div>
+          </fieldset>
+
+          <div class="adm-checks-row">
+            <label class="adm-check"><input id="cls-recording" type="checkbox" checked/><span>اجازه ضبط جلسه</span></label>
+            <label class="adm-check"><input id="cls-guest-chat" type="checkbox" checked/><span>امکان چت میهمان‌ها</span></label>
+            <label class="adm-check"><input id="cls-public" type="checkbox" checked/><span>نمایش در صفحه اصلی</span></label>
+          </div>
+
+          <fieldset class="adm-fieldset">
+            <legend>اختصاص کاربران ثبت‌نام‌شده به این کلاس</legend>
+            <input id="cls-member-search" type="search" class="form-control bidi" placeholder="جستجوی کاربر برای افزودن یا تغییر نقش..."/>
+            <div id="cls-members-list" class="adm-members-box"></div>
+          </fieldset>
+
+          </div>
+          <div class="adm-modal-footer">
+            <button id="class-modal-cancel" type="button" class="btn btn-ghost">انصراف</button>
+            <button type="submit" class="btn btn-primary">ذخیره کلاس</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- User Create / Edit Modal -->
+    <div id="user-modal" class="adm-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="user-modal-title">
+      <div class="adm-modal">
+        <div class="adm-modal-header">
+          <h2 id="user-modal-title">افزودن کاربر جدید</h2>
+          <button id="user-modal-close" type="button" class="adm-icon-btn" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <form id="user-form">
+          <div class="adm-modal-body">
+          <div class="adm-two-col">
+            <div class="adm-field">
+              <label for="usr-display">نام و نام خانوادگی</label>
+              <input id="usr-display" type="text" class="form-control bidi" placeholder="سارا رضایی" required/>
+            </div>
+            <div class="adm-field">
+              <label for="usr-username">نام کاربری (لاتین/یکتا)</label>
+              <input id="usr-username" type="text" class="form-control bidi" placeholder="s.rezayi" required/>
+            </div>
+          </div>
+
+          <div class="adm-two-col">
+            <div class="adm-field">
+              <label for="usr-password">رمز عبور <small id="usr-pw-hint" class="adm-muted">(حداقل ۴ کاراکتر)</small></label>
+              <input id="usr-password" type="password" class="form-control" autocomplete="new-password"/>
+            </div>
+            <div class="adm-field">
+              <label for="usr-role">نقش پیش‌فرض</label>
+              <select id="usr-role" class="select">
+                <option value="message">کاربر عادی (با چت)</option>
+                <option value="present">ارائه‌دهنده</option>
+                <option value="op">اپراتور</option>
+                <option value="observe">شنونده (بدون چت)</option>
+              </select>
+            </div>
+          </div>
+
+          <fieldset class="adm-fieldset">
+            <legend>کلاس‌های مجاز و نقش در هر کلاس</legend>
+            <div id="usr-classes-list" class="adm-members-box"></div>
+          </fieldset>
+
+          </div>
+          <div class="adm-modal-footer">
+            <button id="user-modal-cancel" type="button" class="btn btn-ghost">انصراف</button>
+            <button type="submit" class="btn btn-primary">ذخیره کاربر</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Bulk CSV Import Modal -->
+    <div id="bulk-modal" class="adm-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title">
+      <div class="adm-modal adm-modal-lg">
+        <div class="adm-modal-header">
+          <h2 id="bulk-modal-title">ورود گروهی کاربران (CSV / اکسل)</h2>
+          <button id="bulk-modal-close" type="button" class="adm-icon-btn" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <div class="adm-modal-body">
+          <p class="adm-card-hint">قالب هر خط: <code>username,password,display_name,role</code> (نقش اختیاری: <code>op</code>، <code>present</code>، <code>message</code> یا <code>observe</code>).</p>
+
+          <div class="adm-two-col">
+            <div class="adm-field">
+              <label for="bulk-file">آپلود فایل CSV (اختیاری)</label>
+              <input id="bulk-file" type="file" accept=".csv,text/csv,text/plain" class="form-control"/>
+            </div>
+            <div class="adm-field">
+              <label>اختصاص به کلاس‌ها:</label>
+              <div id="bulk-classes-list" class="adm-classes-chips"></div>
+            </div>
+          </div>
+
+          <div class="adm-field">
+            <label for="bulk-csv">یا متن CSV را مستقیم اینجا Paste کنید:</label>
+            <textarea id="bulk-csv" rows="6" class="form-control bidi adm-mono" placeholder="ali.r,Pass1234,علی رضایی,message&#10;sara.a,Pass5678,سارا احمدی,present"></textarea>
+          </div>
+
+          <div class="adm-bulk-actions">
+            <button id="bulk-preview-btn" type="button" class="btn btn-ghost">پیش‌نمایش و بررسی</button>
+            <span id="bulk-summary" class="adm-muted"></span>
+          </div>
+
+          <div id="bulk-preview-wrap" class="adm-table-wrap invisible">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>ردیف</th>
+                  <th>نام کاربری</th>
+                  <th>نام نمایشی</th>
+                  <th>نقش</th>
+                  <th>وضعیت</th>
+                </tr>
+              </thead>
+              <tbody id="bulk-preview-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="adm-modal-footer">
+          <button id="bulk-modal-cancel" type="button" class="btn btn-ghost">بستن</button>
+          <button id="bulk-commit-btn" type="button" class="btn btn-success" disabled>ثبت نهایی کاربران معتبر</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Invite Links Modal -->
+    <div id="invite-modal" class="adm-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
+      <div class="adm-modal adm-modal-lg">
+        <div class="adm-modal-header">
+          <h2 id="invite-modal-title">لینک‌های دعوت کلاس</h2>
+          <button id="invite-modal-close" type="button" class="adm-icon-btn" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <div class="adm-modal-body">
+          <form id="invite-form" class="adm-form">
+            <div class="adm-two-col">
+              <div class="adm-field">
+                <label for="inv-username">نام کاربری اختصاصی (اختیاری — خالی = کاربر خودش نام وارد کند)</label>
+                <input id="inv-username" type="text" class="form-control bidi" placeholder="مثلاً: guest-vip"/>
+              </div>
+              <div class="adm-field">
+                <label for="inv-role">نقش</label>
+                <select id="inv-role" class="select">
+                  <option value="message">کاربر عادی (با چت)</option>
+                  <option value="present">ارائه‌دهنده</option>
+                  <option value="op">اپراتور</option>
+                  <option value="observe">شنونده (بدون چت)</option>
+                </select>
+              </div>
+            </div>
+            <div class="adm-two-col">
+              <div class="adm-field">
+                <label for="inv-hours">مدت اعتبار (ساعت — ۱ تا ۷۲۰)</label>
+                <input id="inv-hours" type="number" min="1" max="720" class="form-control tabular-nums" value="24" required/>
+              </div>
+              <div class="adm-field">
+                <label>&nbsp;</label>
+                <button type="submit" class="btn btn-primary">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-link"></use></svg>
+                  <span>ساخت لینک دعوت</span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div id="inv-result-box" class="adm-invite-result invisible">
+            <span id="inv-result-url" class="adm-invite-url"></span>
+            <button id="inv-result-copy" type="button" class="btn btn-sm btn-primary">کپی لینک</button>
+          </div>
+
+          <div class="adm-table-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>کاربر</th>
+                  <th>نقش</th>
+                  <th>انقضا</th>
+                  <th>عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="inv-tbody"></tbody>
+            </table>
+          </div>
+          <p id="inv-empty" class="adm-empty invisible">هنوز لینک دعوت فعالی برای این کلاس ساخته نشده است.</p>
+        </div>
+        <div class="adm-modal-footer">
+          <button id="invite-modal-done" type="button" class="btn btn-ghost">بستن</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/i18n-fa.js" defer></script>
+    <script src="/admin/admin.js" defer></script>
+  </body>
+</html>

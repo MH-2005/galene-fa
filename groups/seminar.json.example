@@ -1,0 +1,33 @@
+{
+  "displayName": "سمینار آنلاین",
+  "description": "اتاق جلسه آنلاین با ورود میهمان و مدیریت اپراتور",
+  "public": true,
+  "max-clients": 220,
+  "max-history-age": 14400,
+  "allow-recording": true,
+  "autolock": false,
+  "autokick": false,
+  "codecs": ["vp8", "opus"],
+  "users": {
+    "operator": {
+      "password": {
+        "type": "plain",
+        "key": "CHANGE_THIS_STRONG_PASSWORD"
+      },
+      "permissions": "op"
+    },
+    "speaker": {
+      "password": {
+        "type": "plain",
+        "key": "CHANGE_THIS_SPEAKER_PASSWORD"
+      },
+      "permissions": "present"
+    }
+  },
+  "wildcard-user": {
+    "password": {
+      "type": "wildcard"
+    },
+    "permissions": "message"
+  }
+}

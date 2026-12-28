@@ -1,328 +1,766 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fa" dir="rtl" data-theme="dark">
   <head>
-    <title>Galène</title>
+    <title>فَست‌روم</title>
     <meta charset="utf-8">
+    <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="ScreenOrientation" content="autoRotate:disabled">
-    <link rel="stylesheet" type="text/css" href="/common.css"/>
-    <link rel="stylesheet" type="text/css" href="/galene.css"/>
-    <link rel="author" href="https://www.irif.fr/~jch/"/>
-    <link rel="stylesheet" type="text/css" href="/third-party/fontawesome/css/fontawesome.min.css"/>
-    <link rel="stylesheet" type="text/css" href="/third-party/fontawesome/css/solid.min.css"/>
-    <link rel="stylesheet" type="text/css" href="/third-party/fontawesome/css/regular.min.css"/>
-    <link rel="stylesheet" type="text/css" href="/third-party/toastify/toastify.css"/>
-    <link rel="stylesheet" type="text/css" href="/third-party/contextual/contextual.css"/>
+    <link rel="stylesheet" href="/common.css"/>
+    <link rel="stylesheet" href="/skyroom.css"/>
+    <link rel="stylesheet" href="/third-party/toastify/toastify.css"/>
+    <script src="/theme-init.js"></script>
   </head>
 
   <body class="galene">
-    <div id="main" class="app">
-      <div class="row full-height">
-        <nav id="left-sidebar">
-          <div class="users-header">
-            <div class="galene-header">Galène</div>
-          </div>
-          <div class="header-sep"></div>
-          <div id="users"></div>
-        </nav>
-        <div class="container">
-          <header>
-            <nav class="topnav navbar navbar-expand navbar-light">
-              <div id="header">
-                <div class="collapse" title="Collapse left panel" id="sidebarCollapse">
-                  <i class="fas fa-align-left" aria-hidden="true"></i>
-                </div>
-                <h1 id="title" class="header-title">Galène</h1>
-              </div>
-
-              <ul class="nav-menu">
-                <li>
-                  <button id="presentbutton" class="invisible btn btn-success">
-                    <i class="fas fa-play" aria-hidden="true"></i><span class="nav-text"> Enable</span>
-                  </button>
-                </li>
-                <li>
-                  <button id="unpresentbutton" class="invisible btn btn-cancel">
-                    <i class="fas fa-stop" aria-hidden="true"></i><span class="nav-text"> Disable</span>
-                  </button>
-                </li>
-                <li>
-                  <div id="mutebutton" class="nav-link nav-button">
-                    <span><i class="fas fa-microphone-slash" aria-hidden="true"></i></span>
-                    <label>Mute</label>
-                  </div>
-                </li>
-                <li>
-                  <div id="sharebutton" class="invisible nav-link nav-button">
-                    <span><i class="fas fa-share-square" aria-hidden="true"></i></span>
-                    <label>Share Screen</label>
-                  </div>
-                </li>
-                <li>
-                  <div class="nav-button nav-link nav-more" id="openside">
-                    <span><i class="fas fa-ellipsis-v" aria-hidden="true"></i></span>
-                  </div>
-                </li>
-              </ul>
-            </nav>
-          </header>
-          <div class="row full-width" id="mainrow">
-            <div class="coln-left" id="left">
-              <div id="chat">
-                <div id="chatbox">
-                  <div class="close-chat" id="close-chat"  title="Hide chat">
-                    <span class="close-icon"></span>
-                  </div>
-                  <div id="box"></div>
-                  <div class="reply">
-                    <form id="inputform">
-                      <textarea id="input" class="form-reply"></textarea>
-                      <input id="inputbutton" type="submit" value="&#10148;" class="btn btn-default"/>
-                    </form>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div id="resizer"></div>
-            <div class="coln-right" id="right">
-              <span class="show-video blink invisible" id="show-video">
-                <i class="fas fa-exchange-alt" aria-hidden="true"></i>
-              </span>
-              <div class="chat-btn show-chat invisible" id="show-chat">
-                <i class="far fa-comment-alt icon-chat" title="Show chat"></i>
-              </div>
-              <div class="chat-btn collapse-video invisible" id="collapse-video">
-                <i class="far fa-comment-alt icon-chat" title="Hide video and show chat"></i>
-              </div>
-              <div class="video-container invisible" id="video-container">
-                <div id="expand-video" class="expand-video">
-                  <div id="peers"></div>
-                </div>
-              </div>
-              <div id="captions-container" class="invisible">
-                <div id="captions"></div>
-              </div>
-              <div class="login-container invisible" id="login-container">
-                <div class="login-box">
-                  <form id="loginform" class="loginform">
-                    <div id="userform">
-                      <label for="username">Username</label>
-                      <input id="username" type="text" name="username"
-                             autocomplete="username" class="form-control"/>
-                    </div>
-                    <div id="passwordform">
-                      <label for="password">Password</label>
-                      <input id="password" type="password" name="password"
-                             autocomplete="current-password" class="form-control"/>
-                    </div>
-                    <label>Enable at start:</label>
-                    <div class="present-switch">
-                      <p class="switch-radio">
-                        <input id="presentoff" type="radio" name="presentradio" value="" checked/>
-                        <label for="presentoff">Nothing</label>
-                      </p>
-                      <p class="switch-radio">
-                        <input id="presentmike" type="radio" name="presentradio" value="mike"/>
-                        <label for="presentmike">Microphone</label>
-                      </p>
-                      <p class="switch-radio">
-                        <input id="presentboth" type="radio" name="presentradio" value="both"/>
-                        <label for="presentboth">Camera and microphone</label>
-                      </p>
-                    </div>
-                    <div class="clear"></div>
-                    <div class="connect">
-                      <input id="connectbutton" type="submit" class="btn btn-blue" value="Connect"/>
-                    </div>
-                  </form>
-                </div>
-                <details id="test-camera">
-                  <summary>Test camera and microphone</summary>
-                  <fieldset>
-                    <label for="test-videoselect" class="sidenav-label-first">Camera:</label>
-                    <select id="test-videoselect" class="select select-inline">
-                      <option value="">off</option>
-                    </select>
-
-                    <label for="test-audioselect" class="sidenav-label">Microphone:</label>
-                    <select id="test-audioselect" class="select select-inline">
-                      <option value="">off</option>
-                    </select>
-                  </fieldset>
-                  <video id="test-video" controls muted autoplay playsInline></video>
-                  <canvas id="test-fft" width=320 height=50></canvas>
-                </details>
-            </div>
-          </div>
-        </div>
+    <div id="main" class="sr-app">
+      <!-- Auto-Reconnect Banner (hidden until connection drops) -->
+      <div id="reconnect-banner" class="sr-reconnect-banner invisible" role="status" aria-live="polite">
+        <span class="sr-reconnect-dot" aria-hidden="true"></span>
+        <span id="reconnect-text">ارتباط با سرور قطع شد — در حال اتصال مجدد...</span>
+        <button id="reconnect-retry-btn" type="button" class="btn btn-sm btn-warning">تلاش مجدد</button>
+        <button id="reconnect-login-btn" type="button" class="btn btn-sm btn-ghost">بازگشت به ورود</button>
       </div>
-    </div>
 
-    <div id="sidebarnav" class="sidenav">
-      <div class="sidenav-header">
-        <h2>Settings</h2>
-        <a class="closebtn" id="clodeside"><i class="fas fa-times" aria-hidden="true"></i></a>
-      </div>
-      <div class="sidenav-content" id="optionsdiv">
-        <div id="profile" class="profile invisible">
-          <div class="profile-user">
-            <div class="profile-logo">
-              <span><i class="fas fa-user" aria-hidden="true"></i></span>
-            </div>
-            <div class="profile-info">
-              <span id="userspan"></span>
-              <span id="permspan"></span>
-              <span id="chpwspan" class="invisible"><a id="change-password">Change password</a></span>
-            </div>
-            <div class="user-logout">
-              <a id="disconnectbutton">
-                <span class="logout-icon"><i class="fas fa-sign-out-alt"></i></span>
-                <span class="logout-text">Logout</span>
+      <!-- Top Header Bar & Role-Sensitive Toolbar -->
+      <header class="sr-header">
+        <!-- Start (RTL Right): Room Menu + Logo + Title + Badges -->
+        <div class="sr-header-start">
+          <div class="sr-menu-wrap">
+            <button id="room-menu-btn" type="button" class="sr-tool-btn sr-menu-trigger" aria-haspopup="true" aria-expanded="false" aria-controls="room-menu-dropdown" title="منوی اتاق">
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-menu"></use></svg>
+              <span class="sr-tool-label">منوی اتاق</span>
+              <svg class="icon icon-sm sr-hide-mobile" aria-hidden="true"><use href="/icons.svg#icon-chevron-down"></use></svg>
+            </button>
+
+            <div id="room-menu-dropdown" class="sr-dropdown invisible" role="menu">
+              <!-- User Profile Summary -->
+              <div id="profile" class="sr-dropdown-profile invisible">
+                <div class="sr-dropdown-avatar">
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-user"></use></svg>
+                </div>
+                <div class="sr-dropdown-user">
+                  <span id="userspan" class="sr-dropdown-username"></span>
+                  <span id="permspan" class="sr-dropdown-role"></span>
+                  <span id="chpwspan" class="invisible"><a id="change-password">تغییر رمز عبور</a></span>
+                </div>
+              </div>
+
+              <button id="menu-stats-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+                <span>وضعیت و کیفیت اتصال</span>
+              </button>
+
+              <button id="menu-settings-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-settings"></use></svg>
+                <span>تنظیمات صدا، تصویر و اتاق</span>
+              </button>
+
+              <button id="menu-invite-btn" type="button" class="sr-dropdown-item invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-link"></use></svg>
+                <span>ساخت لینک دعوت</span>
+              </button>
+
+              <a id="menu-recordings-link" class="sr-dropdown-item invisible" role="menuitem" target="_blank" rel="noopener noreferrer">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-folder"></use></svg>
+                <span>مدیریت فایل‌های ضبط‌شده</span>
               </a>
+
+              <button id="menu-theme-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use id="menu-theme-icon" href="/icons.svg#icon-sun"></use></svg>
+                <span id="menu-theme-label">حالت روشن</span>
+              </button>
+
+              <div class="sr-dropdown-sep"></div>
+
+              <button id="menu-close-room-btn" type="button" class="sr-dropdown-item is-danger invisible" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-power"></use></svg>
+                <span>بستن اتاق و اتمام جلسه</span>
+              </button>
+
+              <button id="disconnectbutton" type="button" class="sr-dropdown-item is-danger" role="menuitem">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-log-out"></use></svg>
+                <span>خروج از اتاق</span>
+              </button>
+              <div class="sr-dropdown-sep"></div>
+              <a class="sr-dropdown-item sr-dropdown-credit" href="https://mr-hk.ir" target="_blank" rel="noopener noreferrer">فَست‌روم • mr-hk.ir</a>
             </div>
           </div>
+
+          <div class="sr-brand">
+            <span class="sr-logo-mark" aria-hidden="true">
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-logo"></use></svg>
+            </span>
+            <h1 id="title" class="sr-room-title">اتاق جلسه</h1>
+          </div>
+
+          <div class="sr-room-badges">
+            <span id="online-count-badge" class="sr-badge sr-badge-count tabular-nums" title="تعداد کاربران آنلاین">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+              <span id="online-count-text">۰ نفر</span>
+            </span>
+
+            <span id="recording-badge" class="sr-badge sr-badge-recording invisible" title="جلسه در حال ضبط است">
+              <span class="sr-rec-dot" aria-hidden="true"></span>
+              <span>در حال ضبط</span>
+            </span>
+
+            <span id="locked-badge" class="sr-badge sr-badge-locked invisible" title="ورود کاربران جدید قفل است">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-lock"></use></svg>
+              <span>اتاق قفل است</span>
+            </span>
+          </div>
         </div>
-        <div id="mediaoptions" class="invisible">
-          <fieldset>
-            <legend>Media Options</legend>
-            <label for="videoselect" class="sidenav-label-first">Camera:</label>
-            <select id="videoselect" class="select select-inline">
-              <option value="">off</option>
-            </select>
-  
-            <label for="audioselect" class="sidenav-label">Microphone:</label>
-            <select id="audioselect" class="select select-inline">
-              <option value="">off</option>
-            </select>
 
-            <form>
-              <input id="mirrorbox" type="checkbox" checked/>
-              <label for="mirrorbox">Mirror view</label>
-            </form>
+        <!-- Center: Role-Sensitive Action Toolbar -->
+        <nav class="sr-header-center" aria-label="ابزارهای جلسه">
+          <!-- Legacy Galene present/unpresent hooks -->
+          <button id="presentbutton" type="button" class="sr-tool-btn is-on-success invisible" title="فعال‌سازی صدا و تصویر">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
+            <span class="sr-tool-label">شروع ارائه</span>
+          </button>
+          <button id="unpresentbutton" type="button" class="sr-tool-btn is-muted invisible" title="قطع صدا و تصویر">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-stop-square"></use></svg>
+            <span class="sr-tool-label">توقف</span>
+          </button>
 
-            <form>
-              <input id="blackboardbox" type="checkbox"/>
-              <label for="blackboardbox">Blackboard mode</label>
-            </form>
-  
-            <form>
-              <input id="preprocessingbox" type="checkbox" checked/>
-              <label for="preprocessingbox">Noise suppression</label>
-            </form>
+          <!-- Mic Toggle (op & present) -->
+          <button id="mutebutton" type="button" class="sr-tool-btn invisible" title="میکروفون">
+            <svg class="icon" aria-hidden="true"><use id="mute-icon" href="/icons.svg#icon-mic-off"></use></svg>
+            <span class="sr-tool-label">میکروفون</span>
+          </button>
 
-            <form>
-              <input id="hqaudiobox" type="checkbox"/>
-              <label for="hqaudiobox">High-quality audio</label>
-            </form>
+          <!-- Webcam Toggle (op & present) -->
+          <button id="webcambutton" type="button" class="sr-tool-btn invisible" title="وبکم">
+            <svg class="icon" aria-hidden="true"><use id="webcam-icon" href="/icons.svg#icon-video-off"></use></svg>
+            <span class="sr-tool-label">وبکم</span>
+          </button>
 
+          <!-- Screen Share Toggle (op & present) -->
+          <button id="sharebutton" type="button" class="sr-tool-btn invisible" title="اشتراک دسکتاپ">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-screen-share"></use></svg>
+            <span class="sr-tool-label">اشتراک صفحه</span>
+          </button>
+
+          <span class="sr-tool-sep" aria-hidden="true"></span>
+
+          <!-- Raise Hand (prominent for guests & presenters) -->
+          <button id="raisehandbutton" type="button" class="sr-tool-btn" title="بالا بردن دست (درخواست صحبت)">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-hand"></use></svg>
+            <span class="sr-tool-label">بالا بردن دست</span>
+          </button>
+
+          <!-- Whiteboard (op & present) -->
+          <button id="whiteboardbutton" type="button" class="sr-tool-btn invisible" title="تخته سفید">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-whiteboard"></use></svg>
+            <span class="sr-tool-label">تخته سفید</span>
+          </button>
+
+          <!-- Media Player (op & present; native file playback) -->
+          <button id="mediabutton" type="button" class="sr-tool-btn invisible" title="پخش فایل صوتی یا تصویری">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play-media"></use></svg>
+            <span class="sr-tool-label">پخش مدیا</span>
+          </button>
+
+          <!-- Record Session (op + record permission only) -->
+          <button id="recordbutton" type="button" class="sr-tool-btn invisible" title="ضبط جلسه">
+            <svg class="icon" aria-hidden="true"><use id="record-icon" href="/icons.svg#icon-record"></use></svg>
+            <span id="record-label" class="sr-tool-label">ضبط</span>
+          </button>
+        </nav>
+
+        <!-- End (RTL Left): Layout & Fullscreen Toggles -->
+        <div class="sr-header-end">
+          <button id="toggle-strip-btn" type="button" class="sr-tool-btn sr-tool-btn-icon sr-hide-mobile is-active" title="نمایش/مخفی کردن نوار وبکم‌ها" aria-label="نوار وبکم‌ها">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-webcam-strip"></use></svg>
+          </button>
+          <button id="toggle-sidebar-btn" type="button" class="sr-tool-btn sr-tool-btn-icon sr-hide-mobile is-active" title="نمایش/مخفی کردن ستون کاربران و گفتگو" aria-label="ستون کناری">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-sidebar"></use></svg>
+          </button>
+          <button id="fullscreen-stage-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="تمام‌صفحه" aria-label="تمام‌صفحه">
+            <svg class="icon" aria-hidden="true"><use id="fullscreen-stage-icon" href="/icons.svg#icon-maximize"></use></svg>
+          </button>
+          <button id="header-theme-btn" type="button" class="sr-tool-btn sr-tool-btn-icon sr-hide-mobile" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
+            <svg class="icon" aria-hidden="true"><use id="header-theme-icon" href="/icons.svg#icon-sun"></use></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Multi-Panel Workspace -->
+      <main id="mainrow" class="sr-workspace" data-sidebar="open" data-webcam-strip="open" data-has-stage="false" data-mobile-tab="stage">
+        <!-- Side Column: Users Window (top) + Chat Window (bottom) -->
+        <aside id="left-sidebar" class="sr-side-panel" data-side-mode="split" data-active-tab="chat" aria-label="کاربران و گفتگو">
+          <div class="sr-side-toolbar">
+            <div class="sr-side-tabs">
+              <button id="side-tab-users" type="button" class="sr-side-tab" data-tab="users">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+                <span>کاربران</span>
+              </button>
+              <button id="side-tab-chat" type="button" class="sr-side-tab is-active" data-tab="chat">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chat"></use></svg>
+                <span>گفتگو</span>
+              </button>
+            </div>
+            <button id="side-mode-toggle" type="button" class="sr-tool-btn sr-tool-btn-icon" title="تغییر حالت نمایش دوپنجره‌ای / تبی" aria-label="تغییر حالت ستون کناری">
+              <svg class="icon icon-sm" aria-hidden="true"><use id="side-mode-icon" href="/icons.svg#icon-layout-tabs"></use></svg>
+            </button>
+          </div>
+
+          <div class="sr-side-split-wrap">
+            <!-- Panel A: Users Window -->
+            <section id="users-panel" class="sr-panel sr-users-panel" aria-label="پنجره کاربران">
+              <div class="sr-panel-header">
+                <span class="sr-panel-title">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+                  <span>کاربران</span>
+                </span>
+                <span id="users-panel-count" class="sr-panel-count tabular-nums">۰</span>
+              </div>
+              <div class="sr-search-box">
+                <svg class="icon icon-sm sr-search-icon" aria-hidden="true"><use href="/icons.svg#icon-search"></use></svg>
+                <input id="user-search" type="search" class="sr-search-input bidi" placeholder="جستجوی کاربر..." autocomplete="off"/>
+              </div>
+              <div id="users" class="sr-users-list" role="list"></div>
+              <div id="users-empty" class="sr-users-empty invisible">کاربری با این عبارت یافت نشد.</div>
+            </section>
+
+            <!-- Panel B: Chat Window -->
+            <section id="left" class="sr-panel sr-chat-panel" aria-label="پنجره گفتگو">
+              <div class="sr-panel-header">
+                <span class="sr-panel-title">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chat"></use></svg>
+                  <span>گفتگو</span>
+                </span>
+
+                <div class="sr-menu-wrap">
+                  <button id="chat-menu-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="مدیریت گفتگو" aria-label="مدیریت گفتگو" aria-haspopup="true" aria-expanded="false" aria-controls="chat-menu-dropdown">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-more-vertical"></use></svg>
+                  </button>
+                  <div id="chat-menu-dropdown" class="sr-dropdown sr-dropdown-end invisible" role="menu">
+                    <button id="chat-clear-btn" type="button" class="sr-dropdown-item is-danger" role="menuitem">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-trash"></use></svg>
+                      <span>پاک کردن تاریخچه گفتگو</span>
+                    </button>
+                    <button id="chat-lock-room-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                      <svg class="icon icon-sm" aria-hidden="true"><use id="chat-lock-room-icon" href="/icons.svg#icon-lock"></use></svg>
+                      <span id="chat-lock-room-label">قفل کردن ورود به اتاق</span>
+                    </button>
+                    <button id="chat-lock-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                      <svg class="icon icon-sm" aria-hidden="true"><use id="chat-lock-icon" href="/icons.svg#icon-lock"></use></svg>
+                      <span id="chat-lock-label">قفل کردن ارسال پیام</span>
+                    </button>
+                    <div class="sr-dropdown-sep"></div>
+                    <button id="chat-muteall-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-mic-off"></use></svg>
+                      <span>قطع میکروفون همه</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="chat-lock-banner" class="sr-chat-lock-banner invisible">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-lock"></use></svg>
+                <span id="chat-lock-banner-text">ارسال پیام در گفتگو قفل است</span>
+              </div>
+
+              <div class="sr-chat-body">
+                <div id="box" class="sr-chat-messages" role="log" aria-live="polite"></div>
+                <button id="new-messages-btn" type="button" class="sr-new-messages-pill invisible">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chevron-down"></use></svg>
+                  <span id="new-messages-text">پیام‌های جدید</span>
+                </button>
+              </div>
+
+              <div id="private-target-bar" class="sr-private-target invisible">
+                <span>پیام خصوصی به: <strong id="private-target-name" class="sr-private-target-name"></strong></span>
+                <button id="private-target-cancel" type="button" class="sr-tool-btn sr-tool-btn-icon" title="لغو پیام خصوصی" aria-label="لغو پیام خصوصی">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+                </button>
+              </div>
+
+              <div id="chat-readonly-bar" class="sr-chat-readonly invisible">امکان ارسال پیام فعال نیست</div>
+
+              <div id="chat-composer" class="sr-chat-composer">
+                <form id="inputform" class="sr-input-form">
+                  <textarea id="input" class="sr-chat-input" rows="1" placeholder="پیام خود را بنویسید..."></textarea>
+                  <button id="inputbutton" type="submit" class="sr-send-btn" title="ارسال پیام" aria-label="ارسال پیام">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-send"></use></svg>
+                  </button>
+                </form>
+              </div>
+            </section>
+          </div>
+        </aside>
+
+        <!-- RTL Resizer Handle -->
+        <div id="resizer" class="sr-resizer" role="separator" aria-orientation="vertical" aria-label="تغییر عرض ستون کناری"></div>
+
+        <!-- Stage Column: Webcam Strip + Main Content Stage -->
+        <section id="right" class="sr-stage-column" aria-label="صحنه اصلی و وبکم‌ها">
+          <!-- Docked Webcam Strip (<=320x240 tiles trigger SFU video-low simulcast) -->
+          <div id="webcam-strip" class="sr-webcam-strip is-empty" aria-label="پنجره وبکم‌ها"></div>
+
+          <!-- Main Content Stage -->
+          <div id="stage-area" class="sr-stage-area">
+            <div id="stage-empty" class="sr-stage-empty">
+              <div class="sr-stage-empty-icon">
+                <svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#icon-screen-share"></use></svg>
+              </div>
+              <h2>در انتظار شروع ارائه...</h2>
+              <p>هنگامی که اپراتور یا ارائه‌دهنده تصویر وبکم، دسکتاپ، تخته سفید یا مدیا را به اشتراک بگذارد، اینجا نمایش داده می‌شود.</p>
+            </div>
+
+            <div class="video-container invisible" id="video-container">
+              <div id="peers" class="sr-peers-grid"></div>
+            </div>
+
+            <!-- Live Captions -->
+            <div id="captions-container" class="sr-captions-container invisible">
+              <div id="captions"></div>
+            </div>
+
+            <!-- Whiteboard Overlay Panel -->
+            <div id="whiteboard-panel" class="sr-whiteboard-panel invisible" aria-label="تخته سفید">
+              <div class="sr-wb-toolbar">
+                <div class="sr-wb-group">
+                  <button type="button" class="sr-tool-btn sr-tool-btn-icon is-active" data-wb-tool="pen" title="قلم">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-pen"></use></svg>
+                  </button>
+                  <button type="button" class="sr-tool-btn sr-tool-btn-icon" data-wb-tool="highlighter" title="ماژیک هایلایت">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-highlighter"></use></svg>
+                  </button>
+                  <button type="button" class="sr-tool-btn sr-tool-btn-icon" data-wb-tool="eraser" title="پاک‌کن">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eraser"></use></svg>
+                  </button>
+                  <button type="button" class="sr-tool-btn sr-tool-btn-icon" data-wb-tool="text" title="متن">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-type"></use></svg>
+                  </button>
+                </div>
+
+                <span class="sr-tool-sep" aria-hidden="true"></span>
+
+                <div class="sr-wb-group" aria-label="رنگ قلم">
+                  <input id="wb-color" type="color" value="#1e293b" class="sr-wb-color" title="رنگ قلم"/>
+                  <select id="wb-size" class="select" title="ضخامت قلم" aria-label="ضخامت قلم">
+                    <option value="2">نازک</option>
+                    <option value="4" selected>متوسط</option>
+                    <option value="8">ضخیم</option>
+                    <option value="16">خیلی ضخیم</option>
+                  </select>
+                </div>
+
+                <span class="sr-tool-sep" aria-hidden="true"></span>
+
+                <div class="sr-wb-group">
+                  <button id="wb-undo" type="button" class="sr-tool-btn sr-tool-btn-icon" title="واگرد">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-undo"></use></svg>
+                  </button>
+                  <button id="wb-redo" type="button" class="sr-tool-btn sr-tool-btn-icon" title="انجام مجدد">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-redo"></use></svg>
+                  </button>
+                  <button id="wb-bg-toggle" type="button" class="sr-tool-btn" title="تغییر پس‌زمینه سفید/سیاه">تخته سفید</button>
+                  <button id="wb-clear" type="button" class="sr-tool-btn sr-tool-btn-icon" title="پاک کردن این اسلاید">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-trash"></use></svg>
+                  </button>
+                </div>
+
+                <span class="sr-tool-sep" aria-hidden="true"></span>
+
+                <div class="sr-wb-group">
+                  <button id="wb-prev-slide" type="button" class="sr-tool-btn sr-tool-btn-icon" title="اسلاید قبل">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chevron-right"></use></svg>
+                  </button>
+                  <span id="wb-slide-indicator" class="sr-badge sr-badge-count tabular-nums">۱ / ۱</span>
+                  <button id="wb-next-slide" type="button" class="sr-tool-btn sr-tool-btn-icon" title="اسلاید بعد">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chevron-left"></use></svg>
+                  </button>
+                  <button id="wb-add-slide" type="button" class="sr-tool-btn sr-tool-btn-icon" title="افزودن اسلاید جدید">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-plus"></use></svg>
+                  </button>
+                </div>
+
+                <span class="sr-tool-sep" aria-hidden="true"></span>
+
+                <div class="sr-wb-group">
+                  <button id="wb-download" type="button" class="sr-tool-btn sr-tool-btn-icon" title="دانلود تصویر PNG">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+                  </button>
+                  <button id="wb-share-btn" type="button" class="btn btn-sm btn-primary">شروع اشتراک تخته</button>
+                  <button id="wb-close-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="بستن تخته سفید">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="sr-wb-canvas-wrap">
+                <canvas id="whiteboard-canvas" width="1280" height="720"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mobile Bottom Navigation (<=1024px) -->
+      <nav class="sr-mobile-nav" aria-label="ناوبری موبایل">
+        <button id="mobile-tab-stage" type="button" class="sr-mobile-tab is-active" data-mobile-target="stage">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-screen-share"></use></svg>
+          <span>صحنه</span>
+        </button>
+        <button id="mobile-tab-users" type="button" class="sr-mobile-tab" data-mobile-target="users">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
+          <span>کاربران</span>
+        </button>
+        <button id="mobile-tab-chat" type="button" class="sr-mobile-tab" data-mobile-target="chat">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-chat"></use></svg>
+          <span>گفتگو</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Two-Tab Skyroom Entry / Login Overlay -->
+    <div id="login-container" class="sr-login-overlay invisible">
+      <div class="sr-login-top-actions">
+        <button id="login-theme-btn" type="button" class="sr-tool-btn sr-tool-btn-icon sr-menu-trigger" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
+          <svg class="icon" aria-hidden="true"><use id="login-theme-icon" href="/icons.svg#icon-sun"></use></svg>
+        </button>
+      </div>
+
+      <section class="sr-login-card" aria-labelledby="login-room-title">
+        <div class="sr-login-head">
+          <div class="sr-login-logo">
+            <svg class="icon icon-lg" aria-hidden="true"><use href="/icons.svg#icon-logo"></use></svg>
+          </div>
+          <h2 id="login-room-title" class="sr-login-title">اتاق جلسه</h2>
+          <p id="login-room-desc" class="sr-login-desc invisible"></p>
+        </div>
+
+        <!-- Two Distinct Entry Paths -->
+        <div class="sr-tabs" role="tablist" aria-label="روش ورود">
+          <button id="tab-guest-btn" type="button" class="sr-tab-btn is-active" role="tab" aria-selected="true" data-login-tab="guest">ورود میهمان</button>
+          <button id="tab-account-btn" type="button" class="sr-tab-btn" role="tab" aria-selected="false" data-login-tab="account">نام کاربری و رمز</button>
+        </div>
+
+        <form id="loginform" class="sr-login-form" data-login-mode="guest" novalidate>
+          <!-- Path 1: Guest Entry (Default) -->
+          <div id="guest-pane" class="sr-field">
+            <label for="guest-name">نام و نام خانوادگی</label>
+            <input id="guest-name" type="text" class="form-control bidi" placeholder="مثلاً: علی رضایی" autocomplete="name" maxlength="64" autofocus/>
+            <div id="guest-password-wrap" class="sr-field invisible">
+              <label for="guest-password">رمز عبور عمومی کلاس</label>
+              <input id="guest-password" type="password" class="form-control" placeholder="رمز ورود میهمان" autocomplete="current-password"/>
+            </div>
+            <p class="sr-login-hint">به‌عنوان کاربر عادی (شنونده و بیننده) وارد جلسه می‌شوید و نام شما برای ورود مجدد ذخیره می‌شود.</p>
+          </div>
+
+          <!-- Path 2: Operator / Presenter Entry -->
+          <div id="account-pane" class="invisible">
+            <div id="userform" class="sr-field">
+              <label for="username">نام کاربری</label>
+              <input id="username" type="text" name="username" autocomplete="username" class="form-control bidi" placeholder="نام کاربری"/>
+            </div>
+            <div id="passwordform" class="sr-field">
+              <label for="password">رمز عبور</label>
+              <input id="password" type="password" name="password" autocomplete="current-password" class="form-control" placeholder="رمز عبور"/>
+            </div>
+            <div class="sr-present-radios">
+              <span class="sr-login-hint">هنگام ورود به اتاق:</span>
+              <label class="sr-radio-row">
+                <input id="presentoff" type="radio" name="presentradio" value="" checked/>
+                <span>هیچ‌کدام فعال نشود</span>
+              </label>
+              <label class="sr-radio-row">
+                <input id="presentmike" type="radio" name="presentradio" value="mike"/>
+                <span>فقط میکروفون فعال شود</span>
+              </label>
+              <label class="sr-radio-row">
+                <input id="presentboth" type="radio" name="presentradio" value="both"/>
+                <span>وبکم و میکروفون فعال شوند</span>
+              </label>
+            </div>
+          </div>
+
+          <p id="login-error" class="sr-login-error invisible" role="alert"></p>
+
+          <button id="connectbutton" type="submit" class="btn btn-primary btn-large">ورود به اتاق</button>
+        </form>
+
+        <details id="test-camera" class="sr-test-details">
+          <summary>بررسی دوربین و میکروفون پیش از ورود</summary>
+          <div class="sr-test-grid">
+            <div class="sr-field">
+              <label for="test-videoselect">دوربین:</label>
+              <select id="test-videoselect" class="select">
+                <option value="">خاموش</option>
+              </select>
+            </div>
+            <div class="sr-field">
+              <label for="test-audioselect">میکروفون:</label>
+              <select id="test-audioselect" class="select">
+                <option value="">خاموش</option>
+              </select>
+            </div>
+          </div>
+          <video id="test-video" controls muted autoplay playsinline></video>
+          <canvas id="test-fft" width="320" height="50"></canvas>
+        </details>
+      </section>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="sr-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <div class="sr-modal">
+        <div class="sr-modal-header">
+          <h2 id="settings-modal-title">تنظیمات صدا، تصویر و اتاق</h2>
+          <button id="settings-close-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" aria-label="بستن تنظیمات">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <div class="sr-modal-body">
+          <div id="mediaoptions" class="invisible">
+            <fieldset class="sr-fieldset">
+              <legend>کیفیت ارسال تصویر</legend>
+              <div class="sr-preset-grid" role="radiogroup" aria-label="پیش‌تنظیم کیفیت ارسال">
+                <button type="button" class="sr-preset-card" data-preset="low">
+                  <strong>کم‌مصرف</strong>
+                  <span class="tabular-nums">480p • 300 kbps</span>
+                </button>
+                <button type="button" class="sr-preset-card is-active" data-preset="balanced">
+                  <strong>متوسط / بهینه</strong>
+                  <span class="tabular-nums">720p • 700 kbps</span>
+                </button>
+                <button type="button" class="sr-preset-card" data-preset="high">
+                  <strong>بالا</strong>
+                  <span class="tabular-nums">1080p • 1.5 Mbps</span>
+                </button>
+              </div>
+              <p class="sr-login-hint">برای پایداری پهنای باند در جلسات پرجمعیت، حالت «متوسط / بهینه» توصیه می‌شود.</p>
+            </fieldset>
+
+            <fieldset class="sr-fieldset">
+              <legend>دستگاه‌های صدا و تصویر</legend>
+              <div class="sr-field">
+                <label for="videoselect">دوربین:</label>
+                <select id="videoselect" class="select">
+                  <option value="">خاموش</option>
+                </select>
+              </div>
+              <div class="sr-field">
+                <label for="audioselect">میکروفون:</label>
+                <select id="audioselect" class="select">
+                  <option value="">خاموش</option>
+                </select>
+              </div>
+              <label class="sr-check-row">
+                <input id="mirrorbox" type="checkbox" checked/>
+                <span>نمایش آینه‌ای وبکم خود</span>
+              </label>
+              <label class="sr-check-row">
+                <input id="blackboardbox" type="checkbox"/>
+                <span>حالت تخته / جزئیات متن</span>
+              </label>
+              <label class="sr-check-row">
+                <input id="preprocessingbox" type="checkbox" checked/>
+                <span>حذف نویز و اکو میکروفون</span>
+              </label>
+              <label class="sr-check-row">
+                <input id="hqaudiobox" type="checkbox"/>
+                <span>صدای با کیفیت بالا (مناسب موسیقی)</span>
+              </label>
+            </fieldset>
+          </div>
+
+          <fieldset class="sr-fieldset">
+            <legend>تنظیمات دریافت و ظاهر</legend>
+            <div class="sr-field">
+              <label for="requestselect">کیفیت دریافت تصاویر:</label>
+              <select id="requestselect" class="select">
+                <option value="">بدون صدا و تصویر</option>
+                <option value="audio">فقط صدا</option>
+                <option value="screenshare">فقط اشتراک صفحه و صدا</option>
+                <option value="everything-low">همه با کیفیت کم (اینترنت ضعیف)</option>
+                <option value="everything" selected>همه با کیفیت خودکار</option>
+              </select>
+            </div>
+            <label class="sr-check-row">
+              <input id="chimebox" type="checkbox" checked/>
+              <span>پخش صدای اعلان هنگام اعطای دسترسی ارائه</span>
+            </label>
+            <label class="sr-check-row">
+              <input id="activitybox" type="checkbox"/>
+              <span>نمایش حاشیه سبز برای کاربر در حال صحبت</span>
+            </label>
+            <label class="sr-check-row">
+              <input id="displayallbox" type="checkbox"/>
+              <span>نمایش کادر کاربران فقط صوتی</span>
+            </label>
           </fieldset>
+
+          <details class="sr-test-details">
+            <summary>تنظیمات پیشرفته ارسال</summary>
+            <div class="sr-test-grid">
+              <div class="sr-field">
+                <label for="filterselect">فیلتر تصویر:</label>
+                <select id="filterselect" class="select">
+                  <option value="" selected>بدون فیلتر</option>
+                </select>
+              </div>
+              <div id="sendform" class="sr-field">
+                <label for="sendselect">سقف نرخ بیت ارسال:</label>
+                <select id="sendselect" class="select">
+                  <option value="lowest">خیلی کم (150 kbps)</option>
+                  <option value="low">کم (300 kbps)</option>
+                  <option value="normal" selected>متوسط (700 kbps)</option>
+                  <option value="high">بالا (1.5 Mbps)</option>
+                  <option value="unlimited">نامحدود</option>
+                </select>
+              </div>
+              <div id="simulcastform" class="sr-field">
+                <label for="simulcastselect">پخش چندکیفیتی (Simulcast):</label>
+                <select id="simulcastselect" class="select">
+                  <option value="off">خاموش</option>
+                  <option value="auto" selected>خودکار (پیشنهادی)</option>
+                  <option value="on">روشن</option>
+                </select>
+              </div>
+            </div>
+          </details>
         </div>
-
-        <fieldset>
-          <legend>Other Settings</legend>
-
-          <form id="filterform">
-            <label for="filterselect" class="sidenav-label-first">Filter:</label>
-            <select id="filterselect" class="select select-inline">
-              <option value="" selected>none</option>
-            </select>
-          </form>
-
-          <form id="sendform">
-            <label for="sendselect" class="sidenav-label-first">Send:</label>
-            <select id="sendselect" class="select select-inline">
-              <option value="lowest">lowest</option>
-              <option value="low">low</option>
-              <option value="normal" selected>normal</option>
-              <option value="unlimited">unlimited</option>
-            </select>
-          </form>
-
-          <form id="simulcastform">
-            <label for="simulcastselect" class="sidenav-label-first">Simulcast:</label>
-            <select id="simulcastselect" class="select select-inline">
-              <option value="off">off</option>
-              <option value="auto" selected>auto</option>
-              <option value="on">on</option>
-            </select>
-          </form>
-
-          <form id="requestform">
-            <label for="requestselect" class="sidenav-label">Receive:</label>
-            <select id="requestselect" class="select select-inline">
-              <option value="">nothing</option>
-              <option value="audio">audio only</option>
-              <option value="screenshare">screenshare only</option>
-              <option value="everything-low">low quality</option>
-              <option value="everything" selected>everything</option>
-            </select>
-          </form>
-  
-          <form>
-            <input id="activitybox" type="checkbox"/>
-            <label for="activitybox">Activity detection</label>
-          </form>
-
-          <form>
-            <input id="displayallbox" type="checkbox"/>
-            <label for="displayallbox">Display audio-only users</label>
-          </form>
-        </fieldset>
-      </div>
-    </div>
-
-    <div id="videocontrols-template" class="invisible">
-      <div class="video-controls vc-overlay">
-        <div class="controls-button controls-left">
-          <span class="video-play" title="Play video">
-            <i class="fas fa-play"></i>
-          </span>
-          <span class="volume" title="Volume">
-            <i class="fas fa-volume-up volume-mute" aria-hidden="true"></i>
-            <input class="volume-slider" type="range" max="100" value="100" min="0" step="5" >
-          </span>
-        </div>
-        <div class="controls-button controls-right">
-          <span class="pip" title="Picture In Picture">
-            <i class="far fa-clone" aria-hidden="true"></i>
-          </span>
-          <span class="fullscreen" title="Fullscreen">
-            <i class="fas fa-expand" aria-hidden="true"></i>
-          </span>
-        </div>
-      </div>
-    </div>
-    <div id="topvideocontrols-template" class="invisible">
-      <div class="top-video-controls">
-        <div class="controls-button controls-right">
-          <span class="close-icon video-stop" title="Stop video">
-          </span>
+        <div class="sr-modal-footer">
+          <button id="settings-done-btn" type="button" class="btn btn-primary">بستن</button>
         </div>
       </div>
     </div>
 
-    <dialog id="invite-dialog">
-      <form method="dialog">
-        <label for="invite-username">Username (optional):</label>
-        <input id="invite-username" type="text"/>
-        <br>
-        <label for="invite-not-before">Not before:</label>
-        <input id="invite-not-before" type="datetime-local"/>
-        <br>
-        <label for="invite-expires">Expires:</label>
-        <input id="invite-expires" type="datetime-local"/>
-        <br>
-        <button id="invite-cancel" value="cancel" type="button">Cancel</button>
-        <button value="invite">Invite</button>
+    <!-- Connection Quality Modal -->
+    <div id="stats-modal" class="sr-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="stats-modal-title">
+      <div class="sr-modal sr-modal-sm">
+        <div class="sr-modal-header">
+          <h2 id="stats-modal-title">وضعیت و کیفیت اتصال</h2>
+          <button id="stats-close-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <div class="sr-modal-body">
+          <div class="sr-stats-grid">
+            <div class="sr-stat-card">
+              <span class="sr-stat-label">تأخیر (RTT)</span>
+              <span id="stat-rtt" class="sr-stat-value">—</span>
+            </div>
+            <div class="sr-stat-card">
+              <span class="sr-stat-label">ازدست‌رفتن بسته</span>
+              <span id="stat-loss" class="sr-stat-value">—</span>
+            </div>
+            <div class="sr-stat-card">
+              <span class="sr-stat-label">نرخ دریافت</span>
+              <span id="stat-rx" class="sr-stat-value">—</span>
+            </div>
+            <div class="sr-stat-card">
+              <span class="sr-stat-label">نرخ ارسال</span>
+              <span id="stat-tx" class="sr-stat-value">—</span>
+            </div>
+          </div>
+          <p id="stat-summary" class="sr-login-hint">در حال بررسی آمار زنده WebRTC...</p>
+        </div>
+        <div class="sr-modal-footer">
+          <button id="stats-renegotiate-btn" type="button" class="btn btn-ghost">تازه‌سازی اتصال مدیا</button>
+          <button id="stats-done-btn" type="button" class="btn btn-primary">بستن</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Close Room & End Session Modal (Operator Only) -->
+    <div id="close-room-modal" class="sr-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="close-room-title">
+      <div class="sr-modal sr-modal-sm">
+        <div class="sr-modal-header">
+          <h2 id="close-room-title">بستن اتاق و اتمام جلسه</h2>
+          <button id="close-room-x-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <div class="sr-modal-body">
+          <p class="sr-login-hint">یکی از گزینه‌های زیر را برای پایان دادن یا محدود کردن دسترسی اتاق انتخاب کنید:</p>
+          <button id="close-room-lock-only-btn" type="button" class="btn btn-warning">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-lock"></use></svg>
+            <span>فقط قفل کردن ورود جدید</span>
+          </button>
+          <button id="close-room-end-all-btn" type="button" class="btn btn-danger">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-power"></use></svg>
+            <span>قفل کردن و اتمام جلسه برای همه</span>
+          </button>
+        </div>
+        <div class="sr-modal-footer">
+          <button id="close-room-cancel-btn" type="button" class="btn btn-ghost">انصراف</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Invite Dialog (Native <dialog>) -->
+    <dialog id="invite-dialog" class="sr-dialog">
+      <form method="dialog" class="sr-login-form">
+        <h2>ساخت لینک دعوت</h2>
+        <div class="sr-field">
+          <label for="invite-username">نام کاربری (اختیاری):</label>
+          <input id="invite-username" type="text" class="form-control bidi"/>
+        </div>
+        <div class="sr-field">
+          <label for="invite-not-before">قابل استفاده از تاریخ:</label>
+          <input id="invite-not-before" type="datetime-local" class="form-control"/>
+        </div>
+        <div class="sr-field">
+          <label for="invite-expires">تاریخ انقضا:</label>
+          <input id="invite-expires" type="datetime-local" class="form-control"/>
+        </div>
+        <div class="sr-modal-footer">
+          <button id="invite-cancel" value="cancel" type="button" class="btn btn-ghost">انصراف</button>
+          <button value="invite" type="submit" class="btn btn-primary">ایجاد لینک</button>
+        </div>
       </form>
     </dialog>
 
+    <!-- Video Controls Templates -->
+    <div id="videocontrols-template" class="invisible">
+      <div class="video-controls">
+        <div class="controls-button">
+          <span class="video-play ctrl-btn" title="پخش">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-play"></use></svg>
+          </span>
+          <span class="volume ctrl-btn" title="صدا">
+            <svg class="icon icon-sm volume-mute" aria-hidden="true"><use href="/icons.svg#icon-volume-2"></use></svg>
+            <input class="volume-slider" type="range" max="100" value="100" min="0" step="5" aria-label="میزان صدا"/>
+          </span>
+        </div>
+        <div class="controls-button">
+          <span class="video-pin ctrl-btn" title="سنجاق به صحنه اصلی">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-pin"></use></svg>
+          </span>
+          <span class="pip ctrl-btn" title="تصویر در تصویر">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-pip"></use></svg>
+          </span>
+          <span class="fullscreen ctrl-btn" title="تمام‌صفحه">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-maximize"></use></svg>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <div id="topvideocontrols-template" class="invisible">
+      <div class="top-video-controls">
+        <div class="controls-button">
+          <span class="video-stop ctrl-btn" title="توقف اشتراک">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <script src="/i18n-fa.js" defer></script>
+    <script src="/skyroom-core.js" defer></script>
     <script src="/protocol.js" defer></script>
     <script src="/third-party/toastify/toastify.js" defer></script>
-    <script src="/third-party/contextual/contextual.js" defer></script>
     <script src="/settings.js" defer></script>
     <script src="/filter.js" defer></script>
     <script src="/camera-test.js" defer></script>
+    <script src="/skyroom-shell.js" defer></script>
+    <script src="/whiteboard.js" defer></script>
     <script src="/galene.js" defer></script>
   </body>
 </html>

@@ -22,6 +22,10 @@ import (
 
 // isAdminOrExplicitPassword checks whether creds either identify
 // either an admin or contain an explicit password the the given user.
+// OnUserPasswordChanged is optionally set by the main binary to keep the admin
+// user directory and other assigned groups synchronized after password updates.
+var OnUserPasswordChanged func(groupName, username string, pw group.Password)
+
 func isAdminOrExplicitPassword(groupname, user string, creds group.ClientCredentials) bool {
 	if creds.Username != nil {
 		ok, err := globalAdminMatch(*creds.Username, creds.Password)
@@ -503,6 +507,9 @@ func passwordHandler(w http.ResponseWriter, r *http.Request, g, user string, wil
 			httpError(w, err)
 			return
 		}
+		if !wildcard && OnUserPasswordChanged != nil {
+			OnUserPasswordChanged(g, user, pw)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	} else if r.Method == "POST" {
@@ -526,6 +533,9 @@ func passwordHandler(w http.ResponseWriter, r *http.Request, g, user string, wil
 			httpError(w, err)
 			return
 		}
+		if !wildcard && OnUserPasswordChanged != nil {
+			OnUserPasswordChanged(g, user, pw)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	} else if r.Method == "DELETE" {
@@ -533,6 +543,9 @@ func passwordHandler(w http.ResponseWriter, r *http.Request, g, user string, wil
 		if err != nil {
 			httpError(w, err)
 			return
+		}
+		if !wildcard && OnUserPasswordChanged != nil {
+			OnUserPasswordChanged(g, user, group.Password{})
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
