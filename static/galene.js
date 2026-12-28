@@ -613,8 +613,13 @@ function scheduleReconnect() {
 function gotClose(code, reason) {
     closeUpMedia();
     closeSafariStream();
-    if(window['SkyroomWhiteboard'] && window['SkyroomWhiteboard'].isSharing())
-        window['SkyroomWhiteboard'].stopShare(true);
+    if(window['SkyroomWhiteboard']) {
+        if(window['SkyroomWhiteboard'].isSharing())
+            window['SkyroomWhiteboard'].stopShare(true);
+        if(window['SkyroomWhiteboard'].isVectorSharing && window['SkyroomWhiteboard'].isVectorSharing())
+            window['SkyroomWhiteboard'].stopVectorShare(true);
+    }
+    stopLocalRecording();
     whiteboardStreamId = null;
     desiredCamAudio = false;
     desiredCamVideo = false;
@@ -1517,7 +1522,7 @@ async function setUpStream(c, stream) {
                 if(settings.localMute)
                     t.enabled = false;
             } else if(t.kind === 'video') {
-                if(c.label === 'screenshare' || settings.blackboardMode) {
+                if(settings.blackboardMode) {
                     t.contentHint = 'detail';
                 } else {
                     t.contentHint = 'motion';
@@ -4130,6 +4135,18 @@ function clearChat(id, userId) {
         }
         i++;
     }
+    if(olderChatRows.length > 0) {
+        olderChatRows = olderChatRows.filter(function(row) {
+            let div = row.firstChild;
+            if(div instanceof HTMLDivElement &&
+               (!id || div.dataset.id === id) &&
+               div.dataset.peerId === userId) {
+                return false;
+            }
+            return true;
+        });
+        updateLoadOlderBtn();
+    }
 }
 
 /**
@@ -5135,6 +5152,18 @@ document.getElementById('disconnectbutton').onclick = function(e) {
     }
     hiddenTabPaused = false;
     pushToTalkActive = false;
+    audioSaverSuggested = false;
+    audioOnlyMode = false;
+    document.documentElement.setAttribute('data-power-save', 'false');
+    let aob = document.getElementById('audio-only-btn');
+    if(aob) {
+        aob.classList.remove('is-active');
+        aob.setAttribute('aria-pressed', 'false');
+    }
+    let aoi = document.getElementById('audio-only-icon');
+    if(aoi) aoi.setAttribute('href', '/icons.svg#icon-volume-2');
+    stopLocalRecording();
+    closeActivePollUI();
     let lf = document.getElementById('loginform');
     if(lf) lf.removeAttribute('data-token-ready');
 };

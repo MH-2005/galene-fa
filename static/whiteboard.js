@@ -554,12 +554,19 @@
             return;
         isVectorSharing = true;
         const slide = slides[slideIndex];
-        emitVector({
+        const payload = {
             action: 'open',
             slideIndex: slideIndex,
             bg: slide ? slide.bg : BG_WHITE,
             slidesCount: slides.length,
-        });
+        };
+        if (slide && slide.commands.length > 0 && slide.commands.length <= MAX_UNDO) {
+            try {
+                if (JSON.stringify(slide.commands).length < 32768)
+                    payload.commands = slide.commands;
+            } catch (e) { /* skip snapshot if unserializable */ }
+        }
+        emitVector(payload);
         syncToolbar();
     }
 
@@ -593,6 +600,12 @@
         if (evt.action === 'open') {
             if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
                 slide.bg = evt.bg;
+            if (Array.isArray(evt.commands) && evt.commands.length > 0 && evt.commands.length <= MAX_UNDO) {
+                slide.commands = evt.commands.slice();
+                slide.redo = [];
+                slide.committedCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+                rebuildBaseLayer(slide);
+            }
             renderCurrentSlide(null);
             syncToolbar();
         } else if (evt.action === 'cmd' && evt.cmd) {

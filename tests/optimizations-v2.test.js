@@ -64,6 +64,8 @@ test('opt-v2: galene.js adds contentHint motion/detail, ICE restart, audio-only,
     assert.match(js, /function startLocalRecording/);
     assert.match(js, /greenroom-ping-btn/);
     assert.match(js, /document\.getElementById\('recordbutton'\)|'recordbutton'/);
+    assert.match(js, /olderChatRows\.filter/);
+    assert.match(js, /stopLocalRecording\(\);/);
 });
 
 test('opt-v2: skyroom.css adds CSS containment and disables blur on reduced-motion/power-save', () => {

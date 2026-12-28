@@ -1459,10 +1459,15 @@
             }
         });
 
-        // Pause polling when tab hidden (zero unnecessary CPU/network)
+        // Pause polling/SSE when tab hidden; restart SSE cleanly when returning
         document.addEventListener('visibilitychange', function() {
-            if (!document.hidden && STATE.authenticated && STATE.activeTab === 'dashboard')
+            if (document.hidden) {
+                stopPolling();
+            } else if (STATE.authenticated && STATE.activeTab === 'dashboard') {
                 refreshDashboard();
+                if (!STATE.eventSource)
+                    startPolling();
+            }
         });
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {

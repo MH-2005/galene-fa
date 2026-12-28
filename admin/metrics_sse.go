@@ -113,8 +113,14 @@ func (m *Manager) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-checkTicker.C:
+			if m.getSession(r) == nil {
+				return
+			}
 			lastFP = sendSnapshot(lastFP)
 		case <-pingTicker.C:
+			if m.getSession(r) == nil {
+				return
+			}
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		}
