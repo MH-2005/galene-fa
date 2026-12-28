@@ -137,7 +137,7 @@ async function updateObject(url, values, etag) {
     let old = await getObject(url, etag);
     let data = old.data;
     for(let k in values) {
-        if(values[k])
+        if(values[k] !== null && values[k] !== undefined)
             data[k] = values[k];
         else
             delete(data[k])
@@ -204,7 +204,7 @@ async function deleteGroup(group, etag) {
  * @param {string} [etag]
  */
 async function updateGroup(group, values, etag) {
-    return await updateObject(`/galene-api/v0/.groups/${group}`, values);
+    return await updateObject(`/galene-api/v0/.groups/${group}`, values, etag);
 }
 
 /**
@@ -356,9 +356,9 @@ async function createToken(group, template) {
     let options = {
         method: 'POST',
         headers: {
-            'Content-Type': 'text/json'
+            'Content-Type': 'application/json'
         },
-        body: template,
+        body: JSON.stringify(template),
     }
 
     let r = await fetch(

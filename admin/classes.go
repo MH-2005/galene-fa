@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jech/galene/group"
 )
@@ -301,8 +302,15 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 			}
 			pwObj = hashed
 		} else if wu, ok := raw["wildcard-user"].(map[string]any); ok && wu != nil {
-			if prevPW, ok := wu["password"].(map[string]any); ok && prevPW["type"] != "wildcard" {
-				pwObj = prevPW
+			switch prevPW := wu["password"].(type) {
+			case map[string]any:
+				if prevPW["type"] != "wildcard" {
+					pwObj = prevPW
+				}
+			case string:
+				if prevPW != "" {
+					pwObj = prevPW
+				}
 			}
 		}
 		if pwObj == nil {
@@ -350,6 +358,8 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 		raw["users"] = usersObj
 	}
 
+	prevGroupBytes, readPrevErr := os.ReadFile(p)
+	hadGroupFile := readPrevErr == nil
 	if err := m.writeRawGroupLocked(slug, raw); err != nil {
 		if prevUsers != nil {
 			m.users = prevUsers
@@ -359,6 +369,12 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 	if usersChanged {
 		if err := m.saveUsersLocked(); err != nil {
 			m.users = prevUsers
+			// Roll back group file to match prior disk state
+			if hadGroupFile {
+				_ = os.WriteFile(p, prevGroupBytes, 0644)
+			} else {
+				_ = os.Remove(p)
+			}
 			return err
 		}
 	}
@@ -471,10 +487,14 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 				return errors.New("در حال حاضر کاربرانی داخل این کلاس حضور دارند")
 			}
 			g.SetLocked(true, "این کلاس توسط مدیر حذف شد")
-			g.Range(func(c group.Client) bool {
+			// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick
+			for _, c := range g.GetClients(nil) {
 				_ = c.Kick("", nil, "این کلاس توسط مدیر حذف شد")
-				return true
-			})
+			}
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for g.ClientCount() > 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 	}
 
@@ -554,17 +574,17 @@ func (m *Manager) CloseClass(slug string, includeOps bool, message string) error
 		message = "جلسه توسط مدیر به پایان رسید"
 	}
 	g.SetLocked(true, message)
-	g.Range(func(c group.Client) bool {
+	// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick
+	for _, c := range g.GetClients(nil) {
 		perms := c.Permissions()
 		if slices.Contains(perms, "system") {
-			return true
+			continue
 		}
 		if !includeOps && slices.Contains(perms, "op") {
-			return true
+			continue
 		}
 		_ = c.Kick("", nil, message)
-		return true
-	})
+	}
 	return nil
 }
 

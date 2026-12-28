@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"runtime"
 	"sort"
@@ -101,12 +102,39 @@ func (m *Manager) ListUsers(query, roleFilter, classFilter string) []UserDTO {
 }
 
 func (m *Manager) syncGroupSlugsLocked(slugs map[string]bool) error {
+	snapshots := make(map[string][]byte, len(slugs))
+	existed := make(map[string]bool, len(slugs))
+	rollback := func() {
+		for slug, had := range existed {
+			p, err := m.safeGroupPath(slug)
+			if err != nil {
+				continue
+			}
+			if had {
+				_ = os.WriteFile(p, snapshots[slug], 0644)
+			} else {
+				_ = os.Remove(p)
+			}
+		}
+	}
+
 	for slug := range slugs {
-		raw, err := m.readRawGroupLocked(slug)
-		if errors.Is(err, os.ErrNotExist) {
+		p, err := m.safeGroupPath(slug)
+		if err != nil {
+			rollback()
+			return err
+		}
+		prevBytes, statErr := os.ReadFile(p)
+		if errors.Is(statErr, os.ErrNotExist) {
 			continue
 		}
+		if statErr != nil {
+			rollback()
+			return statErr
+		}
+		raw, err := m.readRawGroupLocked(slug)
 		if err != nil {
+			rollback()
 			return err
 		}
 		usersObj := rawUsersMap(raw)
@@ -120,19 +148,46 @@ func (m *Manager) syncGroupSlugsLocked(slugs map[string]bool) error {
 		}
 		raw["users"] = usersObj
 		if err := m.writeRawGroupLocked(slug, raw); err != nil {
+			rollback()
 			return err
 		}
+		existed[slug] = true
+		snapshots[slug] = prevBytes
 	}
 	return nil
 }
 
 func (m *Manager) removeUserFromSlugsLocked(username string, slugs map[string]bool) error {
+	snapshots := make(map[string][]byte, len(slugs))
+	existed := make(map[string]bool, len(slugs))
+	rollback := func() {
+		for slug, had := range existed {
+			p, err := m.safeGroupPath(slug)
+			if err != nil {
+				continue
+			}
+			if had {
+				_ = os.WriteFile(p, snapshots[slug], 0644)
+			}
+		}
+	}
 	for slug := range slugs {
-		raw, err := m.readRawGroupLocked(slug)
-		if errors.Is(err, os.ErrNotExist) {
+		p, err := m.safeGroupPath(slug)
+		if err != nil {
+			rollback()
+			return err
+		}
+		prevBytes, readErr := os.ReadFile(p)
+		if errors.Is(readErr, os.ErrNotExist) {
 			continue
 		}
+		if readErr != nil {
+			rollback()
+			return readErr
+		}
+		raw, err := m.readRawGroupLocked(slug)
 		if err != nil {
+			rollback()
 			return err
 		}
 		usersObj := rawUsersMap(raw)
@@ -140,8 +195,11 @@ func (m *Manager) removeUserFromSlugsLocked(username string, slugs map[string]bo
 			delete(usersObj, username)
 			raw["users"] = usersObj
 			if err := m.writeRawGroupLocked(slug, raw); err != nil {
+				rollback()
 				return err
 			}
+			existed[slug] = true
+			snapshots[slug] = prevBytes
 		}
 	}
 	return nil
@@ -158,8 +216,8 @@ func (m *Manager) CreateUser(req userWriteReq) (UserDTO, error) {
 	if err := ValidateUsername(username); err != nil {
 		return UserDTO{}, err
 	}
-	if len(req.Password) < 4 {
-		return UserDTO{}, errors.New("رمز عبور باید حداقل ۴ کاراکتر باشد")
+	if err := ValidatePassword(req.Password, 4); err != nil {
+		return UserDTO{}, err
 	}
 	role := req.DefaultRole
 	if role == "" {
@@ -230,8 +288,8 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 	}
 	var newPW *group.Password
 	if req.Password != "" {
-		if len(req.Password) < 4 {
-			return UserDTO{}, errors.New("رمز عبور باید حداقل ۴ کاراکتر باشد")
+		if err := ValidatePassword(req.Password, 4); err != nil {
+			return UserDTO{}, err
 		}
 		hashed, err := hashPassword(req.Password, bcryptCostUser)
 		if err != nil {
@@ -368,6 +426,7 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 	seen := make(map[string]bool)
 	res := BulkPreviewResult{Rows: make([]BulkRowPreview, 0)}
 	lineNo := 0
+	seenFirstDataRow := false
 
 	for {
 		rec, err := r.Read()
@@ -386,8 +445,11 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			continue
 		}
 		uname := strings.TrimSpace(rec[0])
-		if lineNo == 1 && strings.EqualFold(uname, "username") {
-			continue
+		if !seenFirstDataRow {
+			seenFirstDataRow = true
+			if strings.EqualFold(uname, "username") {
+				continue
+			}
 		}
 		pass := ""
 		if len(rec) >= 2 {
@@ -414,8 +476,8 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			row.Error = ErrInvalidUsername.Error()
 		case existing[uname] || seen[uname]:
 			row.Error = "نام کاربری تکراری است"
-		case len(pass) < 4:
-			row.Error = "رمز عبور باید حداقل ۴ کاراکتر باشد"
+		case ValidatePassword(pass, 4) != nil:
+			row.Error = ValidatePassword(pass, 4).Error()
 		case !validRole(role):
 			row.Error = "نقش نامعتبر (op / present / message / observe)"
 		default:
@@ -501,6 +563,14 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 	m.mu.Lock()
 	for i, row := range validRows {
 		if errs[i] != nil {
+			for j := range preview.Rows {
+				if preview.Rows[j].Line == row.Line {
+					preview.Rows[j].Valid = false
+					preview.Rows[j].Error = "خطا در رمزنگاری گذرواژه"
+					preview.InvalidCount++
+					break
+				}
+			}
 			continue
 		}
 		if _, exists := m.users[row.Username]; exists {
@@ -581,7 +651,10 @@ func (m *Manager) SyncUserPassword(groupName, username string, pw group.Password
 		}
 	}
 	if err := m.syncGroupSlugsLocked(otherSlugs); err != nil {
+		m.users[username] = old
+		_ = m.saveUsersLocked()
 		m.mu.Unlock()
+		log.Printf("SyncUserPassword failed for %s: %v", username, err)
 		return
 	}
 	m.mu.Unlock()

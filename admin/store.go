@@ -434,12 +434,23 @@ func (m *Manager) saveSettingsLocked() error {
 	return atomicWriteJSON(m.settingsPath(), m.settings, 0600)
 }
 
+// ValidatePassword enforces minimum UTF-8 rune count and bcrypt's 72-byte limit.
+func ValidatePassword(plain string, minRunes int) error {
+	if utf8.RuneCountInString(plain) < minRunes {
+		return fmt.Errorf("رمز عبور باید حداقل %d کاراکتر باشد", minRunes)
+	}
+	if len(plain) > 72 {
+		return errors.New("رمز عبور نباید بیشتر از ۷۲ بایت باشد")
+	}
+	return nil
+}
+
 func (m *Manager) createInitialAdmin(username, plainPass string) error {
 	if err := ValidateUsername(username); err != nil {
 		return err
 	}
-	if len(plainPass) < 8 {
-		return errors.New("رمز عبور ادمین باید حداقل ۸ کاراکتر باشد")
+	if err := ValidatePassword(plainPass, 8); err != nil {
+		return err
 	}
 	pw, err := hashPassword(plainPass, bcryptCostAdmin)
 	if err != nil {

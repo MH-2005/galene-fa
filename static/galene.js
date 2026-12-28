@@ -466,7 +466,7 @@ function setChangePassword(username) {
         a.target = '_blank';
         s.classList.remove('invisible');
     } else {
-        a.href = null;
+        a.removeAttribute('href');
         s.classList.add('invisible');
     }
 }
@@ -605,6 +605,7 @@ function gotClose(code, reason) {
     lastPermissions = [];
     pinnedLocalId = null;
     stopStatsPolling();
+    releasePushToTalk();
 
     let shouldRetry = SR_CORE ? SR_CORE.shouldAutoReconnect({
         manualDisconnect: manualDisconnect,
@@ -620,6 +621,7 @@ function gotClose(code, reason) {
     } else {
         cancelReconnect();
         wasJoined = false;
+        lastJoinPassword = '';
         setConnected(false);
     }
     if(code !== 1000) {
@@ -1176,10 +1178,12 @@ function gotUpStats(stats) {
  */
 function setActive(c, value) {
     let peer = document.getElementById('peer-' + c.localId);
-    if(value)
-        peer.classList.add('peer-active');
-    else
-        peer.classList.remove('peer-active');
+    if(peer) {
+        if(value)
+            peer.classList.add('peer-active');
+        else
+            peer.classList.remove('peer-active');
+    }
 
     let user = document.getElementById('user-' + c.source);
     if(user) {
@@ -1535,7 +1539,7 @@ async function setUpStream(c, stream) {
         }
         let tr = c.pc.addTransceiver(t, {
             direction: 'sendonly',
-            streams: [stream],
+            streams: [c.stream || stream],
             sendEncodings: encodings,
         });
 
@@ -1699,6 +1703,9 @@ async function addLocalMedia(localId, opts) {
     try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
     } catch(e) {
+        if(old) {
+            try { old.close(); } catch(err) { /* ignore */ }
+        }
         displayError(e);
         return;
     }
@@ -1804,7 +1811,7 @@ async function addFileMedia(file) {
             (document.getElementById('media-' + this.localId));
         if(media && media.src) {
             URL.revokeObjectURL(media.src);
-            media.src = null;
+            media.removeAttribute('src');
         }
     };
     await setUpStream(c, stream);
@@ -2299,7 +2306,7 @@ function registerControlHandlers(localId, media, container) {
                 });
             }, { rootMargin: '120px', threshold: 0.01 });
         }
-        observedPeers.set(container, c.localId);
+        observedPeers.set(container, c.id);
         peerVisibilityObserver.observe(container);
     }
 }
@@ -3136,9 +3143,17 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         let prevChatLocked = !!groupData.chatLocked;
         let prevPerms = lastPermissions.slice();
 
-        // Don't discard endpoint and friends
-        for(let key in status)
-            groupStatus[key] = status[key];
+        // Replace snapshot keys so server-omitted flags (e.g. locked) are cleared,
+        // while keeping endpoint and location from the initial HTTP status response.
+        if(status && typeof status === 'object') {
+            let keepEndpoint = groupStatus.endpoint;
+            let keepLocation = groupStatus.location;
+            groupStatus = Object.assign({}, status);
+            if(!groupStatus.endpoint && keepEndpoint)
+                groupStatus.endpoint = keepEndpoint;
+            if(!groupStatus.location && keepLocation)
+                groupStatus.location = keepLocation;
+        }
         // permissionsChangedAction omits data; preserve cached groupData unless provided
         if(data !== undefined && data !== null)
             groupData = data;
@@ -3391,8 +3406,10 @@ function gotFileTransferEvent(state, data) {
             a.textContent = f.name;
             a.download = f.name;
             a.type = f.mimetype;
+            document.body.appendChild(a);
             a.click();
-            URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
         break;
     case 'cancelled':
@@ -3505,7 +3522,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         if(navigator.clipboard &&
            typeof navigator.clipboard.writeText === 'function') {
             let button = addButton(body, 'کپی لینک دعوت', 'fa-copy');
-            button.textContent = 'کپی';
+            let lbl = document.createElement('span');
+            lbl.textContent = ' کپی';
+            button.appendChild(lbl);
             button.onclick = async() => {
                 try {
                     await navigator.clipboard.writeText(f[1]);
@@ -3518,7 +3537,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         }
         if(typeof navigator.share === 'function') {
             let button = addButton(body, 'اشتراک‌گذاری دعوت', 'fa-share-square');
-            button.textContent = 'اشتراک';
+            let lbl = document.createElement('span');
+            lbl.textContent = ' اشتراک';
+            button.appendChild(lbl);
             button.onclick = async () => {
                 try {
                     await navigator.share({
@@ -3586,7 +3607,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                 if(base) {
                     g = document.createElement('a');
                     g.textContent = sg.name;
-                    g.href = base + sg.name + '/';
+                    g.href = base + encodeURIComponent(sg.name) + '/';
                     g.target = '_blank';
                 } else {
                     g = document.createTextNode(sg.name);
@@ -4107,6 +4128,11 @@ commands.leave = {
     f: (c, r) => {
         if(!serverConnection)
             throw new Error('Not connected');
+        manualDisconnect = true;
+        wasJoined = false;
+        lastJoinPassword = '';
+        cancelReconnect();
+        releasePushToTalk();
         serverConnection.close();
     }
 };
@@ -4660,34 +4686,38 @@ async function relayTest() {
     let pc2 = new RTCPeerConnection(conf);
     pc1.onicecandidate = e => {e.candidate && pc2.addIceCandidate(e.candidate);};
     pc2.onicecandidate = e => {e.candidate && pc1.addIceCandidate(e.candidate);};
+    let timer = null;
     try {
-        return await new Promise(async (resolve, reject) => {
-            let d1 = pc1.createDataChannel('loopbackTest');
-            d1.onopen = e => {
-                d1.send(Date.now().toString());
-            };
+        return await new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('timeout')), 5000);
+            (async () => {
+                let d1 = pc1.createDataChannel('loopbackTest');
+                d1.onopen = () => {
+                    d1.send(Date.now().toString());
+                };
 
-            let offer = await pc1.createOffer();
-            await pc1.setLocalDescription(offer);
-            await pc2.setRemoteDescription(pc1.localDescription);
-            let answer = await pc2.createAnswer();
-            await pc2.setLocalDescription(answer);
-            await pc1.setRemoteDescription(pc2.localDescription);
+                pc2.ondatachannel = e => {
+                    let d2 = e.channel;
+                    d2.onmessage = ev => {
+                        let t = parseInt(ev.data, 10);
+                        if(isNaN(t))
+                            reject(new Error('corrupt data'));
+                        else
+                            resolve(Date.now() - t);
+                    };
+                };
 
-            pc2.ondatachannel = e => {
-                let d2 = e.channel;
-                d2.onmessage = e => {
-                    let t = parseInt(e.data);
-                    if(isNaN(t))
-                        reject(new Error('corrupt data'));
-                    else
-                        resolve(Date.now() - t);
-                }
-            }
-
-            setTimeout(() => reject(new Error('timeout')), 5000);
-        })
+                let offer = await pc1.createOffer();
+                await pc1.setLocalDescription(offer);
+                await pc2.setRemoteDescription(pc1.localDescription);
+                let answer = await pc2.createAnswer();
+                await pc2.setLocalDescription(answer);
+                await pc1.setRemoteDescription(pc2.localDescription);
+            })().catch(reject);
+        });
     } finally {
+        if(timer !== null)
+            clearTimeout(timer);
         pc1.close();
         pc2.close();
     }
@@ -4930,10 +4960,17 @@ document.getElementById('test-camera').ontoggle = async function(e) {
         }
         try {
             await cameraTest.setMediaChoices();
+            if(!details.open)
+                return;
             cameraTest.reflectSettings();
             if(cameraTest.video.srcObject != null)
                 return;
             await cameraTest.setStream(true);
+            if(!details.open) {
+                await cameraTest.stopStream();
+                await cameraTest.setAnalyser();
+                return;
+            }
             await cameraTest.setAnalyser();
         } catch(e) {
             displayError(e);
@@ -4941,6 +4978,8 @@ document.getElementById('test-camera').ontoggle = async function(e) {
             await cameraTest.setAnalyser();
         }
     } else {
+        if(!cameraTest)
+            return;
         try {
             await cameraTest.stopStream();
             await cameraTest.setAnalyser();
@@ -5004,6 +5043,13 @@ document.getElementById('disconnectbutton').onclick = function(e) {
     if(lf) lf.removeAttribute('data-token-ready');
 };
 
+function releasePushToTalk() {
+    if(!pushToTalkActive)
+        return;
+    pushToTalkActive = false;
+    setLocalMute(true, false);
+}
+
 // Auto-pause video receiving in hidden tabs (keeps audio alive, saves egress bandwidth)
 document.addEventListener('visibilitychange', function() {
     if(hiddenTabTimer !== null) {
@@ -5011,6 +5057,7 @@ document.addEventListener('visibilitychange', function() {
         hiddenTabTimer = null;
     }
     if(document.hidden) {
+        releasePushToTalk();
         hiddenTabTimer = setTimeout(function() {
             hiddenTabTimer = null;
             if(!document.hidden || !serverConnection || !serverConnection.socket)
@@ -5025,6 +5072,11 @@ document.addEventListener('visibilitychange', function() {
         hiddenTabPaused = false;
         if(serverConnection && serverConnection.socket) {
             serverConnection.request(mapRequest(getSettings().request));
+            for(let id in serverConnection.down) {
+                let st = serverConnection.down[id];
+                if(st && st.userdata && st.userdata.requested)
+                    delete st.userdata.requested.low;
+            }
             reconsiderDownRate();
         }
     }
@@ -5047,7 +5099,6 @@ document.addEventListener('keydown', function(e) {
         return;
     if(!serverConnection || !serverConnection.socket)
         return;
-    let key = String(e.key || '').toLowerCase();
     if(e.code === 'Space') {
         if(e.repeat || pushToTalkActive) return;
         let cam = findUpMedia('camera');
@@ -5059,18 +5110,19 @@ document.addEventListener('keydown', function(e) {
         }
         return;
     }
-    switch(key) {
-    case 'm': {
+    // Use physical key codes so shortcuts work identically on Persian & English layouts
+    switch(e.code) {
+    case 'KeyM': {
         let mb = document.getElementById('mutebutton');
         if(mb && !mb.classList.contains('invisible')) { e.preventDefault(); mb.click(); }
         break;
     }
-    case 'v': {
+    case 'KeyV': {
         let vb = document.getElementById('webcambutton');
         if(vb && !vb.classList.contains('invisible')) { e.preventDefault(); vb.click(); }
         break;
     }
-    case 'h': {
+    case 'KeyH': {
         let hb = document.getElementById('raisehandbutton');
         if(hb && !hb.classList.contains('invisible')) { e.preventDefault(); hb.click(); }
         break;
@@ -5079,11 +5131,11 @@ document.addEventListener('keydown', function(e) {
 });
 
 document.addEventListener('keyup', function(e) {
-    if(e.code === 'Space' && pushToTalkActive) {
-        pushToTalkActive = false;
-        setLocalMute(true, false);
-    }
+    if(e.code === 'Space')
+        releasePushToTalk();
 });
+
+window.addEventListener('blur', releasePushToTalk);
 
 // Close message popover on outside click
 document.addEventListener('click', closeMessagePopover);

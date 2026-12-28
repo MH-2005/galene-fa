@@ -27,6 +27,8 @@
 
     let tool = 'pen';
     let drawing = false;
+    /** @type {number|null} */
+    let activePointerId = null;
     /** @type {any} */
     let activeStroke = null;
     let currentColor = '#1e293b';
@@ -167,8 +169,12 @@
             ctx.lineWidth = Math.max(12, pendingStroke.size * 4);
             ctx.beginPath();
             ctx.moveTo(pendingStroke.points[0][0], pendingStroke.points[0][1]);
-            for (let i = 1; i < pendingStroke.points.length; i++) {
-                ctx.lineTo(pendingStroke.points[i][0], pendingStroke.points[i][1]);
+            if (pendingStroke.points.length === 1) {
+                ctx.lineTo(pendingStroke.points[0][0] + 0.1, pendingStroke.points[0][1] + 0.1);
+            } else {
+                for (let i = 1; i < pendingStroke.points.length; i++) {
+                    ctx.lineTo(pendingStroke.points[i][0], pendingStroke.points[i][1]);
+                }
             }
             ctx.stroke();
             ctx.restore();
@@ -317,8 +323,11 @@
             return;
         }
         removeInlineTextInput();
+        if (drawing)
+            return;
         e.preventDefault();
         drawing = true;
+        activePointerId = e.pointerId;
         activeStroke = {
             type: 'stroke',
             tool: tool,
@@ -335,7 +344,7 @@
     }
 
     function onPointerMove(e) {
-        if (!drawing || !activeStroke)
+        if (!drawing || !activeStroke || (activePointerId !== null && e.pointerId !== activePointerId))
             return;
         e.preventDefault();
         const pt = getCanvasCoords(e);
@@ -349,13 +358,36 @@
         renderCurrentSlide(activeStroke);
     }
 
-    function onPointerUp() {
-        if (!drawing || !activeStroke)
+    function releaseCapture(pointerId) {
+        if (canvas && pointerId !== null && canvas.releasePointerCapture) {
+            try {
+                if (!canvas.hasPointerCapture || canvas.hasPointerCapture(pointerId))
+                    canvas.releasePointerCapture(pointerId);
+            } catch (err) {
+                // ignore
+            }
+        }
+    }
+
+    function onPointerUp(e) {
+        if (!drawing || !activeStroke || (activePointerId !== null && e && e.pointerId !== activePointerId))
             return;
+        releaseCapture(activePointerId);
         drawing = false;
+        activePointerId = null;
         const finished = activeStroke;
         activeStroke = null;
         pushCommand(finished);
+        renderCurrentSlide(null);
+    }
+
+    function onPointerCancel(e) {
+        if (!drawing || (activePointerId !== null && e && e.pointerId !== activePointerId))
+            return;
+        releaseCapture(activePointerId);
+        drawing = false;
+        activePointerId = null;
+        activeStroke = null;
         renderCurrentSlide(null);
     }
 
@@ -415,7 +447,9 @@
             const a = document.createElement('a');
             a.href = url;
             a.download = 'whiteboard-slide-' + (slideIndex + 1) + '.png';
+            document.body.appendChild(a);
             a.click();
+            document.body.removeChild(a);
             setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
         }, 'image/png');
     }
@@ -536,7 +570,7 @@
         canvas.addEventListener('pointerdown', onPointerDown);
         canvas.addEventListener('pointermove', onPointerMove);
         canvas.addEventListener('pointerup', onPointerUp);
-        canvas.addEventListener('pointercancel', onPointerUp);
+        canvas.addEventListener('pointercancel', onPointerCancel);
 
         document.querySelectorAll('[data-wb-tool]').forEach(function(btn) {
             btn.addEventListener('click', function() {

@@ -895,10 +895,9 @@ func (g *Group) Range(f func(c Client) bool) {
 }
 
 func kickall(g *Group, message string) {
-	g.Range(func(c Client) bool {
+	for _, c := range g.GetClients(nil) {
 		c.Kick("", nil, message)
-		return true
-	})
+	}
 }
 
 func Shutdown(message string) {
@@ -1052,6 +1051,8 @@ func GetConfiguration() (*Configuration, error) {
 		log.Printf("%v: field \"admin\" is obsolete, ignored", filename)
 		conf.Admin = nil
 	}
+	conf.modTime = fi.ModTime()
+	conf.fileSize = fi.Size()
 	configuration.configuration = &conf
 	return configuration.configuration, nil
 }

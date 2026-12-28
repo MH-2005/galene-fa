@@ -142,7 +142,7 @@ func (client *Client) Close() error {
 
 func (client *Client) Kick(id string, user *string, message string) error {
 	err := client.Close()
-	group.DelClient(client)
+	go group.DelClient(client)
 	return err
 }
 
@@ -213,6 +213,7 @@ type diskConn struct {
 	lastWarning   time.Time
 	originLocal   time.Time
 	originRemote  uint64
+	closing       bool
 }
 
 // called locked
@@ -243,6 +244,12 @@ func (conn *diskConn) open(extension string) error {
 
 // called locked
 func (conn *diskConn) close() []*diskTrack {
+	if conn.closing {
+		return nil
+	}
+	conn.closing = true
+	defer func() { conn.closing = false }()
+
 	conn.originLocal = time.Time{}
 	conn.originRemote = 0
 
@@ -250,7 +257,9 @@ func (conn *diskConn) close() []*diskTrack {
 	for _, t := range conn.tracks {
 		t.writeBuffered(true)
 		if t.writer != nil {
-			t.writer.Close()
+			if err := t.writer.Close(); err != nil {
+				log.Printf("diskwriter close: %v", err)
+			}
 			t.writer = nil
 		}
 		t.origin = none
@@ -445,6 +454,9 @@ func newDiskConn(client *Client, up conn.Up, remoteTracks []conn.UpTrack) (*disk
 	}
 	err := up.AddLocal(&conn)
 	if err != nil {
+		for _, t := range conn.tracks {
+			t.remote.DelLocal(t)
+		}
 		return nil, err
 	}
 

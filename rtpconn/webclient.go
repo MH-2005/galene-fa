@@ -100,16 +100,24 @@ func (c *webClient) Username() string {
 	return c.username
 }
 
+var recordMu sync.Mutex
+
 func (c *webClient) Init(username string, perms []string) {
+	c.mu.Lock()
 	c.username = username
-	c.permissions = perms
+	c.permissions = slices.Clone(perms)
+	c.mu.Unlock()
 }
 
 func (c *webClient) Permissions() []string {
-	return c.permissions
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.permissions)
 }
 
 func (c *webClient) Data() map[string]interface{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return maps.Clone(c.data)
 }
 
@@ -257,17 +265,12 @@ func delUpConn(c *webClient, id string, userId string, push bool) error {
 }
 
 func getDownConn(c *webClient, id string) *rtpDownConnection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.down == nil {
 		return nil
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	conn := c.down[id]
-	if conn == nil {
-		return nil
-	}
-	return conn
+	return c.down[id]
 }
 
 func getConn(c *webClient, id string) iceConnection {
@@ -1341,10 +1344,12 @@ func leaveGroup(c *webClient) {
 	}
 
 	group.DelClient(c)
+	c.mu.Lock()
 	c.permissions = nil
 	c.data = nil
 	c.requested = make(map[string][]string)
 	c.group = nil
+	c.mu.Unlock()
 }
 
 func closeDownConn(c *webClient, id string, message string) error {
@@ -1421,7 +1426,9 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				"cannot join multiple groups",
 			)
 		}
-		c.data = m.Data
+		c.mu.Lock()
+		c.data = maps.Clone(m.Data)
+		c.mu.Unlock()
 		g, err := group.AddClient(m.Group, c,
 			group.ClientCredentials{
 				Username: m.Username,
@@ -1460,10 +1467,13 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				Value:    s,
 			})
 		}
+		c.group = g
 		if redirect := g.Description().Redirect; redirect != "" {
 			// We normally redirect at the HTTP level, but the group
 			// description could have been edited in the meantime.
 			username := c.username
+			group.DelClient(c)
+			c.group = nil
 			return c.write(clientMessage{
 				Type:     "joined",
 				Kind:     "redirect",
@@ -1472,7 +1482,6 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				Value:    redirect,
 			})
 		}
-		c.group = g
 	case "request":
 		requested, err := parseRequested(m.Request)
 		if err != nil {
@@ -1691,17 +1700,19 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			}
 			g.SetLocked(m.Kind == "lock", message)
 		case "record":
-			if !slices.Contains(c.permissions, "record") {
+			if !slices.Contains(c.Permissions(), "record") {
 				return c.error(group.UserError("not authorised"))
 			}
+			recordMu.Lock()
 			for _, cc := range g.GetClients(c) {
-				_, ok := cc.(*diskwriter.Client)
-				if ok {
+				if _, ok := cc.(*diskwriter.Client); ok {
+					recordMu.Unlock()
 					return c.error(group.UserError("already recording"))
 				}
 			}
 			disk, err := diskwriter.New(g)
 			if err != nil {
+				recordMu.Unlock()
 				return c.error(err)
 			}
 			_, err = group.AddClient(g.Name(), disk,
@@ -1709,6 +1720,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 					System: true,
 				},
 			)
+			recordMu.Unlock()
 			if err != nil {
 				disk.Close()
 				return c.error(err)
@@ -1852,6 +1864,9 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			if err != nil {
 				return terror("error", err.Error())
 			}
+			if old.Group != c.group.Name() {
+				return terror("not-authorised", "not authorised")
+			}
 			t := old.Clone()
 			if tok.Expires != nil {
 				t.Expires = tok.Expires
@@ -1974,6 +1989,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 					"Bad value in setdata",
 				))
 			}
+			c.mu.Lock()
 			if c.data == nil {
 				c.data = make(map[string]interface{})
 			}
@@ -1986,8 +2002,9 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			}
 			id := c.Id()
 			user := c.Username()
-			perms := c.Permissions()
-			data = c.Data()
+			perms := slices.Clone(c.permissions)
+			data = maps.Clone(c.data)
+			c.mu.Unlock()
 			go func(clients []group.Client) {
 				for _, cc := range clients {
 					cc.PushClient(

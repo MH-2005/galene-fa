@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -134,6 +135,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		rateKey := "setup:" + clientIP(r)
+		if ok, retry := m.checkRateLimit(rateKey); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeErr(w, http.StatusTooManyRequests, "تعداد تلاش‌ها زیاد است. لطفاً کمی صبر کنید.")
+			return
+		}
 		var req struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
@@ -153,6 +160,7 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		m.clearLoginFailures(rateKey)
 		s, err := m.createSession(strings.TrimSpace(req.Username))
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "خطا در ایجاد نشست.")
@@ -242,6 +250,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		rateKey := "pw:" + clientIP(r)
+		if ok, retry := m.checkRateLimit(rateKey); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeErr(w, http.StatusTooManyRequests, "تعداد تلاش‌های ناموفق زیاد است. لطفاً کمی صبر کنید.")
+			return
+		}
 		var req struct {
 			CurrentPassword string `json:"currentPassword"`
 			NewPassword     string `json:"newPassword"`
@@ -249,8 +263,8 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if len(req.NewPassword) < 8 {
-			writeErr(w, http.StatusBadRequest, "رمز جدید باید حداقل ۸ کاراکتر باشد.")
+		if err := ValidatePassword(req.NewPassword, 8); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		m.mu.Lock()
@@ -260,6 +274,7 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "رمز عبور فعلی نادرست است.")
 			return
 		}
+		m.clearLoginFailures(rateKey)
 		hashed, err := hashPassword(req.NewPassword, bcryptCostAdmin)
 		if err != nil {
 			m.mu.Unlock()
@@ -437,7 +452,11 @@ func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, re
 			writeErr(w, http.StatusNotFound, ErrNotFound.Error())
 			return
 		}
-		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(filename, `"`, "")+`"`)
+		cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+		if cd == "" {
+			cd = `attachment; filename="recording"`
+		}
+		w.Header().Set("Content-Disposition", cd)
 		http.ServeFile(w, r, target)
 	case http.MethodDelete:
 		if err := m.DeleteRecording(slug, filename); err != nil {
@@ -623,7 +642,11 @@ func (m *Manager) handleClassItem(w http.ResponseWriter, r *http.Request, rest s
 				IncludeOps bool   `json:"includeOps"`
 				Message    string `json:"message"`
 			}
-			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdminBody)).Decode(&req)
+			if r.Body != nil && r.ContentLength != 0 {
+				if !decodeJSON(w, r, &req) {
+					return
+				}
+			}
 			if err := m.CloseClass(slug, req.IncludeOps, req.Message); err != nil {
 				writeDomainErr(w, err)
 				return

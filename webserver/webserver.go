@@ -113,7 +113,14 @@ func Serve(address string, dataDir string) error {
 	return nil
 }
 
-func cspHeader(w http.ResponseWriter, connect string) {
+func isHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return r.TLS != nil || (isLoopbackPeer(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+}
+
+func cspHeader(w http.ResponseWriter, r *http.Request, connect string) {
 	c := "connect-src ws: wss: 'self'; "
 	if connect != "" {
 		c = "connect-src " + connect + " ws: wss: 'self'; "
@@ -130,8 +137,8 @@ func cspHeader(w http.ResponseWriter, connect string) {
 	// Mitigate clickjacking
 	w.Header().Add("X-Frame-Options", "DENY")
 
-	// Enforce HTTPS on TLS deployments (skip on local -insecure HTTP)
-	if !Insecure {
+	// Enforce HTTPS on TLS or loopback HTTPS reverse-proxy deployments
+	if !Insecure || isHTTPSRequest(r) {
 		w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}
 }
@@ -217,6 +224,10 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 		g.Header().Add("Vary", "Accept-Encoding")
 		g.Header().Set("Content-Encoding", "gzip")
 		g.Header().Del("Content-Length")
+		// Convert strong ETag to weak ETag per RFC 9110 for transformed representation
+		if et := g.Header().Get("ETag"); et != "" && !strings.HasPrefix(et, "W/") {
+			g.Header().Set("ETag", "W/"+et)
+		}
 	}
 	g.ResponseWriter.WriteHeader(code)
 }
@@ -258,17 +269,52 @@ func isCompressibleExt(name string) bool {
 	}
 }
 
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		enc := strings.ToLower(strings.TrimSpace(fields[0]))
+		if enc != "gzip" {
+			continue
+		}
+		q := 1.0
+		for _, param := range fields[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+				var parsed float64
+				if _, err := fmt.Sscanf(strings.TrimSpace(kv[1]), "%f", &parsed); err == nil {
+					q = parsed
+				}
+			}
+		}
+		return q > 0
+	}
+	return false
+}
+
 func serveCompressedContent(w http.ResponseWriter, r *http.Request, name string, modTime time.Time, rs io.ReadSeeker) {
 	if r.Method == http.MethodGet &&
 		r.Header.Get("Range") == "" &&
 		isCompressibleExt(name) &&
-		strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		gw := &gzipResponseWriter{ResponseWriter: w}
-		defer gw.Close()
-		http.ServeContent(gw, r, name, modTime, rs)
-		return
+		acceptsGzip(r) {
+		size, err := rs.Seek(0, io.SeekEnd)
+		_, _ = rs.Seek(0, io.SeekStart)
+		if err == nil && size > 0 {
+			gw := &gzipResponseWriter{ResponseWriter: w}
+			defer gw.Close()
+			http.ServeContent(gw, r, name, modTime, rs)
+			return
+		}
 	}
 	http.ServeContent(w, r, name, modTime, rs)
+}
+
+func isLoopbackPeer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func redirect(w http.ResponseWriter, r *http.Request) bool {
@@ -282,9 +328,10 @@ func redirect(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	u := url.URL{
-		Scheme: "https",
-		Host:   conf.CanonicalHost,
-		Path:   r.URL.Path,
+		Scheme:   "https",
+		Host:     conf.CanonicalHost,
+		Path:     r.URL.Path,
+		RawQuery: r.URL.RawQuery,
 	}
 	http.Redirect(w, r, u.String(), http.StatusMovedPermanently)
 	return true
@@ -319,7 +366,7 @@ func (fh *fileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cspHeader(w, "")
+	cspHeader(w, r, "")
 	if !strings.HasPrefix(r.URL.Path, "/") {
 		http.Error(w,
 			"internal server error", http.StatusInternalServerError)
@@ -478,8 +525,11 @@ func groupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Path != "/group/"+name+"/" {
-		http.Redirect(w, r, "/group/"+name+"/",
-			http.StatusPermanentRedirect)
+		target := "/group/" + name + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 		return
 	}
 
@@ -489,7 +539,7 @@ func groupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status := g.Status(false, nil)
-	cspHeader(w, status.AuthServer)
+	cspHeader(w, r, status.AuthServer)
 	serveFile(w, r, staticRoot, "galene.html")
 }
 
@@ -507,7 +557,11 @@ func baseURL(r *http.Request) (*url.URL, error) {
 	}
 	scheme := "https"
 	if r.TLS == nil {
-		scheme = "http"
+		if isHTTPSRequest(r) {
+			scheme = "https"
+		} else {
+			scheme = "http"
+		}
 	}
 	host := r.Host
 	path := ""
@@ -633,8 +687,12 @@ func CheckOrigin(w http.ResponseWriter, r *http.Request, admin bool) bool {
 	origin := origins[0]
 
 	ok := false
+	reqScheme := "http"
+	if isHTTPSRequest(r) {
+		reqScheme = "https"
+	}
 	o, err := url.Parse(origin)
-	if err == nil && strings.EqualFold(o.Host, r.Host) {
+	if err == nil && strings.EqualFold(o.Host, r.Host) && strings.EqualFold(o.Scheme, reqScheme) {
 		ok = true
 	} else {
 		conf, err := group.GetConfiguration()
@@ -788,6 +846,10 @@ func handleGroupAction(w http.ResponseWriter, r *http.Request, group string) {
 		methodNotAllowed(w, "POST")
 		return
 	}
+	if !CheckOrigin(w, r, false) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 
 	err := r.ParseForm()
 	if err != nil {
@@ -895,7 +957,7 @@ func serveGroupRecordings(w http.ResponseWriter, r *http.Request, f *os.File, gr
 	}
 
 	fmt.Fprintf(w, "<!DOCTYPE html>\n<html><head>\n")
-	fmt.Fprintf(w, "<title>Recordings for group %v</title>\n", group)
+	fmt.Fprintf(w, "<title>Recordings for group %v</title>\n", html.EscapeString(group))
 	fmt.Fprintf(w, "<link rel=\"stylesheet\" type=\"text/css\" href=\"/common.css\"/>")
 	fmt.Fprintf(w, "</head><body>\n")
 
@@ -928,5 +990,7 @@ func Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	server.Shutdown(ctx)
+	// Allow brief grace window for WebSocket leave/attendance hooks to complete
+	time.Sleep(150 * time.Millisecond)
 	server = nil
 }

@@ -14,7 +14,14 @@ services:
       nofile:
         soft: 65536
         hard: 65536
+    # Named volumes automatically inherit UID/GID 1000 ownership from the image
+    # (avoids root-owned bind-mount permission denied errors on first Linux boot).
     volumes:
-      - ./groups:/app/groups
-      - ./data:/app/data
-      - ./recordings:/app/recordings
+      - fastroom-groups:/app/groups
+      - fastroom-data:/app/data
+      - fastroom-recordings:/app/recordings
+
+volumes:
+  fastroom-groups:
+  fastroom-data:
+  fastroom-recordings:

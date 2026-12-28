@@ -66,6 +66,8 @@ function Filter(stream, definition) {
     this.captureStream = this.canvas.captureStream(0);
     /** @type {boolean} */
     this.busy = false;
+    /** @type {boolean} */
+    this.stopped = false;
 }
 
 Filter.prototype.start = async function() {
@@ -84,11 +86,19 @@ Filter.prototype.start = async function() {
         if(t.kind !== 'video')
             this.outputStream.addTrack(t);
     });
+    this.stopped = false;
     this.video.srcObject = this.inputStream;
     this.video.muted = true;
     this.video.play();
     if(this.definition.init)
         await this.definition.init.call(this);
+    if(this.stopped) {
+        this.captureStream.getTracks().forEach(t => t.stop());
+        this.video.srcObject = null;
+        if(this.definition.cleanup)
+            await this.definition.cleanup.call(this);
+        return;
+    }
     this.timer = setInterval(() => this.draw(), 1000 / this.frameRate);
 }
 
@@ -141,9 +151,14 @@ Filter.prototype.draw = async function() {
 };
 
 Filter.prototype.stop = async function() {
-    if(!this.timer)
+    this.stopped = true;
+    if(!this.timer) {
+        this.captureStream.getTracks().forEach(t => t.stop());
+        this.video.srcObject = null;
         return;
-    this.captureStream.getTracks()[0].stop();
+    }
+    this.captureStream.getTracks().forEach(t => t.stop());
+    this.video.srcObject = null;
     clearInterval(this.timer);
     this.timer = null;
     if(this.definition.cleanup)

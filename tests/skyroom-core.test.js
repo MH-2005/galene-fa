@@ -84,7 +84,7 @@ test('core: isRecordingActive and countAttendees exclude system RECORDING client
     assert.equal(core.countAttendees(users), 2);
 });
 
-test('core: compareUsers enforces Skyroom role order and FIFO raised-hand queue', () => {
+test('core: compareUsers enforces role order and FIFO raised-hand queue', () => {
     const users = [
         { id: 'g2', username: 'بهرام', permissions: ['message'], data: {}, raisedAt: 0 },
         { id: 'g1', username: 'آرش', permissions: ['message'], data: {}, raisedAt: 0 },
@@ -181,7 +181,7 @@ test('core: reconnect policy and exponential backoff', () => {
     }), false);
 });
 
-test('core: resolveMediaPreset returns 200-user safe capped presets', () => {
+test('core: resolveMediaPreset returns balanced capped presets', () => {
     const low = core.resolveMediaPreset('low');
     assert.deepEqual(plain(low.resolution), [854, 480]);
     assert.equal(low.send, 'low');

@@ -135,12 +135,17 @@ func (m *Manager) FlushAttendance() error {
 	return nil
 }
 
+func attKey(groupName, clientID string) string {
+	return groupName + "\x00" + clientID
+}
+
 // RecordClientEvent logs non-system join/leave transitions for attendance reports.
 // Never performs synchronous disk I/O; background flusher persists every 12s and on shutdown.
 func (m *Manager) RecordClientEvent(kind, groupName, clientID, username string, permissions []string) {
 	if slices.Contains(permissions, "system") || clientID == "" {
 		return
 	}
+	key := attKey(groupName, clientID)
 	now := time.Now().UTC()
 	m.attMu.Lock()
 	defer m.attMu.Unlock()
@@ -158,23 +163,29 @@ func (m *Manager) RecordClientEvent(kind, groupName, clientID, username string, 
 			JoinedAt: now,
 			Active:   true,
 		}
-		m.attendanceActive[clientID] = rec
+		m.attendanceActive[key] = rec
 		m.attendance = append(m.attendance, rec)
+		// Evict oldest inactive record only, preserving active sessions
 		if len(m.attendance) > maxAttendanceRecords {
-			m.attendance = m.attendance[len(m.attendance)-maxAttendanceRecords:]
+			for i := 0; i < len(m.attendance); i++ {
+				if !m.attendance[i].Active {
+					m.attendance = append(m.attendance[:i], m.attendance[i+1:]...)
+					break
+				}
+			}
 		}
 	case "leave":
-		activeRec, ok := m.attendanceActive[clientID]
+		activeRec, ok := m.attendanceActive[key]
 		if !ok {
 			return
 		}
-		delete(m.attendanceActive, clientID)
+		delete(m.attendanceActive, key)
 		dur := int64(now.Sub(activeRec.JoinedAt).Seconds())
 		if dur < 0 {
 			dur = 0
 		}
 		for i := len(m.attendance) - 1; i >= 0; i-- {
-			if m.attendance[i].ClientID == clientID && m.attendance[i].Active {
+			if m.attendance[i].ClientID == clientID && m.attendance[i].Group == groupName && m.attendance[i].Active {
 				m.attendance[i].Active = false
 				t := now
 				m.attendance[i].LeftAt = &t

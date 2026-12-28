@@ -7,8 +7,8 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /fastroom .
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
- && addgroup -S fastroom \
- && adduser -S -G fastroom fastroom
+ && addgroup -g 1000 -S fastroom \
+ && adduser -u 1000 -S -G fastroom fastroom
 WORKDIR /app
 COPY --from=build /fastroom /app/fastroom
 COPY static /app/static

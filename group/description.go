@@ -296,8 +296,11 @@ func descriptionUnchanged(name string, desc *Description) bool {
 func GetDescription(name string) (*Description, error) {
 	g := Get(name)
 	if g != nil {
-		if descriptionUnchanged(name, g.description) {
-			return g.description, nil
+		g.mu.Lock()
+		desc := g.description
+		g.mu.Unlock()
+		if descriptionUnchanged(name, desc) {
+			return desc, nil
 		}
 	}
 

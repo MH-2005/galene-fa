@@ -23,9 +23,11 @@ test('ux: galene.js adds keyboard shortcuts M/V/H and Space push-to-talk ignorin
     assert.match(js, /function isEditableTarget/);
     assert.match(js, /pushToTalkActive/);
     assert.match(js, /e\.code === 'Space'/);
-    assert.match(js, /case 'm':/);
-    assert.match(js, /case 'v':/);
-    assert.match(js, /case 'h':/);
+    assert.match(js, /case 'KeyM':/);
+    assert.match(js, /case 'KeyV':/);
+    assert.match(js, /case 'KeyH':/);
+    assert.match(js, /function releasePushToTalk/);
+    assert.match(js, /window\.addEventListener\('blur', releasePushToTalk\)/);
 });
 
 test('ux: galene.js uses IntersectionObserver to downshift offscreen camera tiles', () => {

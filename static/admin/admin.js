@@ -122,6 +122,49 @@
         return data;
     }
 
+    async function downloadAuthenticated(url, fallbackName) {
+        try {
+            const resp = await fetch(url, { credentials: 'same-origin' });
+            if (resp.status === 401) {
+                STATE.authenticated = false;
+                STATE.csrfToken = '';
+                stopPolling();
+                renderAuthView();
+                showToast('نشست شما منقضی شده است. لطفاً دوباره وارد شوید.', 'error');
+                return;
+            }
+            if (!resp.ok) {
+                let errMsg = 'خطای دانلود (' + resp.status + ')';
+                try {
+                    const data = await resp.json();
+                    if (data && data.error) errMsg = data.error;
+                } catch (e) { /* non-JSON error */ }
+                showToast(errMsg, 'error');
+                return;
+            }
+            const blob = await resp.blob();
+            let filename = fallbackName || 'download';
+            const cd = resp.headers.get('Content-Disposition') || '';
+            const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+            const asciiMatch = /filename="?([^";]+)"?/i.exec(cd);
+            if (utfMatch && utfMatch[1]) {
+                try { filename = decodeURIComponent(utfMatch[1]); } catch (e) { /* keep fallback */ }
+            } else if (asciiMatch && asciiMatch[1]) {
+                filename = asciiMatch[1];
+            }
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = objUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(objUrl); }, 1000);
+        } catch (err) {
+            showToast(err.message || 'خطا در دانلود فایل', 'error');
+        }
+    }
+
     async function copyText(text, successMsg) {
         try {
             await navigator.clipboard.writeText(text);
@@ -160,9 +203,38 @@
     // ------------------------------------------------------------------
     // Auth & Setup Views
     // ------------------------------------------------------------------
+    function showBootstrapError(msg) {
+        $('auth-view').classList.remove('invisible');
+        $('admin-app').classList.add('invisible');
+        $('auth-form').classList.add('invisible');
+        $('auth-title').textContent = 'عدم امکان اتصال به سرور مدیریت';
+        $('auth-subtitle').textContent = 'لطفاً وضعیت سرویس را بررسی کرده و دوباره تلاش کنید.';
+        const errEl = $('auth-error');
+        errEl.textContent = msg || 'خطا در دریافت وضعیت پنل مدیریت';
+        errEl.classList.remove('invisible');
+        let retry = $('auth-retry-btn');
+        if (!retry) {
+            retry = document.createElement('button');
+            retry.id = 'auth-retry-btn';
+            retry.type = 'button';
+            retry.className = 'btn btn-primary btn-large';
+            retry.textContent = 'تلاش مجدد';
+            retry.addEventListener('click', function() {
+                retry.classList.add('invisible');
+                $('auth-form').classList.remove('invisible');
+                bootstrap();
+            });
+            $('auth-form').parentElement.appendChild(retry);
+        }
+        retry.classList.remove('invisible');
+    }
+
     function renderAuthView() {
         $('auth-view').classList.remove('invisible');
         $('admin-app').classList.add('invisible');
+        $('auth-form').classList.remove('invisible');
+        const retry = $('auth-retry-btn');
+        if (retry) retry.classList.add('invisible');
         const setupMode = !STATE.initialized;
         $('auth-title').textContent = setupMode ? 'راه‌اندازی اولیه حساب مدیر کل' : 'ورود به پنل مدیریت';
         $('auth-subtitle').textContent = setupMode
@@ -196,8 +268,7 @@
             else
                 renderAuthView();
         } catch (err) {
-            showToast(err.message, 'error');
-            renderAuthView();
+            showBootstrapError(err.message);
         }
     }
 
@@ -864,6 +935,10 @@
                 const dl = document.createElement('a');
                 dl.href = '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename);
                 dl.className = 'btn btn-sm btn-primary';
+                dl.addEventListener('click', function(ev) {
+                    ev.preventDefault();
+                    downloadAuthenticated(dl.href, it.filename);
+                });
                 dl.appendChild(makeIcon('icon-download'));
                 const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
                 acts.appendChild(dl);
@@ -1028,11 +1103,17 @@
             e.preventDefault();
             const checked = document.querySelector('input[name="cls-access"]:checked');
             const slug = $('cls-slug').value.trim();
+            const maxRaw = $('cls-max').value.trim();
+            const parsedMax = parseInt(maxRaw, 10);
+            if (maxRaw === '' || isNaN(parsedMax) || parsedMax < 0) {
+                showToast('سقف ظرفیت کلاس نامعتبر است (عدد ۰ یا بیشتر وارد کنید).', 'error');
+                return;
+            }
             const payload = {
                 slug: slug,
                 displayName: $('cls-display').value.trim(),
                 description: $('cls-desc').value.trim(),
-                maxClients: parseInt($('cls-max').value, 10) || 0,
+                maxClients: parsedMax,
                 accessMode: checked ? checked.value : 'open',
                 guestPassword: $('cls-guest-pw').value,
                 guestChat: $('cls-guest-chat').checked,
@@ -1102,11 +1183,22 @@
         $('open-bulk-btn').addEventListener('click', openBulkModal);
         $('bulk-modal-close').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         $('bulk-modal-cancel').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
+        function resetBulkPreview() {
+            $('bulk-summary').textContent = '';
+            $('bulk-preview-wrap').classList.add('invisible');
+            $('bulk-preview-tbody').replaceChildren();
+            $('bulk-commit-btn').disabled = true;
+        }
+        $('bulk-csv').addEventListener('input', resetBulkPreview);
         $('bulk-file').addEventListener('change', function() {
+            resetBulkPreview();
             const f = $('bulk-file').files && $('bulk-file').files[0];
             if (!f) return;
             const reader = new FileReader();
-            reader.onload = function() { $('bulk-csv').value = String(reader.result || ''); };
+            reader.onload = function() {
+                $('bulk-csv').value = String(reader.result || '');
+                resetBulkPreview();
+            };
             reader.readAsText(f, 'UTF-8');
         });
         $('bulk-preview-btn').addEventListener('click', async function() {
@@ -1157,6 +1249,10 @@
         $('att-search').addEventListener('input', function() {
             if (attDeb) clearTimeout(attDeb);
             attDeb = setTimeout(loadAttendance, 150);
+        });
+        $('att-export-btn').addEventListener('click', function(ev) {
+            ev.preventDefault();
+            downloadAuthenticated($('att-export-btn').href, 'attendance.csv');
         });
         $('att-group-filter').addEventListener('change', loadAttendance);
         $('att-clear-btn').addEventListener('click', async function() {
@@ -1214,15 +1310,21 @@
         $('settings-form').addEventListener('submit', async function(e) {
             e.preventDefault();
             try {
-                const parsedMax = parseInt($('set-global-max').value, 10);
-                const parsedPub = parseInt($('set-pub-limit').value, 10);
-                if (isNaN(parsedMax) || parsedMax < 0) {
+                const maxRaw = $('set-global-max').value.trim();
+                const pubRaw = $('set-pub-limit').value.trim();
+                const parsedMax = parseInt(maxRaw, 10);
+                const parsedPub = parseInt(pubRaw, 10);
+                if (maxRaw === '' || isNaN(parsedMax) || parsedMax < 0) {
                     showToast('سقف کل کاربران نامعتبر است.', 'error');
+                    return;
+                }
+                if (pubRaw === '' || isNaN(parsedPub) || parsedPub < 1) {
+                    showToast('حد هشدار استریم‌های هم‌زمان نامعتبر است (حداقل ۱).', 'error');
                     return;
                 }
                 const saved = await api('PUT', '/admin/api/settings', {
                     globalMaxClients: parsedMax,
-                    safePublisherLimit: isNaN(parsedPub) || parsedPub < 1 ? 4 : parsedPub,
+                    safePublisherLimit: parsedPub,
                     publicBaseURL: $('set-base-url').value.trim(),
                     branding: {
                         brandName: $('brand-name').value.trim(),

@@ -1,4 +1,4 @@
-/* Skyroom-Clone (اسکای‌روم) RTL Multi-Panel Workspace Styles
+/* FastRoom RTL Multi-Panel Workspace Styles
  * Pure Vanilla CSS — CSS Variables, Grid & Flexbox, zero build tools.
  * CSP-safe: no inline styles or data: image URIs required.
  */
@@ -119,7 +119,7 @@ body.galene {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--primary), #14b8a6);
+    background: linear-gradient(135deg, var(--primary), var(--primary-hover));
     color: #fff;
     flex-shrink: 0;
     box-shadow: var(--shadow-sm);
@@ -695,7 +695,7 @@ body.galene {
     flex-shrink: 0;
 }
 
-/* Exact Skyroom Role Coloring */
+/* Role Coloring */
 .role-admin .sr-user-avatar {
     background: var(--role-admin-soft);
     color: var(--role-admin);
@@ -1429,7 +1429,7 @@ body.galene {
 }
 
 /* =========================================================
- * Two-Tab Skyroom Entry / Login Page
+ * Two-Tab Entry / Login Page
  * ========================================================= */
 .sr-login-overlay {
     position: fixed;
@@ -1439,8 +1439,8 @@ body.galene {
     justify-content: center;
     padding: 1.25rem;
     background:
-        radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.16), transparent 45%),
-        radial-gradient(circle at 80% 80%, rgba(14, 165, 233, 0.14), transparent 45%),
+        radial-gradient(circle at 20% 20%, var(--primary-soft), transparent 45%),
+        radial-gradient(circle at 80% 80%, var(--role-op-soft), transparent 45%),
         var(--bg-canvas);
     overflow-y: auto;
     z-index: var(--z-login);
@@ -1475,7 +1475,7 @@ body.galene {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--primary), #14b8a6);
+    background: linear-gradient(135deg, var(--primary), var(--primary-hover));
     color: #fff;
     box-shadow: 0 8px 24px var(--primary-soft);
 }
@@ -1723,7 +1723,7 @@ body.galene {
     accent-color: var(--primary);
 }
 
-/* 200-User Video Quality Preset Cards */
+/* Video Quality Preset Cards */
 .sr-preset-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

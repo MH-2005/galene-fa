@@ -18,8 +18,9 @@ const (
 	sessionTTL        = 8 * time.Hour
 	maxSessions       = 64
 
-	rateWindow  = 60 * time.Second
-	maxFailures = 5
+	rateWindow     = 60 * time.Second
+	maxFailures    = 5
+	maxAttemptKeys = 4096
 )
 
 type session struct {
@@ -98,22 +99,37 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// checkRateLimit atomically reserves one attempt slot so concurrent bursts
+// cannot bypass maxFailures while bcrypt runs. Call clearLoginFailures on success.
 func (m *Manager) checkRateLimit(ip string) (bool, int) {
 	now := time.Now()
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
 
-	// Prune expired buckets opportunistically when map grows
-	if len(m.attempts) > 256 {
+	if len(m.attempts) >= maxAttemptKeys {
 		for k, v := range m.attempts {
 			if now.After(v.resetAt) {
 				delete(m.attempts, k)
+			}
+		}
+		if len(m.attempts) >= maxAttemptKeys {
+			var oldestKey string
+			var oldestReset time.Time
+			for k, v := range m.attempts {
+				if oldestKey == "" || v.resetAt.Before(oldestReset) {
+					oldestKey = k
+					oldestReset = v.resetAt
+				}
+			}
+			if oldestKey != "" {
+				delete(m.attempts, oldestKey)
 			}
 		}
 	}
 
 	w, ok := m.attempts[ip]
 	if !ok || now.After(w.resetAt) {
+		m.attempts[ip] = &attemptWindow{fails: 1, resetAt: now.Add(rateWindow)}
 		return true, 0
 	}
 	if w.fails >= maxFailures {
@@ -123,19 +139,13 @@ func (m *Manager) checkRateLimit(ip string) (bool, int) {
 		}
 		return false, secs
 	}
+	w.fails++
 	return true, 0
 }
 
 func (m *Manager) recordLoginFailure(ip string) {
-	now := time.Now()
-	m.authMu.Lock()
-	defer m.authMu.Unlock()
-	w, ok := m.attempts[ip]
-	if !ok || now.After(w.resetAt) {
-		m.attempts[ip] = &attemptWindow{fails: 1, resetAt: now.Add(rateWindow)}
-		return
-	}
-	w.fails++
+	// Attempt slot is already reserved atomically in checkRateLimit.
+	_ = ip
 }
 
 func (m *Manager) clearLoginFailures(ip string) {
