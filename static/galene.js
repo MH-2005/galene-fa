@@ -54,6 +54,13 @@ let prevStatsSnapshot = null;
 let desiredCamAudio = false;
 let desiredCamVideo = false;
 let activeAudioCtx = null;
+let hiddenTabPaused = false;
+let hiddenTabTimer = null;
+let pushToTalkActive = false;
+/** @type {IntersectionObserver|null} */
+let peerVisibilityObserver = null;
+/** @type {Map<Element, string>} */
+let observedPeers = new Map();
 
 /**
  * Play a gentle two-note Web Audio chime when an operator grants presenting rights.
@@ -1946,6 +1953,8 @@ function reconsiderDownRate(id) {
     let low = false;
     if(old && ('force' in old)) {
         low = old.force;
+    } else if(old && old.offscreen && c.label === 'camera' && c.localId !== pinnedLocalId) {
+        low = true;
     } else {
         let media = /** @type {HTMLVideoElement} */
             (document.getElementById('media-' + c.localId));
@@ -2271,6 +2280,28 @@ function registerControlHandlers(localId, media, container) {
             fs.classList.add('invisible');
         }
     }
+
+    if(!c.up && c.label === 'camera' && typeof IntersectionObserver !== 'undefined') {
+        if(!peerVisibilityObserver) {
+            peerVisibilityObserver = new IntersectionObserver(function(entries) {
+                entries.forEach(function(entry) {
+                    let lid = observedPeers.get(entry.target);
+                    if(!lid || !serverConnection) return;
+                    let st = serverConnection.down[lid];
+                    if(!st) return;
+                    if(!st.userdata.requested)
+                        st.userdata.requested = {};
+                    let isOff = !entry.isIntersecting;
+                    if(!!st.userdata.requested.offscreen !== isOff) {
+                        st.userdata.requested.offscreen = isOff;
+                        reconsiderDownRate(lid);
+                    }
+                });
+            }, { rootMargin: '120px', threshold: 0.01 });
+        }
+        observedPeers.set(container, c.localId);
+        peerVisibilityObserver.observe(container);
+    }
 }
 
 /**
@@ -2280,6 +2311,11 @@ function delMedia(localId) {
     let peer = document.getElementById('peer-' + localId);
     if(!peer)
         return;
+
+    if(peerVisibilityObserver && observedPeers.has(peer)) {
+        peerVisibilityObserver.unobserve(peer);
+        observedPeers.delete(peer);
+    }
 
     let media = /** @type{HTMLVideoElement} */
         (document.getElementById('media-' + localId));
@@ -4958,9 +4994,96 @@ document.getElementById('disconnectbutton').onclick = function(e) {
         let tabs = document.querySelector('.sr-tabs');
         if(tabs) tabs.classList.remove('invisible');
     }
+    if(hiddenTabTimer !== null) {
+        clearTimeout(hiddenTabTimer);
+        hiddenTabTimer = null;
+    }
+    hiddenTabPaused = false;
+    pushToTalkActive = false;
     let lf = document.getElementById('loginform');
     if(lf) lf.removeAttribute('data-token-ready');
 };
+
+// Auto-pause video receiving in hidden tabs (keeps audio alive, saves egress bandwidth)
+document.addEventListener('visibilitychange', function() {
+    if(hiddenTabTimer !== null) {
+        clearTimeout(hiddenTabTimer);
+        hiddenTabTimer = null;
+    }
+    if(document.hidden) {
+        hiddenTabTimer = setTimeout(function() {
+            hiddenTabTimer = null;
+            if(!document.hidden || !serverConnection || !serverConnection.socket)
+                return;
+            let req = getSettings().request;
+            if(req === '' || req === 'audio')
+                return;
+            serverConnection.request({'': ['audio']});
+            hiddenTabPaused = true;
+        }, 3000);
+    } else if(hiddenTabPaused) {
+        hiddenTabPaused = false;
+        if(serverConnection && serverConnection.socket) {
+            serverConnection.request(mapRequest(getSettings().request));
+            reconsiderDownRate();
+        }
+    }
+});
+
+/**
+ * Return true when keyboard focus is inside a text-entry control.
+ * @param {EventTarget|null} target
+ * @returns {boolean}
+ */
+function isEditableTarget(target) {
+    if(!(target instanceof HTMLElement))
+        return false;
+    let tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+document.addEventListener('keydown', function(e) {
+    if(e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target))
+        return;
+    if(!serverConnection || !serverConnection.socket)
+        return;
+    let key = String(e.key || '').toLowerCase();
+    if(e.code === 'Space') {
+        if(e.repeat || pushToTalkActive) return;
+        let cam = findUpMedia('camera');
+        let hasAudio = !!(cam && cam.stream && cam.stream.getAudioTracks().length > 0);
+        if(hasAudio && getSettings().localMute) {
+            e.preventDefault();
+            pushToTalkActive = true;
+            setLocalMute(false, false);
+        }
+        return;
+    }
+    switch(key) {
+    case 'm': {
+        let mb = document.getElementById('mutebutton');
+        if(mb && !mb.classList.contains('invisible')) { e.preventDefault(); mb.click(); }
+        break;
+    }
+    case 'v': {
+        let vb = document.getElementById('webcambutton');
+        if(vb && !vb.classList.contains('invisible')) { e.preventDefault(); vb.click(); }
+        break;
+    }
+    case 'h': {
+        let hb = document.getElementById('raisehandbutton');
+        if(hb && !hb.classList.contains('invisible')) { e.preventDefault(); hb.click(); }
+        break;
+    }
+    }
+});
+
+document.addEventListener('keyup', function(e) {
+    if(e.code === 'Space' && pushToTalkActive) {
+        pushToTalkActive = false;
+        setLocalMute(true, false);
+    }
+});
 
 // Close message popover on outside click
 document.addEventListener('click', closeMessagePopover);

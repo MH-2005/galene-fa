@@ -125,13 +125,13 @@
           </button>
 
           <!-- Mic Toggle (op & present) -->
-          <button id="mutebutton" type="button" class="sr-tool-btn invisible" title="میکروفون">
+          <button id="mutebutton" type="button" class="sr-tool-btn invisible" title="میکروفون (M / نگه‌داشتن Space)">
             <svg class="icon" aria-hidden="true"><use id="mute-icon" href="/icons.svg#icon-mic-off"></use></svg>
             <span class="sr-tool-label">میکروفون</span>
           </button>
 
           <!-- Webcam Toggle (op & present) -->
-          <button id="webcambutton" type="button" class="sr-tool-btn invisible" title="وبکم">
+          <button id="webcambutton" type="button" class="sr-tool-btn invisible" title="وبکم (V)">
             <svg class="icon" aria-hidden="true"><use id="webcam-icon" href="/icons.svg#icon-video-off"></use></svg>
             <span class="sr-tool-label">وبکم</span>
           </button>
@@ -145,7 +145,7 @@
           <span class="sr-tool-sep" aria-hidden="true"></span>
 
           <!-- Raise Hand (prominent for guests & presenters) -->
-          <button id="raisehandbutton" type="button" class="sr-tool-btn" title="بالا بردن دست (درخواست صحبت)">
+          <button id="raisehandbutton" type="button" class="sr-tool-btn" title="بالا بردن دست (H)">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-hand"></use></svg>
             <span class="sr-tool-label">بالا بردن دست</span>
           </button>
@@ -484,7 +484,7 @@
         </form>
 
         <details id="test-camera" class="sr-test-details">
-          <summary>بررسی دوربین و میکروفون پیش از ورود</summary>
+          <summary>اتاق انتظار: بررسی دوربین و میکروفون پیش از ورود</summary>
           <div class="sr-test-grid">
             <div class="sr-field">
               <label for="test-videoselect">دوربین:</label>
@@ -500,6 +500,7 @@
             </div>
           </div>
           <video id="test-video" controls muted autoplay playsinline></video>
+          <span class="sr-meter-label">سطح صدای میکروفون:</span>
           <canvas id="test-fft" width="320" height="50"></canvas>
         </details>
       </section>

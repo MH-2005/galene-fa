@@ -1201,6 +1201,15 @@
             if (/^#[0-9a-fA-F]{6}$/.test($('brand-color-hex').value.trim()))
                 $('brand-color-picker').value = $('brand-color-hex').value.trim();
         });
+        document.querySelectorAll('[data-brand-preset]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                const hex = btn.getAttribute('data-brand-preset');
+                if (hex) {
+                    $('brand-color-hex').value = hex;
+                    $('brand-color-picker').value = hex;
+                }
+            });
+        });
 
         $('settings-form').addEventListener('submit', async function(e) {
             e.preventDefault();

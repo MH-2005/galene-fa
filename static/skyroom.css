@@ -1190,17 +1190,18 @@ body.galene {
     position: relative;
     border-radius: var(--radius-md);
     overflow: hidden;
-    background: #0f172a;
-    border: 2px solid rgba(51, 65, 85, 0.6);
+    background: #0b0e13;
+    border: 2px solid var(--border-subtle);
     display: flex;
     align-items: center;
     justify-content: center;
     min-height: 0;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .peer-active {
-    border-color: var(--success);
-    box-shadow: 0 0 0 2px var(--success-soft);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px var(--primary-soft), 0 0 18px var(--primary-soft);
 }
 
 .peer-hidden {
@@ -1588,6 +1589,13 @@ body.galene {
     display: grid;
     gap: 0.5rem;
     margin-bottom: 0.55rem;
+}
+
+.sr-meter-label {
+    display: block;
+    margin: 0.45rem 0 0.25rem;
+    font-size: 0.76rem;
+    color: var(--text-muted);
 }
 
 #test-video {
