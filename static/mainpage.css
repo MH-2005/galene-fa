@@ -3,7 +3,7 @@ body {
     flex-direction: column;
     min-height: 100vh;
     background:
-        radial-gradient(circle at 18% 18%, rgba(20, 184, 166, 0.14), transparent 44%),
+        radial-gradient(circle at 18% 18%, var(--primary-soft), transparent 44%),
         radial-gradient(circle at 82% 82%, rgba(56, 189, 248, 0.08), transparent 44%),
         var(--bg-canvas);
 }

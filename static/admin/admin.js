@@ -290,7 +290,11 @@
             if (pane) pane.classList.toggle('invisible', !active);
         });
         if (STATE.authenticated) {
-            if (tab === 'dashboard') refreshDashboard();
+            if (tab === 'dashboard') {
+                refreshDashboard();
+                if (!STATE.eventSource && STATE.pollTimer === null)
+                    startPolling();
+            }
             else if (tab === 'classes') { loadClasses(); loadAllUsers(); }
             else if (tab === 'users') { loadClasses(); loadUsers(); }
             else if (tab === 'attendance') { populateClassDropdowns(); loadAttendance(); }
@@ -983,13 +987,22 @@
                 const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
                 acts.appendChild(dl);
                 if (sum && sum.s3Enabled) {
-                    acts.appendChild(makeBtn('انتقال به S3', 'btn-ghost', 'icon-upload', async function() {
+                    const s3Btn = makeBtn('انتقال به S3', 'btn-ghost', 'icon-upload', async function() {
                         if (!window.confirm('فایل «' + it.filename + '» به فضای S3/MinIO آپلود شود؟')) return;
+                        s3Btn.disabled = true;
                         try {
-                            await api('POST', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename) + '/offload');
-                            showToast('فایل ضبط با موفقیت به فضای ابری منتقل شد.', 'success');
-                        } catch (e) { showToast(e.message, 'error'); }
-                    }));
+                            const res = await api('POST', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename) + '/offload');
+                            if (res && res.url && isSafeHref(res.url))
+                                showToast('فایل با موفقیت به فضای ابری منتقل شد.', 'success');
+                            else
+                                showToast('فایل ضبط با موفقیت به فضای ابری منتقل شد.', 'success');
+                        } catch (e) {
+                            showToast(e.message, 'error');
+                        } finally {
+                            s3Btn.disabled = false;
+                        }
+                    });
+                    acts.appendChild(s3Btn);
                 }
                 acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
                     if (!window.confirm('فایل ضبط «' + it.filename + '» حذف شود؟')) return;
@@ -1253,37 +1266,62 @@
         $('bulk-modal-close').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         $('bulk-modal-cancel').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         let parsedBulkValidRows = [];
-        function parseCSVLineClient(line) {
-            const out = [];
+        // Full RFC-4180 multi-line CSV parser supporting quoted fields & whitespace before quotes
+        function parseCSVRecordsClient(raw) {
+            const clean = String(raw || '').replace(/^\uFEFF/, '');
+            const records = [];
+            let row = [];
             let cur = '';
             let inQuotes = false;
-            for (let i = 0; i < line.length; i++) {
-                const ch = line[i];
+            let fieldStart = true;
+            let lineNo = 1;
+            let rowStartLine = 1;
+            for (let i = 0; i < clean.length; i++) {
+                const ch = clean[i];
                 if (inQuotes) {
-                    if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-                    else if (ch === '"') inQuotes = false;
-                    else cur += ch;
+                    if (ch === '"') {
+                        if (clean[i + 1] === '"') { cur += '"'; i++; }
+                        else inQuotes = false;
+                    } else {
+                        if (ch === '\n') lineNo++;
+                        cur += ch;
+                    }
                 } else {
-                    if (ch === '"') inQuotes = true;
-                    else if (ch === ',') { out.push(cur); cur = ''; }
-                    else cur += ch;
+                    if (fieldStart && (ch === ' ' || ch === '\t')) {
+                        cur += ch;
+                    } else if (fieldStart && ch === '"') {
+                        cur = '';
+                        inQuotes = true;
+                        fieldStart = false;
+                    } else if (ch === ',') {
+                        row.push(cur); cur = ''; fieldStart = true;
+                    } else if (ch === '\r' || ch === '\n') {
+                        if (ch === '\r' && clean[i + 1] === '\n') i++;
+                        row.push(cur);
+                        records.push({ line: rowStartLine, fields: row });
+                        row = []; cur = ''; fieldStart = true;
+                        lineNo++; rowStartLine = lineNo;
+                    } else {
+                        cur += ch; fieldStart = false;
+                    }
                 }
             }
-            out.push(cur);
-            return out;
+            if (cur !== '' || row.length > 0) {
+                row.push(cur);
+                records.push({ line: rowStartLine, fields: row });
+            }
+            return records;
         }
         function parseBulkCSVClient(raw) {
-            const clean = String(raw || '').replace(/^\uFEFF/, '');
-            const lines = clean.split(/\r?\n/);
+            const records = parseCSVRecordsClient(raw);
             const existing = new Set((STATE.allUsers || []).map(u => u.username));
             const seen = new Set();
             const validRoles = { op: true, present: true, message: true, observe: true };
             const rows = [];
             let validCount = 0, invalidCount = 0, seenFirst = false;
-            for (let idx = 0; idx < lines.length; idx++) {
-                const rawLine = lines[idx];
-                if (!rawLine.trim()) continue;
-                const rec = parseCSVLineClient(rawLine);
+            for (let idx = 0; idx < records.length; idx++) {
+                const item = records[idx];
+                const rec = item.fields;
                 if (rec.length === 0 || (rec.length === 1 && !rec[0].trim())) continue;
                 const uname = (rec[0] || '').trim();
                 if (!seenFirst) {
@@ -1302,7 +1340,7 @@
                 else if (!validRoles[role]) err = 'نقش نامعتبر (op / present / message / observe)';
                 const valid = err === '';
                 if (valid) { validCount++; seen.add(uname); } else { invalidCount++; }
-                rows.push({ line: idx + 1, username: uname, password: pass, displayName: dname, role: role, valid: valid, error: err });
+                rows.push({ line: item.line, username: uname, password: pass, displayName: dname, role: role, valid: valid, error: err });
             }
             return { rows: rows, validCount: validCount, invalidCount: invalidCount };
         }

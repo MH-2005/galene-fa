@@ -534,9 +534,8 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 		}
 		return err
 	}
-	m.mu.Unlock()
-
 	group.Delete(slug)
+	m.mu.Unlock()
 	return nil
 }
 

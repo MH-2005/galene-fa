@@ -148,20 +148,44 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
+		uname := strings.TrimSpace(req.Username)
+		m.mu.RLock()
+		alreadyInit := m.admin != nil
+		m.mu.RUnlock()
+		if alreadyInit {
+			writeErr(w, http.StatusConflict, "حساب سوپرادمین قبلاً راه‌اندازی شده است.")
+			return
+		}
+		if err := ValidateUsername(uname); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := ValidatePassword(req.Password, 8); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		pw, err := hashPassword(req.Password, bcryptCostAdmin)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "خطا در رمزنگاری گذرواژه.")
+			return
+		}
+		now := time.Now().UTC()
+		rec := &AdminRecord{Username: uname, Password: pw, CreatedAt: now, UpdatedAt: now}
 		m.mu.Lock()
 		if m.admin != nil {
 			m.mu.Unlock()
 			writeErr(w, http.StatusConflict, "حساب سوپرادمین قبلاً راه‌اندازی شده است.")
 			return
 		}
-		err := m.createInitialAdmin(strings.TrimSpace(req.Username), req.Password)
-		m.mu.Unlock()
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+		if err := atomicWriteJSON(m.adminPath(), rec, 0600); err != nil {
+			m.mu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "خطا در ذخیره حساب مدیر کل.")
 			return
 		}
+		m.admin = rec
+		m.mu.Unlock()
 		m.clearLoginFailures(rateKey)
-		s, err := m.createSession(strings.TrimSpace(req.Username))
+		s, err := m.createSession(uname)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "خطا در ایجاد نشست.")
 			return
@@ -267,21 +291,28 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		m.mu.Lock()
-		ok, err := m.admin.Password.Match(req.CurrentPassword)
+		// Run bcrypt Match and hashPassword outside m.mu so /branding.json & reads stay responsive
+		m.mu.RLock()
+		curAdmin := *m.admin
+		m.mu.RUnlock()
+		ok, err := curAdmin.Password.Match(req.CurrentPassword)
 		if err != nil || !ok {
-			m.mu.Unlock()
 			writeErr(w, http.StatusUnauthorized, "رمز عبور فعلی نادرست است.")
 			return
 		}
 		m.clearLoginFailures(rateKey)
 		hashed, err := hashPassword(req.NewPassword, bcryptCostAdmin)
 		if err != nil {
-			m.mu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "خطا در رمزنگاری گذرواژه.")
 			return
 		}
+		m.mu.Lock()
 		oldAdmin := *m.admin
+		if !m.admin.UpdatedAt.Equal(curAdmin.UpdatedAt) {
+			m.mu.Unlock()
+			writeErr(w, http.StatusConflict, "رمز عبور هم‌زمان تغییر کرده است؛ دوباره تلاش کنید.")
+			return
+		}
 		m.admin.Password = hashed
 		m.admin.UpdatedAt = time.Now().UTC()
 		err = atomicWriteJSON(m.adminPath(), m.admin, 0600)

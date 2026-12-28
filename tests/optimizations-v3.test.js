@@ -41,12 +41,11 @@ test('opt-v3: galene.html links manifest, lazy-loads whiteboard.js, and adds Q&A
     assert.match(idx, /rel="manifest" href="\/manifest\.json"/);
 });
 
-test('opt-v3: galene.js adds Virtual Scroll, 3-layer simulcast, Active Speaker, Q&A, OPFS, and lazy whiteboard', () => {
+test('opt-v3: galene.js adds Virtual Scroll, 2-layer SFU-compatible simulcast, Active Speaker, Q&A, OPFS, and lazy whiteboard', () => {
     const js = read('static/galene.js');
     assert.match(js, /const VIRTUAL_USER_THRESHOLD = 120;/);
     assert.match(js, /function renderVirtualUserWindow/);
-    assert.match(js, /rid:\s*'m'/);
-    assert.match(js, /scaleResolutionDownBy:\s*4/);
+    assert.match(js, /p\.encodings\.length !== 2/);
     assert.match(js, /activeSpeakerLimit/);
     assert.match(js, /recentSpeakers/);
     assert.match(js, /case 'qa':/);
@@ -54,6 +53,9 @@ test('opt-v3: galene.js adds Virtual Scroll, 3-layer simulcast, Active Speaker, 
     assert.match(js, /navigator\.storage\.getDirectory/);
     assert.match(js, /createWritable/);
     assert.match(js, /function ensureWhiteboardLoaded/);
+    assert.match(js, /pendingWbVecEvents/);
+    assert.match(js, /lastReactionBySender/);
+    assert.match(js, /if\(audioOnlyMode\)\s*return;/);
 });
 
 test('opt-v3: admin.js parses bulk CSV in client and exposes optional S3 offload action', () => {

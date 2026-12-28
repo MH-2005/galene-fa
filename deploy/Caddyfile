@@ -6,6 +6,10 @@ meet.example.com {
         header_up X-Real-IP {remote_host}
         header_up X-Forwarded-Proto {scheme}
     }
+    # Never expose internal Prometheus metrics publicly
+    handle /metrics {
+        respond 403
+    }
     # SSE live admin stream: disable response buffering
     handle /admin/api/events {
         reverse_proxy 127.0.0.1:8443 {

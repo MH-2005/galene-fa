@@ -44,7 +44,7 @@
     justify-content: center;
     padding: 1.5rem;
     background:
-        radial-gradient(circle at 20% 20%, rgba(20, 184, 166, 0.14), transparent 45%),
+        radial-gradient(circle at 20% 20%, var(--primary-soft), transparent 45%),
         radial-gradient(circle at 80% 80%, rgba(56, 189, 248, 0.08), transparent 45%),
         var(--bg-canvas);
 }
@@ -794,6 +794,13 @@
         color: #000 !important;
         box-shadow: none !important;
         border: none !important;
+    }
+    .adm-main {
+        max-width: none !important;
+        padding: 0 !important;
+    }
+    .adm-table-wrap {
+        overflow: visible !important;
     }
     .adm-table th,
     .adm-table td {

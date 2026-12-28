@@ -85,24 +85,29 @@ func (m *Manager) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	sendSnapshot := func(lastFP string) string {
+	sendSnapshot := func(lastFP string) (string, bool) {
 		payload, fp, err := m.dashboardSnapshot(r)
 		if err != nil {
-			return lastFP
+			return lastFP, true
 		}
 		if fp == lastFP && lastFP != "" {
-			return lastFP
+			return lastFP, true
 		}
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return lastFP
+			return lastFP, true
 		}
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return lastFP, false
+		}
 		flusher.Flush()
-		return fp
+		return fp, true
 	}
 
-	lastFP := sendSnapshot("")
+	lastFP, ok := sendSnapshot("")
+	if !ok {
+		return
+	}
 	checkTicker := time.NewTicker(2 * time.Second)
 	pingTicker := time.NewTicker(15 * time.Second)
 	defer checkTicker.Stop()
@@ -116,12 +121,17 @@ func (m *Manager) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if m.getSession(r) == nil {
 				return
 			}
-			lastFP = sendSnapshot(lastFP)
+			lastFP, ok = sendSnapshot(lastFP)
+			if !ok {
+				return
+			}
 		case <-pingTicker.C:
 			if m.getSession(r) == nil {
 				return
 			}
-			_, _ = fmt.Fprint(w, ": ping\n\n")
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}
@@ -200,8 +210,14 @@ func (m *Manager) MetricsHandler() http.Handler {
 	})
 }
 
+func hasProxyHeaders(r *http.Request) bool {
+	return r.Header.Get("X-Forwarded-For") != "" ||
+		r.Header.Get("X-Real-IP") != "" ||
+		r.Header.Get("X-Forwarded-Proto") != ""
+}
+
 func (m *Manager) isMetricsAuthorized(r *http.Request) bool {
-	if isLoopbackPeer(r) {
+	if isLoopbackPeer(r) && !hasProxyHeaders(r) {
 		return true
 	}
 	if m.getSession(r) != nil {

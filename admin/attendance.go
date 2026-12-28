@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"sort"
@@ -15,6 +16,7 @@ import (
 
 const (
 	maxAttendanceRecords   = 5000
+	maxTotalAttendanceMem  = 20000
 	attendanceFlushSeconds = 12
 )
 
@@ -57,7 +59,11 @@ func (m *Manager) loadAttendance() error {
 	b, err := os.ReadFile(m.attendancePath())
 	if err == nil {
 		var af attendanceFile
-		if json.Unmarshal(b, &af) == nil {
+		if uerr := json.Unmarshal(b, &af); uerr != nil {
+			corruptPath := m.attendancePath() + ".corrupt"
+			_ = os.Rename(m.attendancePath(), corruptPath)
+			log.Printf("attendance.json corrupt, moved to %s: %v", corruptPath, uerr)
+		} else {
 			for _, r := range af.Records {
 				addUnique(r)
 			}
@@ -138,6 +144,10 @@ func (m *Manager) FlushAttendance() error {
 // FlushAttendanceWAL appends newly completed records to attendance.ndjson in O(Δ)
 // and compacts into attendance.json when compact=true or WAL grows past 200 entries.
 func (m *Manager) FlushAttendanceWAL(compact bool) error {
+	// Serialize flushes/compactions strictly before attMu so a concurrent WAL append is never lost
+	m.attFlushMu.Lock()
+	defer m.attFlushMu.Unlock()
+
 	m.attMu.Lock()
 	if !m.attDirty && len(m.attPendingWAL) == 0 && !(compact && m.attWALCount > 0) {
 		m.attMu.Unlock()
@@ -245,13 +255,18 @@ func (m *Manager) RecordClientEvent(kind, groupName, clientID, username string, 
 		}
 		m.attendanceActive[key] = rec
 		m.attendance = append(m.attendance, rec)
-		// Evict oldest inactive record only, preserving active sessions
+		// Evict oldest inactive record only, preserving active sessions (with hard memory cap)
 		if len(m.attendance) > maxAttendanceRecords {
+			evicted := false
 			for i := 0; i < len(m.attendance); i++ {
 				if !m.attendance[i].Active {
 					m.attendance = append(m.attendance[:i], m.attendance[i+1:]...)
+					evicted = true
 					break
 				}
+			}
+			if !evicted && len(m.attendance) > maxTotalAttendanceMem {
+				m.attendance = m.attendance[1:]
 			}
 		}
 	case "leave":

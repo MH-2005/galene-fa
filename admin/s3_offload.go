@@ -51,18 +51,19 @@ func hmacSHA256(key []byte, data string) []byte {
 	return h.Sum(nil)
 }
 
-func sha256HexFile(p string) (string, int64, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return "", 0, err
+func sigV4EncodePath(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		ch := p[i]
+		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+			(ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+			ch == '.' || ch == '~' || ch == '/' {
+			b.WriteByte(ch)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", ch)
+		}
 	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	return b.String()
 }
 
 // signS3Put signs an HTTP PUT request using AWS Signature Version 4.
@@ -72,7 +73,7 @@ func signS3Put(req *http.Request, cfg S3Config, payloadHash string, now time.Tim
 	req.Header.Set("x-amz-date", amzDate)
 	req.Header.Set("x-amz-content-sha256", payloadHash)
 
-	canonicalURI := req.URL.EscapedPath()
+	canonicalURI := sigV4EncodePath(req.URL.Path)
 	if canonicalURI == "" {
 		canonicalURI = "/"
 	}
@@ -125,18 +126,24 @@ func (m *Manager) OffloadRecordingToS3(slug, filename string) (string, error) {
 	if err != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") {
 		return "", errors.New("آدرس S3 نامعتبر است")
 	}
-	payloadHash, size, err := sha256HexFile(p)
+	f, err := os.Open(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", ErrNotFound
 		}
 		return "", err
 	}
-	f, err := os.Open(p)
+	defer f.Close()
+
+	h := sha256.New()
+	size, err := io.Copy(h, f)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	payloadHash := hex.EncodeToString(h.Sum(nil))
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
 
 	objectKey := path.Join(cfg.Prefix, slug, filename)
 	baseURL.Path = path.Join(baseURL.Path, cfg.Bucket, objectKey)
@@ -149,7 +156,12 @@ func (m *Manager) OffloadRecordingToS3(slug, filename string) (string, error) {
 	req.Header.Set("Content-Type", "video/webm")
 	signS3Put(req, cfg, payloadHash, time.Now())
 
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := &http.Client{
+		Timeout: 10 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

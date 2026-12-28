@@ -182,6 +182,10 @@ CameraTest.prototype.startAnalyser = async function() {
 }
 
 CameraTest.prototype.stopAnalyser = async function() {
+    if(this.drawId) {
+        cancelAnimationFrame(this.drawId);
+        this.drawId = null;
+    }
     if(!this.analyser)
         return;
     try {

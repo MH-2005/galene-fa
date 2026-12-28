@@ -140,6 +140,8 @@ Filter.prototype.draw = async function() {
         } catch(e) {
             console.error(e);
         }
+        if(this.stopped)
+            return;
         if(ok && !this.fixedFramerate) {
             /** @ts-ignore */
             this.captureStream.getTracks()[0].requestFrame();
@@ -152,15 +154,12 @@ Filter.prototype.draw = async function() {
 
 Filter.prototype.stop = async function() {
     this.stopped = true;
-    if(!this.timer) {
-        this.captureStream.getTracks().forEach(t => t.stop());
-        this.video.srcObject = null;
-        return;
-    }
     this.captureStream.getTracks().forEach(t => t.stop());
     this.video.srcObject = null;
-    clearInterval(this.timer);
-    this.timer = null;
+    if(this.timer) {
+        clearInterval(this.timer);
+        this.timer = null;
+    }
     if(this.definition.cleanup)
         await this.definition.cleanup.call(this);
 };

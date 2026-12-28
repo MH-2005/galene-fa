@@ -127,6 +127,7 @@ type Manager struct {
 	settings Settings
 	users    map[string]UserRecord
 
+	attFlushMu       sync.Mutex
 	attMu            sync.Mutex
 	attendance       []AttendanceRecord
 	attendanceActive map[string]AttendanceRecord

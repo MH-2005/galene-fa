@@ -1006,6 +1006,7 @@ func (conf Configuration) Zero() bool {
 
 var configuration struct {
 	mu            sync.Mutex
+	filePath      string
 	configuration *Configuration
 }
 
@@ -1029,8 +1030,11 @@ func GetConfiguration() (*Configuration, error) {
 		return nil, err
 	}
 
-	if configuration.configuration.modTime.Equal(fi.ModTime()) &&
-		configuration.configuration.fileSize == fi.Size() {
+	// Cache only when path, size, and mtime match outside the 2s racy-clean window
+	if configuration.filePath == filename &&
+		configuration.configuration.modTime.Equal(fi.ModTime()) &&
+		configuration.configuration.fileSize == fi.Size() &&
+		time.Since(fi.ModTime()) > 2*time.Second {
 		return configuration.configuration, nil
 	}
 
@@ -1053,6 +1057,7 @@ func GetConfiguration() (*Configuration, error) {
 	}
 	conf.modTime = fi.ModTime()
 	conf.fileSize = fi.Size()
+	configuration.filePath = filename
 	configuration.configuration = &conf
 	return configuration.configuration, nil
 }

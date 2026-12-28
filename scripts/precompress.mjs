@@ -1,12 +1,19 @@
-'use strict';
 // Pre-compress static assets into .gz and .br files for zero-CPU Nginx gzip_static / Caddy serving.
-// Usage: node scripts/precompress.mjs
+// Usage: node scripts/precompress.mjs [--dir path/to/static]
 
-const fs = require('node:fs');
-const path = require('node:path');
-const zlib = require('node:zlib');
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
-const STATIC_DIR = path.join(__dirname, '..', 'static');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const dirArgIdx = process.argv.indexOf('--dir');
+const STATIC_DIR = (dirArgIdx >= 0 && process.argv[dirArgIdx + 1])
+    ? path.resolve(process.argv[dirArgIdx + 1])
+    : path.join(__dirname, '..', 'static');
+
 const EXTS = new Set(['.js', '.css', '.svg', '.html', '.json']);
 let count = 0;
 

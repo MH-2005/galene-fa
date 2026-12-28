@@ -71,6 +71,14 @@ let virtualScrollBound = false;
 let virtualRenderScheduled = false;
 /** @type {Array<any>} */
 let qaItems = [];
+const QA_MAX_ITEMS = 200;
+let qaRenderScheduled = false;
+let pollRenderScheduled = false;
+let lastVirtualRange = '';
+/** @type {Map<string, number>} */
+let lastReactionBySender = new Map();
+/** @type {Array<any>} */
+let pendingWbVecEvents = [];
 /** @type {Promise<any>|null} */
 let whiteboardLoadingPromise = null;
 const CHAT_DOM_MAX = 200;
@@ -1437,19 +1445,21 @@ async function setSendParameters(c, bps, simulcast) {
         let p = s.getParameters();
         if((!p.encodings ||
             !simulcast && p.encodings.length !== 1) ||
-           (simulcast && p.encodings.length !== 3)) {
+           (simulcast && p.encodings.length !== 2)) {
             await replaceUpStream(c);
             return;
         }
         p.encodings.forEach(e => {
             if(!e.rid || e.rid === 'h')
                 e.maxBitrate = bps || unlimitedRate;
-            else if(e.rid === 'm')
-                e.maxBitrate = Math.max(simulcastRate * 2, Math.round((bps || 700000) * 0.45));
             else if(e.rid === 'l')
-                e.maxBitrate = simulcastRate;
+                e.maxBitrate = Math.min(simulcastRate, bps || simulcastRate);
         });
-        await s.setParameters(p);
+        try {
+            await s.setParameters(p);
+        } catch(e) {
+            console.warn('setParameters failed:', e);
+        }
     }
 }
 
@@ -1582,14 +1592,9 @@ async function setUpStream(c, stream) {
                     maxBitrate: bps || unlimitedRate,
                 });
                 encodings.push({
-                    rid: 'm',
-                    scaleResolutionDownBy: 2,
-                    maxBitrate: Math.max(simulcastRate * 2, Math.round((bps || 700000) * 0.45)),
-                });
-                encodings.push({
                     rid: 'l',
-                    scaleResolutionDownBy: 4,
-                    maxBitrate: simulcastRate,
+                    scaleResolutionDownBy: 2,
+                    maxBitrate: Math.min(simulcastRate, bps || simulcastRate),
                 });
             } else {
                 encodings.push({
@@ -2045,7 +2050,7 @@ function reconsiderDownRate(id) {
         let media = /** @type {HTMLVideoElement} */
             (document.getElementById('media-' + c.localId));
         if(!media)
-            throw new Error("No media for stream");
+            return;
         let w = media.scrollWidth;
         let h = media.scrollHeight;
         if(w && h && w * h <= 320 * 240) {
@@ -2904,17 +2909,24 @@ function flushUserList() {
         });
     });
 
-    if (userListNeedsSort || visibleCount > VIRTUAL_USER_THRESHOLD) {
+    const sortedChanged = userListNeedsSort;
+    if (userListNeedsSort) {
         userListNeedsSort = false;
+        list.sort(function(a, b) { return SR_CORE.compareUsers(a, b, SR_I18N); });
+    } else if (visibleCount > VIRTUAL_USER_THRESHOLD && virtualSortedRows.length !== visibleCount) {
         list.sort(function(a, b) { return SR_CORE.compareUsers(a, b, SR_I18N); });
     }
 
     if (visibleCount > VIRTUAL_USER_THRESHOLD) {
-        virtualSortedRows = list.filter(x => !x.hidden);
+        if (sortedChanged || virtualSortedRows.length !== visibleCount) {
+            virtualSortedRows = list.filter(x => !x.hidden);
+            lastVirtualRange = '';
+        }
         bindVirtualUserScroll(container);
-        renderVirtualUserWindow(container);
+        renderVirtualUserWindow(container, sortedChanged);
     } else {
         virtualSortedRows = [];
+        lastVirtualRange = '';
         container.querySelectorAll('.sr-vs-spacer').forEach(sp => container.removeChild(sp));
         let cursor = container.firstElementChild;
         for (let i = 0; i < list.length; i++) {
@@ -2950,23 +2962,44 @@ function bindVirtualUserScroll(container) {
     }, { passive: true });
 }
 
-function renderVirtualUserWindow(container) {
+function renderVirtualUserWindow(container, force) {
     const total = virtualSortedRows.length;
-    if (total === 0) return;
+    if (total === 0) {
+        lastVirtualRange = '';
+        container.replaceChildren();
+        return;
+    }
     const viewH = container.clientHeight || 360;
     const scrollTop = container.scrollTop || 0;
     const start = Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN);
     const end = Math.min(total, Math.ceil((scrollTop + viewH) / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN);
+    const rangeKey = `${start}:${end}:${total}:${expandedUserId || ''}`;
+    if (!force && rangeKey === lastVirtualRange)
+        return;
+    lastVirtualRange = rangeKey;
+    const expandedExtra = expandedUserId ? 92 : 0;
     const frag = document.createDocumentFragment();
     const topSp = document.createElement('div');
     topSp.className = 'sr-vs-spacer';
-    topSp.style.height = (start * VIRTUAL_ROW_HEIGHT) + 'px';
+    let topH = start * VIRTUAL_ROW_HEIGHT;
+    if (expandedExtra && start > 0) {
+        for (let i = 0; i < start; i++) {
+            if (virtualSortedRows[i].id === expandedUserId) { topH += expandedExtra; break; }
+        }
+    }
+    topSp.style.height = topH + 'px';
     frag.appendChild(topSp);
     for (let i = start; i < end; i++)
         frag.appendChild(virtualSortedRows[i].el);
     const botSp = document.createElement('div');
     botSp.className = 'sr-vs-spacer';
-    botSp.style.height = ((total - end) * VIRTUAL_ROW_HEIGHT) + 'px';
+    let botH = (total - end) * VIRTUAL_ROW_HEIGHT;
+    if (expandedExtra && end < total) {
+        for (let i = end; i < total; i++) {
+            if (virtualSortedRows[i].id === expandedUserId) { botH += expandedExtra; break; }
+        }
+    }
+    botSp.style.height = botH + 'px';
     frag.appendChild(botSp);
     container.replaceChildren(frag);
 }
@@ -3632,10 +3665,13 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         let allowed = privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0;
         if(!allowed)
             return;
-        ensureWhiteboardLoaded().then(function(wb) {
-            if(wb && typeof wb.applyRemoteEvent === 'function')
-                wb.applyRemoteEvent(message);
-        });
+        if(window['SkyroomWhiteboard'] && window['SkyroomWhiteboard']._fastroomInited) {
+            window['SkyroomWhiteboard'].applyRemoteEvent(message);
+        } else {
+            if(pendingWbVecEvents.length < 200)
+                pendingWbVecEvents.push(message);
+            ensureWhiteboardLoaded();
+        }
         break;
     }
     case 'qa': {
@@ -3649,7 +3685,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             answered: false,
             createdAt: Date.now(),
         });
-        renderQAList();
+        if(qaItems.length > QA_MAX_ITEMS)
+            qaItems.splice(0, qaItems.length - QA_MAX_ITEMS);
+        scheduleRenderQA();
         break;
     }
     case 'qa-vote': {
@@ -3658,7 +3696,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         if(!item) return;
         if(item.votes[id]) delete item.votes[id];
         else item.votes[id] = true;
-        renderQAList();
+        scheduleRenderQA();
         break;
     }
     case 'qa-answer': {
@@ -3669,20 +3707,28 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         const item = qaItems.find(q => q.id === message.qid);
         if(!item) return;
         item.answered = !item.answered;
-        renderQAList();
+        scheduleRenderQA();
         break;
     }
     case 'qa-clear': {
         if(!privileged) return;
         qaItems = [];
-        renderQAList();
+        scheduleRenderQA();
         break;
     }
     case 'reaction': {
         const ALLOWED_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉'];
         let emoji = message && message.emoji;
-        if(ALLOWED_EMOJIS.indexOf(emoji) >= 0)
-            spawnFloatingReaction(emoji, username || '');
+        if(ALLOWED_EMOJIS.indexOf(emoji) < 0)
+            return;
+        const senderKey = id || username || 'anon';
+        const now = Date.now();
+        if(now - (lastReactionBySender.get(senderKey) || 0) < 1000)
+            return;
+        if(lastReactionBySender.size > 512)
+            lastReactionBySender.clear();
+        lastReactionBySender.set(senderKey, now);
+        spawnFloatingReaction(emoji, username || '');
         break;
     }
     case 'poll': {
@@ -3717,7 +3763,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
             return;
         if(id) {
             activePoll.votes[id] = idx;
-            renderPollCard();
+            scheduleRenderPoll();
         }
         break;
     }
@@ -5330,6 +5376,8 @@ document.addEventListener('visibilitychange', function() {
         releasePushToTalk();
         hiddenTabTimer = setTimeout(function() {
             hiddenTabTimer = null;
+            if(audioOnlyMode)
+                return;
             if(!document.hidden || !serverConnection || !serverConnection.socket)
                 return;
             let req = getSettings().request;
@@ -5340,6 +5388,8 @@ document.addEventListener('visibilitychange', function() {
         }, 3000);
     } else if(hiddenTabPaused) {
         hiddenTabPaused = false;
+        if(audioOnlyMode)
+            return;
         if(serverConnection && serverConnection.socket) {
             serverConnection.request(mapRequest(getSettings().request));
             for(let id in serverConnection.down) {
@@ -5935,7 +5985,13 @@ function startLocalRecording() {
         inspectMap(serverConnection.up);
         inspectMap(serverConnection.down);
     }
-    if(primaryVideo) tracks.push(primaryVideo);
+    if(primaryVideo) {
+        tracks.push(primaryVideo);
+        primaryVideo.addEventListener('ended', function() {
+            if(localMediaRecorder && localMediaRecorder.state !== 'inactive')
+                displayWarning('ترک ویدیوی در حال ضبط محلی متوقف شد؛ فقط صدا ادامه دارد.');
+        }, { once: true });
+    }
     if(mixedAudioDest)
         mixedAudioDest.stream.getAudioTracks().forEach(t => tracks.push(t));
     if(tracks.length === 0) {
@@ -5947,7 +6003,14 @@ function startLocalRecording() {
     let mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
         ? 'video/webm;codecs=vp8,opus'
         : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '');
-    let rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+    let rec;
+    try {
+        rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+    } catch(err) {
+        if(audioCtx) audioCtx.close().catch(() => {});
+        displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
+        return;
+    }
     localRecChunks = [];
     localRecOpfsDir = null;
     localRecOpfsWritable = null;
@@ -5955,35 +6018,65 @@ function startLocalRecording() {
     localRecWriteChain = Promise.resolve();
     localRecAudioCtx = audioCtx;
     localRecStream = stream;
+    let opfsFailed = false;
 
     // Stream chunks to OPFS when available so multi-hour recordings do not exhaust browser RAM
     const opfsReady = (navigator.storage && typeof navigator.storage.getDirectory === 'function')
         ? navigator.storage.getDirectory().then(async function(dir) {
             const fh = await dir.getFileHandle(localRecOpfsName, { create: true });
+            if(typeof fh.createWritable !== 'function') {
+                opfsFailed = true;
+                displayWarning('مرورگر از ذخیره مستقیم OPFS پشتیبانی نمی‌کند؛ ضبط موقتاً در حافظه رم نگهداری می‌شود.');
+                return;
+            }
             const wr = await fh.createWritable();
             localRecOpfsDir = dir;
             localRecOpfsWritable = wr;
-        }).catch(function() { /* fallback to in-memory Blob chunks */ })
-        : Promise.resolve();
+        }).catch(function() {
+            opfsFailed = true;
+            displayWarning('دسترسی به فضای OPFS ممکن نشد؛ ضبط موقتاً در حافظه رم نگهداری می‌شود.');
+        })
+        : Promise.resolve().then(function() {
+            opfsFailed = true;
+            displayWarning('ذخیره مستقیم OPFS در دسترس نیست؛ برای جلسات خیلی طولانی ممکن است مصرف رم بالا برود.');
+        });
 
     rec.ondataavailable = function(ev) {
         if(!ev.data || ev.data.size === 0) return;
         const chunk = ev.data;
         localRecWriteChain = localRecWriteChain.then(async function() {
             await opfsReady;
-            if(localRecOpfsWritable) {
-                await localRecOpfsWritable.write(chunk);
-            } else {
-                localRecChunks.push(chunk);
+            if(!opfsFailed && localRecOpfsWritable) {
+                try {
+                    await localRecOpfsWritable.write(chunk);
+                    return;
+                } catch(e) {
+                    opfsFailed = true;
+                    try { await localRecOpfsWritable.close(); } catch(err) { /* ignore */ }
+                    try {
+                        if(localRecOpfsDir) {
+                            const fh = await localRecOpfsDir.getFileHandle(localRecOpfsName);
+                            const existing = await fh.getFile();
+                            if(existing.size > 0) localRecChunks.unshift(existing);
+                            await localRecOpfsDir.removeEntry(localRecOpfsName);
+                        }
+                    } catch(err) { /* ignore */ }
+                    localRecOpfsWritable = null;
+                    localRecOpfsDir = null;
+                    displayWarning('فضای دیسک مرورگر پر شد؛ ادامه ضبط به حافظه رم منتقل شد.');
+                }
             }
-        }).catch(function() {
             localRecChunks.push(chunk);
         });
+    };
+    rec.onerror = function(ev) {
+        displayError('خطا در ضبط محلی: ' + ((ev && ev.error && ev.error.message) || 'خطای ناشناخته'));
+        stopLocalRecording();
     };
     rec.onstop = async function() {
         await localRecWriteChain;
         let blob = null;
-        if(localRecOpfsWritable && localRecOpfsDir) {
+        if(!opfsFailed && localRecOpfsWritable && localRecOpfsDir) {
             try {
                 await localRecOpfsWritable.close();
                 const fh = await localRecOpfsDir.getFileHandle(localRecOpfsName);
@@ -6017,7 +6110,18 @@ function startLocalRecording() {
         localMediaRecorder = null;
     };
     localMediaRecorder = rec;
-    rec.start(2000);
+    try {
+        rec.start(2000);
+    } catch(err) {
+        localMediaRecorder = null;
+        localRecStream = null;
+        if(localRecAudioCtx) {
+            try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
+            localRecAudioCtx = null;
+        }
+        displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
+        return;
+    }
     let btn = document.getElementById('local-rec-btn');
     let lbl = document.getElementById('local-rec-label');
     if(btn) btn.classList.add('is-active');
@@ -6213,7 +6317,27 @@ function initWhiteboardInstance() {
             setButtonsVisibility();
         },
     });
+    if(pendingWbVecEvents.length > 0 && typeof wb.applyRemoteEvent === 'function') {
+        const queued = pendingWbVecEvents.splice(0, pendingWbVecEvents.length);
+        queued.forEach(function(evt) { wb.applyRemoteEvent(evt); });
+    }
     return wb;
+}
+function scheduleRenderQA() {
+    if(qaRenderScheduled) return;
+    qaRenderScheduled = true;
+    requestAnimationFrame(function() {
+        qaRenderScheduled = false;
+        renderQAList();
+    });
+}
+function scheduleRenderPoll() {
+    if(pollRenderScheduled) return;
+    pollRenderScheduled = true;
+    requestAnimationFrame(function() {
+        pollRenderScheduled = false;
+        renderPollCard();
+    });
 }
 function ensureWhiteboardLoaded() {
     if(window['SkyroomWhiteboard'])
@@ -6293,10 +6417,6 @@ async function start() {
         );
     }
 
-    // Disable simulcast on Firefox by default, it's buggy.
-    if(isFirefox())
-        getSelectElement('simulcastselect').value = 'off';
-
     let parms = new URLSearchParams(window.location.search);
     if(window.location.search)
         window.history.replaceState(null, '', window.location.pathname);
@@ -6312,6 +6432,9 @@ async function start() {
 
     addFilters();
     await setMediaChoices(false);
+    // Disable simulcast on Firefox by default unless the user explicitly persisted a choice
+    if(isFirefox() && !getSettings().hasOwnProperty('simulcast'))
+        updateSettings({simulcast: 'off'});
     reflectSettings();
 
     if(parms.has('token'))

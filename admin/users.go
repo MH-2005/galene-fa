@@ -357,6 +357,17 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 		m.mu.Unlock()
 		return UserDTO{}, err
 	}
+	// Snapshot touchedAdd files before mutating so a removeUserFromSlugsLocked failure rolls back cleanly
+	addSnapshots := make(map[string][]byte, len(touchedAdd))
+	addExisted := make(map[string]bool, len(touchedAdd))
+	for slug := range touchedAdd {
+		if p, perr := m.safeGroupPath(slug); perr == nil {
+			if prev, rerr := os.ReadFile(p); rerr == nil {
+				addExisted[slug] = true
+				addSnapshots[slug] = prev
+			}
+		}
+	}
 	if err := m.syncGroupSlugsLocked(touchedAdd); err != nil {
 		m.users[username] = old
 		_ = m.saveUsersLocked()
@@ -364,6 +375,13 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 		return UserDTO{}, err
 	}
 	if err := m.removeUserFromSlugsLocked(username, touchedRemove); err != nil {
+		for slug, had := range addExisted {
+			if had {
+				if p, perr := m.safeGroupPath(slug); perr == nil {
+					_ = os.WriteFile(p, addSnapshots[slug], 0644)
+				}
+			}
+		}
 		m.users[username] = old
 		_ = m.saveUsersLocked()
 		m.mu.Unlock()

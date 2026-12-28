@@ -1234,6 +1234,7 @@ func handleAction(c *webClient, a any) error {
 			}
 		}
 	case changePermissionsAction:
+		c.mu.Lock()
 		switch a.kind {
 		case "op":
 			addnew(&c.permissions, "op")
@@ -1253,15 +1254,17 @@ func handleAction(c *webClient, a any) error {
 		case "unshutup":
 			addnew(&c.permissions, "message")
 		default:
+			c.mu.Unlock()
 			return group.UserError("unknown permission")
 		}
+		c.mu.Unlock()
 		c.action(permissionsChangedAction{})
 	case permissionsChangedAction:
 		g := c.Group()
 		if g == nil {
 			return errors.New("Permissions changed in no group")
 		}
-		perms := append([]string(nil), c.permissions...)
+		perms := c.Permissions()
 		status := g.Status(true, nil)
 		username := c.username
 		c.write(clientMessage{
@@ -1590,14 +1593,27 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			return c.error(group.UserError("join a group first"))
 		}
 
+		perms := c.Permissions()
 		required := "message"
 		if m.Type == "chat" && m.Kind == "caption" {
 			required = "caption"
 		}
-		if !slices.Contains(c.permissions, required) {
+		if !slices.Contains(perms, required) {
 			return c.error(group.UserError("not authorised"))
 		}
-		if m.Type == "chat" && m.Kind != "caption" && !slices.Contains(c.permissions, "op") {
+		if m.Type == "usermessage" {
+			switch m.Kind {
+			case "wbvec", "poll", "qa-answer":
+				if !slices.Contains(perms, "present") && !slices.Contains(perms, "op") {
+					return c.error(group.UserError("not authorised"))
+				}
+			case "qa-clear":
+				if !slices.Contains(perms, "op") {
+					return c.error(group.UserError("not authorised"))
+				}
+			}
+		}
+		if m.Type == "chat" && m.Kind != "caption" && !slices.Contains(perms, "op") {
 			if locked, _ := g.Data()["chatLocked"].(bool); locked {
 				return c.error(group.UserError("chat is locked"))
 			}
@@ -2192,7 +2208,7 @@ func clientWriter(conn *websocket.Conn, ch <-chan interface{}, done chan<- struc
 }
 
 func (c *webClient) Warn(oponly bool, message string) error {
-	if oponly && !slices.Contains(c.permissions, "op") {
+	if oponly && !slices.Contains(c.Permissions(), "op") {
 		return nil
 	}
 
@@ -2257,6 +2273,15 @@ func broadcast(cs []group.Client, m clientMessage) error {
 		select {
 		case cc.writeCh <- b:
 		case <-cc.writerDone:
+		default:
+			t := time.NewTimer(250 * time.Millisecond)
+			select {
+			case cc.writeCh <- b:
+			case <-cc.writerDone:
+			case <-t.C:
+				log.Printf("broadcast: dropping stalled client %s", cc.id)
+			}
+			t.Stop()
 		}
 	}
 	return nil

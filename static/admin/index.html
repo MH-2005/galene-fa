@@ -63,27 +63,27 @@
         </div>
 
         <nav class="adm-tabs" role="tablist" aria-label="بخش‌های پنل مدیریت">
-          <button id="tab-dashboard" type="button" class="adm-tab is-active" data-tab="dashboard" role="tab" aria-selected="true">
+          <button id="tab-dashboard" type="button" class="adm-tab is-active" data-tab="dashboard" role="tab" aria-selected="true" aria-controls="pane-dashboard">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
             <span>داشبورد زنده</span>
           </button>
-          <button id="tab-classes" type="button" class="adm-tab" data-tab="classes" role="tab" aria-selected="false">
+          <button id="tab-classes" type="button" class="adm-tab" data-tab="classes" role="tab" aria-selected="false" aria-controls="pane-classes">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
             <span>کلاس‌ها</span>
           </button>
-          <button id="tab-users" type="button" class="adm-tab" data-tab="users" role="tab" aria-selected="false">
+          <button id="tab-users" type="button" class="adm-tab" data-tab="users" role="tab" aria-selected="false" aria-controls="pane-users">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
             <span>کاربران</span>
           </button>
-          <button id="tab-attendance" type="button" class="adm-tab" data-tab="attendance" role="tab" aria-selected="false">
+          <button id="tab-attendance" type="button" class="adm-tab" data-tab="attendance" role="tab" aria-selected="false" aria-controls="pane-attendance">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-check"></use></svg>
             <span>حضور و غیاب</span>
           </button>
-          <button id="tab-recordings" type="button" class="adm-tab" data-tab="recordings" role="tab" aria-selected="false">
+          <button id="tab-recordings" type="button" class="adm-tab" data-tab="recordings" role="tab" aria-selected="false" aria-controls="pane-recordings">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-folder"></use></svg>
             <span>ضبط‌ها</span>
           </button>
-          <button id="tab-settings" type="button" class="adm-tab" data-tab="settings" role="tab" aria-selected="false">
+          <button id="tab-settings" type="button" class="adm-tab" data-tab="settings" role="tab" aria-selected="false" aria-controls="pane-settings">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-settings"></use></svg>
             <span>تنظیمات</span>
           </button>
@@ -109,7 +109,7 @@
 
       <main class="adm-main">
         <!-- TAB 1: Live Dashboard -->
-        <section id="pane-dashboard" class="adm-pane" role="tabpanel">
+        <section id="pane-dashboard" class="adm-pane" role="tabpanel" aria-labelledby="tab-dashboard">
           <div id="pub-warning-banner" class="adm-warning-banner invisible" role="alert">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-alert"></use></svg>
             <span id="pub-warning-text">هشدار منابع: تعداد استریم‌های ویدیویی/صوتی فعال از حد پیشنهادی سرور فراتر رفته است.</span>
@@ -182,7 +182,7 @@
         </section>
 
         <!-- TAB 2: Classes / Rooms Management -->
-        <section id="pane-classes" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-classes" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-classes">
           <div class="adm-toolbar">
             <h2>مدیریت کلاس‌ها و اتاق‌ها</h2>
             <button id="new-class-btn" type="button" class="btn btn-primary">
@@ -213,7 +213,7 @@
         </section>
 
         <!-- TAB 3: Users & Bulk CSV Import -->
-        <section id="pane-users" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-users" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-users">
           <div class="adm-toolbar">
             <h2>مدیریت کاربران سراسری</h2>
             <div class="adm-toolbar-actions">
@@ -265,7 +265,7 @@
         </section>
 
         <!-- TAB 4: Attendance Reports -->
-        <section id="pane-attendance" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-attendance" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-attendance">
           <div class="adm-toolbar">
             <h2>گزارش حضور و غیاب</h2>
             <div class="adm-toolbar-actions">
@@ -315,7 +315,7 @@
         </section>
 
         <!-- TAB 5: Recordings Management -->
-        <section id="pane-recordings" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-recordings" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-recordings">
           <div class="adm-toolbar">
             <h2>مدیریت فایل‌های ضبط‌شده</h2>
             <div class="adm-disk-summary">
@@ -353,7 +353,7 @@
         </section>
 
         <!-- TAB 6: Global Settings & White-Label Branding -->
-        <section id="pane-settings" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-settings" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-settings">
           <div class="adm-settings-grid">
             <section class="adm-card">
               <h2>تنظیمات ظرفیت و سرور</h2>

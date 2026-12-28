@@ -519,13 +519,21 @@
         if (typeof canvas.captureStream !== 'function') {
             throw new Error('مرورگر شما از اشتراک تخته سفید پشتیبانی نمی‌کند.');
         }
-        captureStream = canvas.captureStream(15);
+        const localStream = canvas.captureStream(15);
+        captureStream = localStream;
         isSharing = true;
         startKeepalive();
         syncToolbar();
         if (callbacks.onStartShare) {
             try {
-                await callbacks.onStartShare(captureStream);
+                await callbacks.onStartShare(localStream);
+                if (!isSharing || captureStream !== localStream) {
+                    localStream.getTracks().forEach(function(t) {
+                        try { t.stop(); } catch (e) { /* ignore */ }
+                    });
+                    if (callbacks.onStopShare)
+                        callbacks.onStopShare();
+                }
             } catch (err) {
                 stopShare(true);
                 throw err;
@@ -581,6 +589,9 @@
 
     function applyRemoteEvent(evt) {
         if (!evt || typeof evt !== 'object')
+            return;
+        // Do not lock out a local presenter who is actively sharing their own whiteboard
+        if (isVectorSharing && !isReadOnly)
             return;
         if (evt.action === 'close') {
             if (isReadOnly)

@@ -61,7 +61,7 @@ self.addEventListener('fetch', function(event) {
     // Cache-first for immutable font/icon assets; stale-while-revalidate for JS/CSS shell assets
     const isShell = SHELL_ASSETS.indexOf(url.pathname) >= 0;
     if (isShell) {
-        const isStaticImmutable = url.pathname.endsWith('.woff2') || url.pathname === '/icons.svg';
+        const isStaticImmutable = url.pathname.endsWith('.woff2');
         event.respondWith(
             caches.match(req).then(function(cached) {
                 const networkFetch = fetch(req).then(function(resp) {
