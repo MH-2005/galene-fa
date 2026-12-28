@@ -302,6 +302,9 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		m.handleDashboard(w, r)
 
+	case "events":
+		m.handleEvents(w, r)
+
 	case "settings":
 		m.handleSettings(w, r)
 
@@ -470,50 +473,12 @@ func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, re
 }
 
 func (m *Manager) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	classes, err := m.ListClasses(r)
+	payload, _, err := m.dashboardSnapshot(r)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "خطا در خواندن وضعیت کلاس‌ها.")
 		return
 	}
-	settings := m.Settings()
-	totalPubs := 0
-	totalStreams := 0
-	type roomSummary struct {
-		Slug        string `json:"slug"`
-		DisplayName string `json:"displayName"`
-		Online      int    `json:"online"`
-		MaxClients  int    `json:"maxClients"`
-		Publishers  int    `json:"publishers"`
-		Recording   bool   `json:"recording"`
-		Locked      bool   `json:"locked"`
-		JoinURL     string `json:"joinUrl"`
-	}
-	rooms := make([]roomSummary, 0, len(classes))
-	for _, c := range classes {
-		totalPubs += c.Publishers
-		totalStreams += c.UpStreams
-		rooms = append(rooms, roomSummary{
-			Slug:        c.Slug,
-			DisplayName: c.DisplayName,
-			Online:      c.Online,
-			MaxClients:  c.MaxClients,
-			Publishers:  c.Publishers,
-			Recording:   c.Recording,
-			Locked:      c.Locked,
-			JoinURL:     c.JoinURL,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"totalClients":       group.TotalClients(),
-		"globalMaxClients":   group.GlobalMaxClients(),
-		"activePublishers":   totalPubs,
-		"activeUpStreams":    totalStreams,
-		"safePublisherLimit": settings.SafePublisherLimit,
-		"publisherWarning":   totalStreams > settings.SafePublisherLimit,
-		"activeRoomsCount":   len(rooms),
-		"health":             m.readHealth(),
-		"rooms":              rooms,
-	})
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {

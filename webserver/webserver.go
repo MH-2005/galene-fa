@@ -42,6 +42,9 @@ var AdminHandler http.Handler
 // BrandingHandler serves public /branding.json for White-Label settings.
 var BrandingHandler http.Handler
 
+// MetricsHandler serves Prometheus-compatible /metrics when configured.
+var MetricsHandler http.Handler
+
 func Serve(address string, dataDir string) error {
 	var err error
 	staticRoot, err = os.OpenRoot(StaticRoot)
@@ -68,6 +71,9 @@ func Serve(address string, dataDir string) error {
 	}
 	if BrandingHandler != nil {
 		http.Handle("/branding.json", BrandingHandler)
+	}
+	if MetricsHandler != nil {
+		http.Handle("/metrics", MetricsHandler)
 	}
 
 	s := &http.Server{
@@ -723,7 +729,8 @@ func CheckOrigin(w http.ResponseWriter, r *http.Request, admin bool) bool {
 }
 
 var wsUpgrader = websocket.Upgrader{
-	HandshakeTimeout: 30 * time.Second,
+	HandshakeTimeout:  30 * time.Second,
+	EnableCompression: true,
 	CheckOrigin: func(r *http.Request) bool {
 		return CheckOrigin(nil, r, false)
 	},

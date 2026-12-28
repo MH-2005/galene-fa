@@ -273,6 +273,10 @@
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
                 <span>خروجی CSV / اکسل</span>
               </a>
+              <button id="att-print-btn" type="button" class="btn btn-ghost">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-file"></use></svg>
+                <span>چاپ گزارش</span>
+              </button>
               <button id="att-clear-btn" type="button" class="btn btn-danger">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-trash"></use></svg>
                 <span>پاکسازی تاریخچه</span>
@@ -436,6 +440,14 @@
         </div>
         <form id="class-form">
           <div class="adm-modal-body">
+          <fieldset class="adm-fieldset">
+            <legend>قالب‌های آماده اتاق</legend>
+            <div class="adm-preset-row">
+              <button type="button" class="btn btn-sm btn-ghost" data-room-preset="class">کلاس آموزشی (۱۰۰ نفر)</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-room-preset="webinar">وبینار پرجمعیت (۵۰۰ نفر)</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-room-preset="meeting">جلسه تیمی خصوصی (۲۰ نفر)</button>
+            </div>
+          </fieldset>
           <div class="adm-two-col">
             <div class="adm-field">
               <label for="cls-display">عنوان کلاس</label>

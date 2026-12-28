@@ -349,7 +349,7 @@ func codecsFromName(name string) ([]webrtc.RTPCodecParameters, error) {
 		codecs = []webrtc.RTPCodecCapability{
 			{
 				"audio/opus", 48000, 2,
-				"minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1",
+				"minptime=10;useinbandfec=1;usedtx=1;stereo=1;sprop-stereo=1",
 				AudioRTCPFeedback,
 			},
 		}

@@ -23,6 +23,8 @@
         editingUsername: null,
         inviteClassSlug: null,
         classModalMembers: {},
+        attendanceRows: [],
+        eventSource: null,
         pollTimer: null,
     };
 
@@ -299,6 +301,34 @@
 
     function startPolling() {
         stopPolling();
+        if (typeof window.EventSource === 'function' && STATE.authenticated && !document.hidden) {
+            try {
+                const es = new EventSource('/admin/api/events', { withCredentials: true });
+                es.onmessage = function(ev) {
+                    if (!STATE.authenticated || STATE.activeTab !== 'dashboard') return;
+                    try {
+                        const d = JSON.parse(ev.data);
+                        applyDashboardData(d);
+                    } catch (e) { /* ignore malformed frame */ }
+                };
+                es.onerror = function() {
+                    if (STATE.eventSource === es) {
+                        es.close();
+                        STATE.eventSource = null;
+                    }
+                    startFallbackPolling();
+                };
+                STATE.eventSource = es;
+                return;
+            } catch (e) {
+                // fallback to polling below
+            }
+        }
+        startFallbackPolling();
+    }
+
+    function startFallbackPolling() {
+        if (STATE.pollTimer !== null) return;
         STATE.pollTimer = window.setInterval(function() {
             if (!document.hidden && STATE.authenticated && STATE.activeTab === 'dashboard')
                 refreshDashboard();
@@ -306,6 +336,10 @@
     }
 
     function stopPolling() {
+        if (STATE.eventSource) {
+            try { STATE.eventSource.close(); } catch (e) { /* ignore */ }
+            STATE.eventSource = null;
+        }
         if (STATE.pollTimer !== null) {
             clearInterval(STATE.pollTimer);
             STATE.pollTimer = null;
@@ -325,41 +359,46 @@
     // ------------------------------------------------------------------
     // Dashboard
     // ------------------------------------------------------------------
+    function applyDashboardData(d) {
+        if (!d) return;
+        const total = d.totalClients || 0;
+        const cap = typeof d.globalMaxClients === 'number' ? d.globalMaxClients : 0;
+        const pct = cap > 0 ? Math.min(100, Math.round((total / cap) * 100)) : 0;
+
+        $('cap-total-text').textContent = cap > 0
+            ? i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap)
+            : i18n.toPersianDigits(total) + ' / نامحدود';
+        $('cap-pct-badge').textContent = cap > 0 ? i18n.toPersianDigits(pct) + '%' : '∞';
+        const bar = $('cap-gauge-bar');
+        bar.style.width = pct + '%';
+        bar.classList.remove('is-ok', 'is-warn', 'is-full');
+        bar.classList.add(pct >= 90 ? 'is-full' : (pct >= 70 ? 'is-warn' : 'is-ok'));
+
+        $('pub-count-text').textContent = i18n.toPersianDigits(d.activePublishers || 0);
+        $('pub-streams-hint').textContent =
+            i18n.toPersianDigits(d.activeUpStreams || 0) +
+            ' استریم ارسالی (حد ایمن: ' + i18n.toPersianDigits(d.safePublisherLimit || 4) + ')';
+        $('pub-warning-banner').classList.toggle('invisible', !d.publisherWarning);
+
+        const h = d.health || {};
+        if (h.ramTotalMB > 0)
+            $('health-ram-text').textContent = i18n.toPersianDigits(h.ramUsedMB) + ' / ' + i18n.toPersianDigits(h.ramTotalMB) + ' MB';
+        else
+            $('health-ram-text').textContent = 'Go ' + i18n.toPersianDigits(h.goAllocMB || 0) + ' MB';
+        $('health-cpu-text').textContent = (typeof h.cpuPct === 'number')
+            ? i18n.toPersianDigits(h.cpuPct) + '%'
+            : i18n.toPersianDigits(h.numCPU || 0) + ' هسته';
+        $('health-goroutines-text').textContent = i18n.toPersianDigits(h.goroutines || 0);
+        $('health-uptime-text').textContent = formatUptime(h.uptimeSec);
+
+        renderLiveRooms(d.rooms || []);
+    }
+
     async function refreshDashboard() {
         if (!STATE.authenticated) return;
         try {
             const d = await api('GET', '/admin/api/dashboard');
-            const total = d.totalClients || 0;
-            const cap = typeof d.globalMaxClients === 'number' ? d.globalMaxClients : 0;
-            const pct = cap > 0 ? Math.min(100, Math.round((total / cap) * 100)) : 0;
-
-            $('cap-total-text').textContent = cap > 0
-                ? i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap)
-                : i18n.toPersianDigits(total) + ' / نامحدود';
-            $('cap-pct-badge').textContent = cap > 0 ? i18n.toPersianDigits(pct) + '%' : '∞';
-            const bar = $('cap-gauge-bar');
-            bar.style.width = pct + '%';
-            bar.classList.remove('is-ok', 'is-warn', 'is-full');
-            bar.classList.add(pct >= 90 ? 'is-full' : (pct >= 70 ? 'is-warn' : 'is-ok'));
-
-            $('pub-count-text').textContent = i18n.toPersianDigits(d.activePublishers || 0);
-            $('pub-streams-hint').textContent =
-                i18n.toPersianDigits(d.activeUpStreams || 0) +
-                ' استریم ارسالی (حد ایمن: ' + i18n.toPersianDigits(d.safePublisherLimit || 4) + ')';
-            $('pub-warning-banner').classList.toggle('invisible', !d.publisherWarning);
-
-            const h = d.health || {};
-            if (h.ramTotalMB > 0)
-                $('health-ram-text').textContent = i18n.toPersianDigits(h.ramUsedMB) + ' / ' + i18n.toPersianDigits(h.ramTotalMB) + ' MB';
-            else
-                $('health-ram-text').textContent = 'Go ' + i18n.toPersianDigits(h.goAllocMB || 0) + ' MB';
-            $('health-cpu-text').textContent = (typeof h.cpuPct === 'number')
-                ? i18n.toPersianDigits(h.cpuPct) + '%'
-                : i18n.toPersianDigits(h.numCPU || 0) + ' هسته';
-            $('health-goroutines-text').textContent = i18n.toPersianDigits(h.goroutines || 0);
-            $('health-uptime-text').textContent = formatUptime(h.uptimeSec);
-
-            renderLiveRooms(d.rooms || []);
+            applyDashboardData(d);
         } catch (err) {
             if (err.status !== 401)
                 showToast(err.message, 'error');
@@ -886,6 +925,7 @@
         updateAttendanceExportHref();
         try {
             const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+            STATE.attendanceRows = rows;
             const tbody = $('att-tbody');
             tbody.replaceChildren();
             $('att-empty').classList.toggle('invisible', rows.length > 0);
@@ -1098,6 +1138,26 @@
         $('cls-member-search').addEventListener('input', function() {
             renderClassMembersPicker($('cls-member-search').value);
         });
+        const ROOM_PRESETS = {
+            class: { max: 100, access: 'open', chat: true, recording: true, pub: true },
+            webinar: { max: 500, access: 'open', chat: false, recording: true, pub: true },
+            meeting: { max: 20, access: 'private', chat: true, recording: false, pub: false },
+        };
+        document.querySelectorAll('[data-room-preset]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                const p = ROOM_PRESETS[btn.getAttribute('data-room-preset')];
+                if (!p) return;
+                $('cls-max').value = String(p.max);
+                document.querySelectorAll('input[name="cls-access"]').forEach(function(r) {
+                    r.checked = r.value === p.access;
+                });
+                syncGuestPasswordVisibility();
+                $('cls-guest-chat').checked = p.chat;
+                $('cls-recording').checked = p.recording;
+                $('cls-public').checked = p.pub;
+                showToast('قالب آماده روی فرم اعمال شد.', 'success');
+            });
+        });
 
         $('class-form').addEventListener('submit', async function(e) {
             e.preventDefault();
@@ -1250,10 +1310,51 @@
             if (attDeb) clearTimeout(attDeb);
             attDeb = setTimeout(loadAttendance, 150);
         });
-        $('att-export-btn').addEventListener('click', function(ev) {
+        function csvCell(v) {
+            const s = String(v == null ? '' : v);
+            const safe = /^[=+\-@\t\r]/.test(s) ? ("'" + s) : s;
+            return '"' + safe.replace(/"/g, '""') + '"';
+        }
+        function exportAttendanceCSVClient(rows) {
+            const header = ['کلاس', 'نام کاربر', 'نقش', 'زمان ورود', 'زمان خروج', 'مدت حضور (ثانیه)', 'وضعیت'];
+            const lines = [header.map(csvCell).join(',')];
+            (rows || []).forEach(function(r) {
+                const roleLabel = (ROLE_LABELS[r.role] || {}).text || r.role || '';
+                lines.push([
+                    r.group,
+                    r.username,
+                    roleLabel,
+                    formatDateTimeFa(r.joinedAt),
+                    r.active ? '' : formatDateTimeFa(r.leftAt),
+                    Math.max(0, Math.round(r.durationSec || 0)),
+                    r.active ? 'آنلاین' : 'خارج‌شده',
+                ].map(csvCell).join(','));
+            });
+            const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'attendance.csv';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        }
+        $('att-export-btn').addEventListener('click', async function(ev) {
             ev.preventDefault();
-            downloadAuthenticated($('att-export-btn').href, 'attendance.csv');
+            try {
+                const g = $('att-group-filter') ? $('att-group-filter').value : '';
+                const q = $('att-search') ? $('att-search').value.trim() : '';
+                const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+                STATE.attendanceRows = rows;
+                exportAttendanceCSVClient(rows);
+            } catch (err) {
+                if (err.status !== 401) showToast(err.message, 'error');
+            }
         });
+        if ($('att-print-btn')) {
+            $('att-print-btn').addEventListener('click', function() { window.print(); });
+        }
         $('att-group-filter').addEventListener('change', loadAttendance);
         $('att-clear-btn').addEventListener('click', async function() {
             if (!window.confirm('تاریخچه خروج‌های ثبت‌شده پاک شود؟')) return;

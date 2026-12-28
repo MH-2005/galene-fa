@@ -155,6 +155,7 @@ func main() {
 	defer adminMgr.Close()
 	webserver.AdminHandler = adminMgr.Handler()
 	webserver.BrandingHandler = adminMgr.BrandingHandler()
+	webserver.MetricsHandler = adminMgr.MetricsHandler()
 	webserver.OnUserPasswordChanged = adminMgr.SyncUserPassword
 	group.OnClientEvent = adminMgr.RecordClientEvent
 

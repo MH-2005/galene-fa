@@ -2041,7 +2041,202 @@ body.galene {
     .sr-rec-dot,
     .sr-reconnect-dot,
     .sr-tool-btn.is-hand-raised,
-    .sr-hand-badge {
+    .sr-hand-badge,
+    .sr-reaction-float {
         animation: none;
     }
+    .sr-header,
+    .sr-toast,
+    .sr-modal-backdrop,
+    .sr-dropdown {
+        backdrop-filter: none;
+    }
+}
+
+/* CSS Containment to isolate layout/paint work during rapid chat & presence updates */
+.message-row,
+.sr-user-item,
+.peer {
+    contain: layout style paint;
+}
+
+/* Battery / Data Saver mode disables blur & pulsing decorations */
+[data-power-save="true"] .sr-header,
+[data-power-save="true"] .sr-toast,
+[data-power-save="true"] .sr-modal-backdrop,
+[data-power-save="true"] .sr-dropdown {
+    backdrop-filter: none;
+}
+
+/* Audio-Only active highlight */
+#audio-only-btn.is-active {
+    color: var(--warning);
+    border-color: var(--warning);
+    background: var(--warning-soft);
+}
+
+/* Local recording active highlight */
+#local-rec-btn.is-active {
+    color: var(--danger);
+    border-color: var(--danger);
+    background: var(--danger-soft);
+}
+
+/* Chat load-older pill */
+.sr-load-older-btn {
+    display: block;
+    width: calc(100% - 1rem);
+    margin: 0.4rem auto;
+    padding: 0.3rem 0.7rem;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    background: var(--bg-surface-2);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-full);
+    cursor: pointer;
+}
+.sr-load-older-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--primary);
+}
+
+/* Live Reaction Popover & Floating Layer */
+.sr-reaction-popover {
+    display: flex;
+    flex-direction: row;
+    gap: 0.2rem;
+    padding: 0.35rem;
+    min-width: auto;
+}
+.sr-react-opt {
+    width: 2.15rem;
+    height: 2.15rem;
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    background: transparent;
+    font-size: 1.15rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.12s ease, transform 0.12s ease;
+}
+.sr-react-opt:hover {
+    background: var(--bg-hover);
+    transform: scale(1.15);
+}
+.sr-reactions-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 35;
+}
+@keyframes sr-react-rise {
+    0% { opacity: 0; transform: translateY(0) scale(0.75); }
+    15% { opacity: 1; transform: translateY(-1.5rem) scale(1.1); }
+    100% { opacity: 0; transform: translateY(-14rem) scale(0.95); }
+}
+.sr-reaction-float {
+    position: absolute;
+    bottom: 1.25rem;
+    inset-inline-start: 1.5rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.25rem 0.55rem;
+    border-radius: var(--radius-full);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+    font-size: 1rem;
+    animation: sr-react-rise 2.6s ease-out forwards;
+}
+.sr-reaction-name {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    max-width: 7rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Quick Live Poll Card */
+.sr-poll-card {
+    position: absolute;
+    top: 0.85rem;
+    inset-inline-start: 0.85rem;
+    z-index: 32;
+    width: min(20rem, calc(100% - 1.7rem));
+    padding: 0.8rem 0.9rem;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+.sr-poll-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.88rem;
+}
+.sr-poll-options {
+    display: flex;
+    flex-direction: column;
+    gap: 0.38rem;
+}
+.sr-poll-opt {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    text-align: start;
+    padding: 0.42rem 0.65rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg-surface-2);
+    color: var(--text-primary);
+    font-size: 0.82rem;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.sr-poll-opt.is-voted {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+}
+.sr-poll-meta {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+}
+
+/* Green Room Connection Quality Badge */
+.sr-greenroom-ping {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-top: 0.6rem;
+    flex-wrap: wrap;
+}
+.sr-conn-badge {
+    font-size: 0.76rem;
+    font-weight: 700;
+    padding: 0.16rem 0.55rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border);
+}
+.sr-conn-badge.is-good { color: var(--success); background: var(--success-soft); border-color: var(--success); }
+.sr-conn-badge.is-mid  { color: var(--warning); background: var(--warning-soft); border-color: var(--warning); }
+.sr-conn-badge.is-bad  { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+
+/* Read-only whiteboard viewer disables drawing cursor */
+.sr-whiteboard-panel.is-readonly #whiteboard-canvas {
+    cursor: default;
+}
+.sr-whiteboard-panel.is-readonly .sr-wb-toolbar > .sr-wb-group:first-child {
+    opacity: 0.4;
+    pointer-events: none;
 }

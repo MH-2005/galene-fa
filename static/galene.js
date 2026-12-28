@@ -57,6 +57,22 @@ let activeAudioCtx = null;
 let hiddenTabPaused = false;
 let hiddenTabTimer = null;
 let pushToTalkActive = false;
+let audioOnlyMode = false;
+let audioSaverSuggested = false;
+const CHAT_DOM_MAX = 200;
+/** @type {Array<HTMLElement>} */
+let olderChatRows = [];
+let lastReactionSentAt = 0;
+/** @type {any} */
+let activePoll = null;
+/** @type {any} */
+let localMediaRecorder = null;
+/** @type {Array<Blob>} */
+let localRecChunks = [];
+/** @type {AudioContext|null} */
+let localRecAudioCtx = null;
+/** @type {MediaStream|null} */
+let localRecStream = null;
 /** @type {IntersectionObserver|null} */
 let peerVisibilityObserver = null;
 /** @type {Map<Element, string>} */
@@ -752,6 +768,9 @@ function setButtonsVisibility() {
     setVisibility('whiteboardbutton', !!connected && canPresent);
     setVisibility('mediabutton', !!connected && canPresent && canFile());
     setVisibility('recordbutton', !!connected && canRecord);
+    setVisibility('local-rec-btn', !!connected && (isOp || canPresent) && typeof window.MediaRecorder === 'function');
+    setVisibility('reaction-btn', !!connected && canSendChat);
+    setVisibility('poll-btn', !!connected && (isOp || canPresent));
     setVisibility('raisehandbutton', !!connected);
 
     setVisibility('mediaoptions', canPresent);
@@ -1013,7 +1032,7 @@ document.getElementById('whiteboardbutton').onclick = function(e) {
     if(window['SkyroomWhiteboard'].isOpen())
         window['SkyroomWhiteboard'].close();
     else
-        window['SkyroomWhiteboard'].open();
+        window['SkyroomWhiteboard'].open(true);
 };
 
 document.getElementById('recordbutton').onclick = function(e) {
@@ -1498,10 +1517,14 @@ async function setUpStream(c, stream) {
                 if(settings.localMute)
                     t.enabled = false;
             } else if(t.kind === 'video') {
-                if(settings.blackboardMode) {
+                if(c.label === 'screenshare' || settings.blackboardMode) {
                     t.contentHint = 'detail';
+                } else {
+                    t.contentHint = 'motion';
                 }
             }
+        } else if(c.label === 'screenshare' && t.kind === 'video') {
+            t.contentHint = 'detail';
         }
         t.onended = e => {
             stream.onaddtrack = null;
@@ -3504,6 +3527,59 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         clearChat(id, userId);
         break;
     }
+    case 'wbvec': {
+        let sender = serverConnection && id ? serverConnection.users[id] : null;
+        let sp = (sender && sender.permissions) || [];
+        let allowed = privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0;
+        if(!allowed)
+            return;
+        if(window['SkyroomWhiteboard'] && typeof window['SkyroomWhiteboard'].applyRemoteEvent === 'function')
+            window['SkyroomWhiteboard'].applyRemoteEvent(message);
+        break;
+    }
+    case 'reaction': {
+        const ALLOWED_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉'];
+        let emoji = message && message.emoji;
+        if(ALLOWED_EMOJIS.indexOf(emoji) >= 0)
+            spawnFloatingReaction(emoji, username || '');
+        break;
+    }
+    case 'poll': {
+        let sender = serverConnection && id ? serverConnection.users[id] : null;
+        let sp = (sender && sender.permissions) || [];
+        if(!(privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0))
+            return;
+        if(!message || typeof message !== 'object')
+            return;
+        if(message.action === 'close') {
+            if(activePoll && activePoll.id === message.id)
+                closeActivePollUI();
+            return;
+        }
+        if(message.id && message.question && Array.isArray(message.options) && message.options.length >= 2) {
+            activePoll = {
+                id: String(message.id),
+                question: String(message.question).slice(0, 160),
+                options: message.options.slice(0, 4).map(o => String(o).slice(0, 80)),
+                votes: {},
+                myVote: null,
+            };
+            renderPollCard();
+        }
+        break;
+    }
+    case 'poll-vote': {
+        if(!activePoll || !message || message.pollId !== activePoll.id)
+            return;
+        let idx = parseInt(message.optionIndex, 10);
+        if(isNaN(idx) || idx < 0 || idx >= activePoll.options.length)
+            return;
+        if(id) {
+            activePoll.votes[id] = idx;
+            renderPollCard();
+        }
+        break;
+    }
     case 'token': {
         if(!privileged) {
             console.error(`Got unprivileged message of kind ${kind}`);
@@ -3887,6 +3963,13 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
     let box = document.getElementById('box');
     let stick = isSelf || history || isChatNearBottom(box);
     box.appendChild(row);
+    while(box.children.length > CHAT_DOM_MAX) {
+        let oldest = box.firstElementChild;
+        if(!(oldest instanceof HTMLElement)) break;
+        olderChatRows.push(oldest);
+        box.removeChild(oldest);
+    }
+    updateLoadOlderBtn();
     if(stick) {
         box.scrollTop = box.scrollHeight;
         unreadChatCount = 0;
@@ -3894,6 +3977,17 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
         unreadChatCount++;
     }
     updateUnreadPill();
+}
+
+function updateLoadOlderBtn() {
+    let btn = document.getElementById('chat-load-older-btn');
+    if(!btn) return;
+    if(olderChatRows.length > 0) {
+        btn.textContent = `نمایش پیام‌های قبلی (${SR_I18N.toPersianDigits(olderChatRows.length)})`;
+        btn.classList.remove('invisible');
+    } else {
+        btn.classList.add('invisible');
+    }
 }
 
 /**
@@ -4014,6 +4108,8 @@ function clearChat(id, userId) {
     let box = document.getElementById('box');
     if(!id && !userId) {
         box.textContent = '';
+        olderChatRows = [];
+        updateLoadOlderBtn();
         unreadChatCount = 0;
         updateUnreadPill();
         return;
@@ -5333,6 +5429,11 @@ async function pollConnectionStats() {
         else
             summary.textContent = 'کیفیت اتصال پایدار و مطلوب است.';
     }
+    if(!audioOnlyMode && !audioSaverSuggested && serverConnection.socket &&
+       stats.rttMs !== null && (stats.lossPct >= 8 || stats.rttMs >= 400)) {
+        audioSaverSuggested = true;
+        displayWarning('افت کیفیت اینترنت تشخیص داده شد؛ برای پایداری صدا می‌توانید دکمه «حالت صرفه‌جویی (فقط صدا)» در نوار بالا را فعال کنید.');
+    }
 }
 
 function startStatsPolling() {
@@ -5405,14 +5506,359 @@ window.addEventListener('online', function() {
         }
         isReconnectAttempt = true;
         serverConnect();
+        return;
+    }
+    // Seamless Wi-Fi <-> 4G transition: trigger ICE restart without dropping the room
+    if(serverConnection && serverConnection.socket) {
+        [serverConnection.up, serverConnection.down].forEach(function(map) {
+            for(let id in map) {
+                let st = map[id];
+                if(st && typeof st.restartIce === 'function')
+                    st.restartIce();
+            }
+        });
     }
 });
 
-// Initialize Whiteboard publishing hook
+// Chat load-older restore handler
+let loadOlderBtn = document.getElementById('chat-load-older-btn');
+if(loadOlderBtn) {
+    loadOlderBtn.addEventListener('click', function() {
+        let box = document.getElementById('box');
+        if(!box || olderChatRows.length === 0) return;
+        let prevHeight = box.scrollHeight;
+        let count = Math.min(50, olderChatRows.length);
+        let frag = document.createDocumentFragment();
+        let slice = olderChatRows.splice(olderChatRows.length - count, count);
+        for(let i = 0; i < slice.length; i++)
+            frag.appendChild(slice[i]);
+        box.insertBefore(frag, box.firstChild);
+        box.scrollTop = Math.max(0, box.scrollHeight - prevHeight);
+        updateLoadOlderBtn();
+    });
+}
+
+// Audio-Only data & battery saver mode
+function setAudioOnlyMode(enabled) {
+    audioOnlyMode = !!enabled;
+    document.documentElement.setAttribute('data-power-save', audioOnlyMode ? 'true' : 'false');
+    let btn = document.getElementById('audio-only-btn');
+    let icon = document.getElementById('audio-only-icon');
+    if(btn) {
+        btn.classList.toggle('is-active', audioOnlyMode);
+        btn.setAttribute('aria-pressed', audioOnlyMode ? 'true' : 'false');
+    }
+    if(icon)
+        icon.setAttribute('href', audioOnlyMode ? '/icons.svg#icon-volume-x' : '/icons.svg#icon-volume-2');
+    if(!serverConnection || !serverConnection.socket)
+        return;
+    if(audioOnlyMode) {
+        serverConnection.request({'': ['audio']});
+        displaySuccess('حالت صرفه‌جویی (فقط صدا) فعال شد.');
+    } else {
+        serverConnection.request(mapRequest(getSettings().request));
+        for(let id in serverConnection.down) {
+            let st = serverConnection.down[id];
+            if(st && st.userdata && st.userdata.requested)
+                delete st.userdata.requested.low;
+        }
+        reconsiderDownRate();
+        displaySuccess('دریافت تصویر دوباره فعال شد.');
+    }
+}
+let audioOnlyBtn = document.getElementById('audio-only-btn');
+if(audioOnlyBtn)
+    audioOnlyBtn.addEventListener('click', function() { setAudioOnlyMode(!audioOnlyMode); });
+
+// Live Floating Reactions (WebSocket userMessage, zero server state)
+function spawnFloatingReaction(emoji, name) {
+    let layer = document.getElementById('reactions-layer');
+    if(!layer) return;
+    while(layer.children.length >= 16)
+        layer.removeChild(layer.firstElementChild);
+    let el = document.createElement('span');
+    el.className = 'sr-reaction-float';
+    let em = document.createElement('span');
+    em.textContent = emoji;
+    el.appendChild(em);
+    if(name) {
+        let nm = document.createElement('span');
+        nm.className = 'sr-reaction-name';
+        nm.textContent = name;
+        el.appendChild(nm);
+    }
+    layer.appendChild(el);
+    setTimeout(function() {
+        if(el.parentElement) el.parentElement.removeChild(el);
+    }, 2700);
+}
+let reactBtn = document.getElementById('reaction-btn');
+let reactPop = document.getElementById('reaction-popover');
+if(reactBtn && reactPop) {
+    reactBtn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        let hidden = reactPop.classList.toggle('invisible');
+        reactBtn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    });
+    reactPop.querySelectorAll('.sr-react-opt').forEach(function(opt) {
+        opt.addEventListener('click', function() {
+            reactPop.classList.add('invisible');
+            reactBtn.setAttribute('aria-expanded', 'false');
+            let now = Date.now();
+            if(now - lastReactionSentAt < 1200) return;
+            if(!serverConnection || !serverConnection.socket) return;
+            lastReactionSentAt = now;
+            let emoji = opt.getAttribute('data-emoji') || '👍';
+            serverConnection.userMessage('reaction', '', { emoji: emoji });
+        });
+    });
+    document.addEventListener('click', function(e) {
+        if(!reactPop.contains(e.target) && e.target !== reactBtn) {
+            reactPop.classList.add('invisible');
+            reactBtn.setAttribute('aria-expanded', 'false');
+        }
+    });
+}
+
+// Quick Live Poll (zero backend state)
+function closeActivePollUI() {
+    activePoll = null;
+    let card = document.getElementById('poll-overlay');
+    if(card) card.classList.add('invisible');
+}
+function renderPollCard() {
+    let card = document.getElementById('poll-overlay');
+    if(!card || !activePoll) return;
+    let qEl = document.getElementById('poll-card-question');
+    let optsEl = document.getElementById('poll-card-options');
+    let metaEl = document.getElementById('poll-card-meta');
+    let closeBtn = document.getElementById('poll-card-close');
+    if(qEl) qEl.textContent = activePoll.question;
+    let perms = (serverConnection && serverConnection.permissions) || [];
+    if(closeBtn)
+        closeBtn.classList.toggle('invisible', perms.indexOf('op') < 0 && perms.indexOf('present') < 0);
+    let counts = activePoll.options.map(() => 0);
+    let total = 0;
+    for(let uid in activePoll.votes) {
+        let v = activePoll.votes[uid];
+        if(v >= 0 && v < counts.length) {
+            counts[v]++;
+            total++;
+        }
+    }
+    if(optsEl) {
+        optsEl.replaceChildren();
+        activePoll.options.forEach(function(label, idx) {
+            let b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'sr-poll-opt' + (activePoll.myVote === idx ? ' is-voted' : '');
+            let sp = document.createElement('span');
+            sp.textContent = label;
+            let pct = total > 0 ? Math.round((counts[idx] / total) * 100) : 0;
+            let stat = document.createElement('span');
+            stat.className = 'tabular-nums';
+            stat.textContent = `${SR_I18N.toPersianDigits(counts[idx])} (${SR_I18N.toPersianDigits(pct)}%)`;
+            b.appendChild(sp);
+            b.appendChild(stat);
+            b.addEventListener('click', function() {
+                if(!serverConnection || !serverConnection.socket || !activePoll) return;
+                activePoll.myVote = idx;
+                if(serverConnection.id) activePoll.votes[serverConnection.id] = idx;
+                serverConnection.userMessage('poll-vote', '', { pollId: activePoll.id, optionIndex: idx }, true);
+                renderPollCard();
+            });
+            optsEl.appendChild(b);
+        });
+    }
+    if(metaEl)
+        metaEl.textContent = `مجموع آرا: ${SR_I18N.toPersianDigits(total)}`;
+    card.classList.remove('invisible');
+}
+let pollBtn = document.getElementById('poll-btn');
+let pollModal = document.getElementById('poll-modal');
+if(pollBtn && pollModal) {
+    pollBtn.addEventListener('click', function() { pollModal.classList.remove('invisible'); });
+    ['poll-modal-close', 'poll-modal-cancel'].forEach(function(id) {
+        let el = document.getElementById(id);
+        if(el) el.addEventListener('click', function() { pollModal.classList.add('invisible'); });
+    });
+    let pollForm = document.getElementById('poll-form');
+    if(pollForm) {
+        pollForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            if(!serverConnection || !serverConnection.socket) return;
+            let q = getInputElement('poll-question-input').value.trim();
+            let opts = ['poll-opt-1', 'poll-opt-2', 'poll-opt-3', 'poll-opt-4']
+                .map(id => getInputElement(id).value.trim())
+                .filter(Boolean);
+            if(!q || opts.length < 2) return;
+            let pid = 'p-' + Date.now();
+            serverConnection.userMessage('poll', '', { id: pid, question: q, options: opts });
+            pollModal.classList.add('invisible');
+            pollForm.reset();
+        });
+    }
+    let pollCloseBtn = document.getElementById('poll-card-close');
+    if(pollCloseBtn) {
+        pollCloseBtn.addEventListener('click', function() {
+            if(activePoll && serverConnection && serverConnection.socket)
+                serverConnection.userMessage('poll', '', { action: 'close', id: activePoll.id });
+            closeActivePollUI();
+        });
+    }
+}
+
+// Optional Client-Side Local Recording (keeps server-side recording intact!)
+function stopLocalRecording() {
+    let btn = document.getElementById('local-rec-btn');
+    let lbl = document.getElementById('local-rec-label');
+    if(localMediaRecorder && localMediaRecorder.state !== 'inactive') {
+        try { localMediaRecorder.stop(); } catch(e) { /* ignore */ }
+    }
+    if(localRecAudioCtx) {
+        try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
+        localRecAudioCtx = null;
+    }
+    localRecStream = null;
+    if(btn) btn.classList.remove('is-active');
+    if(lbl) lbl.textContent = 'ضبط محلی';
+}
+function startLocalRecording() {
+    if(typeof window.MediaRecorder !== 'function') {
+        displayError('مرورگر شما از ضبط محلی پشتیبانی نمی‌کند.');
+        return;
+    }
+    let tracks = [];
+    let audioCtx = null;
+    let mixedAudioDest = null;
+    const addAudioFrom = function(stream) {
+        if(!stream || stream.getAudioTracks().length === 0) return;
+        const AudioCtx = window.AudioContext || window['webkitAudioContext'];
+        if(!AudioCtx) {
+            tracks.push(stream.getAudioTracks()[0]);
+            return;
+        }
+        if(!audioCtx) {
+            audioCtx = new AudioCtx();
+            mixedAudioDest = audioCtx.createMediaStreamDestination();
+        }
+        try {
+            let src = audioCtx.createMediaStreamSource(stream);
+            src.connect(mixedAudioDest);
+        } catch(e) { /* ignore */ }
+    };
+    let primaryVideo = null;
+    const inspectMap = function(map) {
+        for(let id in map) {
+            let st = map[id];
+            if(!st || !st.stream) continue;
+            addAudioFrom(st.stream);
+            let vts = st.stream.getVideoTracks();
+            if(vts.length > 0 && (!primaryVideo || st.label === 'screenshare'))
+                primaryVideo = vts[0];
+        }
+    };
+    if(serverConnection) {
+        inspectMap(serverConnection.up);
+        inspectMap(serverConnection.down);
+    }
+    if(primaryVideo) tracks.push(primaryVideo);
+    if(mixedAudioDest)
+        mixedAudioDest.stream.getAudioTracks().forEach(t => tracks.push(t));
+    if(tracks.length === 0) {
+        displayWarning('هیچ استریم صوتی یا تصویری فعالی برای ضبط محلی یافت نشد.');
+        if(audioCtx) audioCtx.close().catch(() => {});
+        return;
+    }
+    let stream = new MediaStream(tracks);
+    let mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? 'video/webm;codecs=vp8,opus'
+        : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '');
+    let rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+    localRecChunks = [];
+    localRecAudioCtx = audioCtx;
+    localRecStream = stream;
+    rec.ondataavailable = function(ev) {
+        if(ev.data && ev.data.size > 0) localRecChunks.push(ev.data);
+    };
+    rec.onstop = function() {
+        let blob = new Blob(localRecChunks, { type: rec.mimeType || 'video/webm' });
+        localRecChunks = [];
+        if(blob.size > 0) {
+            let url = URL.createObjectURL(blob);
+            let a = document.createElement('a');
+            a.href = url;
+            a.download = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            displaySuccess('فایل ضبط محلی روی سیستم شما ذخیره شد.');
+        }
+        localMediaRecorder = null;
+    };
+    localMediaRecorder = rec;
+    rec.start(2000);
+    let btn = document.getElementById('local-rec-btn');
+    let lbl = document.getElementById('local-rec-label');
+    if(btn) btn.classList.add('is-active');
+    if(lbl) lbl.textContent = 'توقف ضبط محلی';
+    displaySuccess('ضبط محلی در مرورگر آغاز شد (بدون مصرف منابع سرور).');
+}
+let localRecBtn = document.getElementById('local-rec-btn');
+if(localRecBtn) {
+    localRecBtn.addEventListener('click', function() {
+        if(localMediaRecorder && localMediaRecorder.state !== 'inactive')
+            stopLocalRecording();
+        else
+            startLocalRecording();
+    });
+}
+
+// Green Room 3-level connection quality test
+let grPingBtn = document.getElementById('greenroom-ping-btn');
+let grPingBadge = document.getElementById('greenroom-ping-badge');
+if(grPingBtn && grPingBadge) {
+    grPingBtn.addEventListener('click', async function() {
+        grPingBadge.className = 'sr-conn-badge tabular-nums';
+        grPingBadge.textContent = 'در حال بررسی...';
+        grPingBadge.classList.remove('invisible');
+        try {
+            let samples = [];
+            for(let i = 0; i < 3; i++) {
+                let t0 = performance.now();
+                let resp = await fetch('/public-groups.json', { cache: 'no-store' });
+                if(!resp.ok) throw new Error('status ' + resp.status);
+                await resp.text();
+                samples.push(performance.now() - t0);
+            }
+            let avg = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+            if(avg < 120) {
+                grPingBadge.classList.add('is-good');
+                grPingBadge.textContent = `عالی (${SR_I18N.toPersianDigits(avg)} ms)`;
+            } else if(avg < 300) {
+                grPingBadge.classList.add('is-mid');
+                grPingBadge.textContent = `متوسط (${SR_I18N.toPersianDigits(avg)} ms)`;
+            } else {
+                grPingBadge.classList.add('is-bad');
+                grPingBadge.textContent = `ضعیف (${SR_I18N.toPersianDigits(avg)} ms)`;
+            }
+        } catch(e) {
+            grPingBadge.classList.add('is-bad');
+            grPingBadge.textContent = 'ضعیف / خطا در اتصال';
+        }
+    });
+}
+
+// Initialize Whiteboard publishing & Vector Sync hooks
 if(window['SkyroomWhiteboard']) {
     window['SkyroomWhiteboard'].init({
         onError: function(err) {
             displayError(SR_I18N.translateError(err));
+        },
+        onVectorEvent: function(evt) {
+            if(serverConnection && serverConnection.socket)
+                serverConnection.userMessage('wbvec', '', evt, true);
         },
         onStartShare: async function(stream) {
             let c = newUpStream();

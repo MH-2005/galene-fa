@@ -8,6 +8,10 @@ Type=simple
 User=fastroom
 Group=fastroom
 WorkingDirectory=/opt/fastroom
+# Adjust GOMEMLIMIT to ~80% of available RAM (e.g. 1600MiB on 2 GB RAM, 3200MiB on 4 GB RAM).
+Environment=GOGC=200
+Environment=GOMEMLIMIT=1600MiB
+# Tip: use "-udp-range 40000" (single port ICEUDPMux) for easier firewalls and lower FD use.
 ExecStart=/opt/fastroom/fastroom -insecure -http 127.0.0.1:8443 -udp-range 40000-41000 -turn :1194
 Restart=always
 RestartSec=3

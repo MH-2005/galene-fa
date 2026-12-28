@@ -770,3 +770,34 @@
     font-size: 0.8rem;
     word-break: break-all;
 }
+
+.adm-preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+@media print {
+    .adm-header,
+    .adm-toolbar-actions,
+    .adm-filters,
+    .adm-modal-backdrop,
+    .adm-toasts,
+    .adm-footer {
+        display: none !important;
+    }
+    body,
+    .adm-body,
+    .adm-card {
+        background: #fff !important;
+        color: #000 !important;
+        box-shadow: none !important;
+        border: none !important;
+    }
+    .adm-table th,
+    .adm-table td {
+        color: #000 !important;
+        border-color: #cbd5e1 !important;
+        white-space: normal !important;
+    }
+}

@@ -34,14 +34,26 @@
     let currentColor = '#1e293b';
     let currentSize = 4;
     let isSharing = false;
+    let isVectorSharing = false;
+    let isReadOnly = false;
     let keepaliveTick = 0;
 
     /** @type {Array<{ bg: string, committedCanvas: HTMLCanvasElement, committedCtx: CanvasRenderingContext2D, baseCanvas: HTMLCanvasElement, baseCtx: CanvasRenderingContext2D, commands: Array<any>, redo: Array<any> }>} */
     let slides = [];
     let slideIndex = 0;
 
-    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void }} */
+    /** @type {{ onStartShare?: (stream: MediaStream) => Promise<void>, onStopShare?: () => void, onClose?: () => void, onError?: (err: unknown) => void, onVectorEvent?: (evt: any) => void }} */
     let callbacks = {};
+
+    function emitVector(evt) {
+        if (!isVectorSharing || isReadOnly || !callbacks.onVectorEvent)
+            return;
+        try {
+            callbacks.onVectorEvent(evt);
+        } catch (err) {
+            reportError(err);
+        }
+    }
 
     function i18n() {
         return /** @type {any} */(window['SkyroomI18n']);
@@ -187,7 +199,7 @@
         }
     }
 
-    function pushCommand(cmd) {
+    function pushCommand(cmd, fromRemote) {
         const slide = slides[slideIndex];
         if (!slide)
             return;
@@ -202,6 +214,8 @@
         } else {
             drawCommand(slide.baseCtx, cmd);
         }
+        if (!fromRemote)
+            emitVector({ action: 'cmd', slideIndex: slideIndex, bg: slide.bg, cmd: cmd });
         syncToolbar();
     }
 
@@ -229,10 +243,20 @@
             bgBtn.textContent = slide.bg === BG_BOARD ? 'تخته سیاه' : 'تخته سفید';
         const shareBtn = document.getElementById('wb-share-btn');
         if (shareBtn) {
-            shareBtn.textContent = isSharing ? 'توقف اشتراک تخته' : 'شروع اشتراک تخته';
-            shareBtn.classList.toggle('btn-danger', isSharing);
-            shareBtn.classList.toggle('btn-primary', !isSharing);
+            shareBtn.textContent = isVectorSharing ? 'توقف اشتراک برداری' : 'اشتراک برداری زنده';
+            shareBtn.classList.toggle('btn-danger', isVectorSharing);
+            shareBtn.classList.toggle('btn-primary', !isVectorSharing);
+            shareBtn.classList.toggle('invisible', isReadOnly);
         }
+        const vidBtn = document.getElementById('wb-video-sync-btn');
+        if (vidBtn) {
+            vidBtn.textContent = isSharing ? 'توقف ویدیو (ضبط)' : 'ضبط تصویری تخته';
+            vidBtn.classList.toggle('is-active', isSharing);
+            vidBtn.classList.toggle('invisible', isReadOnly);
+        }
+        const panel = document.getElementById('whiteboard-panel');
+        if (panel)
+            panel.classList.toggle('is-readonly', isReadOnly);
     }
 
     function getCanvasCoords(e) {
@@ -314,7 +338,7 @@
     }
 
     function onPointerDown(e) {
-        if (!canvas || !ctx)
+        if (!canvas || !ctx || isReadOnly)
             return;
         const pt = getCanvasCoords(e);
         if (tool === 'text') {
@@ -391,34 +415,40 @@
         renderCurrentSlide(null);
     }
 
-    function loadSlide(idx) {
-        if (idx < 0 || idx >= slides.length)
+    function loadSlide(idx, fromRemote) {
+        if (idx < 0)
             return;
+        while (idx >= slides.length)
+            slides.push(newSlide(BG_WHITE));
         removeInlineTextInput();
         slideIndex = idx;
         renderCurrentSlide(null);
+        if (!fromRemote)
+            emitVector({ action: 'slide', slideIndex: slideIndex });
         syncToolbar();
     }
 
-    function addSlide() {
+    function addSlide(fromRemote) {
         removeInlineTextInput();
         const bg = slides[slideIndex] ? slides[slideIndex].bg : BG_WHITE;
         slides.push(newSlide(bg));
         slideIndex = slides.length - 1;
         renderCurrentSlide(null);
+        if (!fromRemote)
+            emitVector({ action: 'addSlide', bg: bg, slideIndex: slideIndex });
         syncToolbar();
     }
 
-    function clearCurrentSlide() {
+    function clearCurrentSlide(fromRemote) {
         removeInlineTextInput();
         const slide = slides[slideIndex];
         if (!slide)
             return;
-        pushCommand({ type: 'clear' });
+        pushCommand({ type: 'clear' }, fromRemote);
         renderCurrentSlide(null);
     }
 
-    function toggleBackground() {
+    function toggleBackground(fromRemote) {
         removeInlineTextInput();
         const slide = slides[slideIndex];
         if (!slide)
@@ -434,6 +464,8 @@
         }
         // Background is separate from transparent drawing layers, so eraser paths stay clean
         renderCurrentSlide(null);
+        if (!fromRemote)
+            emitVector({ action: 'bg', slideIndex: slideIndex, bg: slide.bg });
         syncToolbar();
     }
 
@@ -517,7 +549,91 @@
             callbacks.onStopShare();
     }
 
-    function open() {
+    function startVectorShare() {
+        if (isReadOnly || isVectorSharing)
+            return;
+        isVectorSharing = true;
+        const slide = slides[slideIndex];
+        emitVector({
+            action: 'open',
+            slideIndex: slideIndex,
+            bg: slide ? slide.bg : BG_WHITE,
+            slidesCount: slides.length,
+        });
+        syncToolbar();
+    }
+
+    function stopVectorShare(silent) {
+        if (!isVectorSharing)
+            return;
+        if (!silent)
+            emitVector({ action: 'close' });
+        isVectorSharing = false;
+        syncToolbar();
+    }
+
+    function applyRemoteEvent(evt) {
+        if (!evt || typeof evt !== 'object')
+            return;
+        if (evt.action === 'close') {
+            if (isReadOnly)
+                close();
+            return;
+        }
+        isReadOnly = true;
+        open();
+        if (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < 100) {
+            while (evt.slideIndex >= slides.length)
+                slides.push(newSlide(BG_WHITE));
+            slideIndex = evt.slideIndex;
+        }
+        const slide = slides[slideIndex];
+        if (!slide)
+            return;
+        if (evt.action === 'open') {
+            if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
+                slide.bg = evt.bg;
+            renderCurrentSlide(null);
+            syncToolbar();
+        } else if (evt.action === 'cmd' && evt.cmd) {
+            if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
+                slide.bg = evt.bg;
+            pushCommand(evt.cmd, true);
+            renderCurrentSlide(null);
+        } else if (evt.action === 'undo') {
+            if (slide.commands.length > 0) {
+                slide.redo.push(slide.commands.pop());
+                rebuildBaseLayer(slide);
+                renderCurrentSlide(null);
+                syncToolbar();
+            }
+        } else if (evt.action === 'redo') {
+            if (slide.redo.length > 0) {
+                const cmd = slide.redo.pop();
+                slide.commands.push(cmd);
+                drawCommand(slide.baseCtx, cmd);
+                renderCurrentSlide(null);
+                syncToolbar();
+            }
+        } else if (evt.action === 'bg') {
+            if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
+                slide.bg = evt.bg;
+            renderCurrentSlide(null);
+            syncToolbar();
+        } else if (evt.action === 'addSlide') {
+            slides.push(newSlide(evt.bg === BG_BOARD ? BG_BOARD : BG_WHITE));
+            slideIndex = slides.length - 1;
+            renderCurrentSlide(null);
+            syncToolbar();
+        } else if (evt.action === 'slide') {
+            renderCurrentSlide(null);
+            syncToolbar();
+        }
+    }
+
+    function open(asPresenter) {
+        if (asPresenter)
+            isReadOnly = false;
         const panel = document.getElementById('whiteboard-panel');
         if (panel)
             panel.classList.remove('invisible');
@@ -599,35 +715,49 @@
             if (el) el.addEventListener('click', fn);
         };
         bind('wb-undo', function() {
+            if (isReadOnly) return;
             const s = slides[slideIndex];
             if (!s || s.commands.length === 0) return;
             s.redo.push(s.commands.pop());
             rebuildBaseLayer(s);
             renderCurrentSlide(null);
+            emitVector({ action: 'undo', slideIndex: slideIndex });
             syncToolbar();
         });
         bind('wb-redo', function() {
+            if (isReadOnly) return;
             const s = slides[slideIndex];
             if (!s || s.redo.length === 0) return;
             const cmd = s.redo.pop();
             s.commands.push(cmd);
             drawCommand(s.baseCtx, cmd);
             renderCurrentSlide(null);
+            emitVector({ action: 'redo', slideIndex: slideIndex });
             syncToolbar();
         });
-        bind('wb-clear', clearCurrentSlide);
-        bind('wb-bg-toggle', toggleBackground);
-        bind('wb-prev-slide', function() { loadSlide(slideIndex - 1); });
-        bind('wb-next-slide', function() { loadSlide(slideIndex + 1); });
-        bind('wb-add-slide', addSlide);
+        bind('wb-clear', function() { if (!isReadOnly) clearCurrentSlide(false); });
+        bind('wb-bg-toggle', function() { if (!isReadOnly) toggleBackground(false); });
+        bind('wb-prev-slide', function() { if (!isReadOnly) loadSlide(slideIndex - 1, false); });
+        bind('wb-next-slide', function() { if (!isReadOnly) loadSlide(slideIndex + 1, false); });
+        bind('wb-add-slide', function() { if (!isReadOnly) addSlide(false); });
         bind('wb-download', downloadPNG);
         bind('wb-share-btn', function() {
+            if (isReadOnly) return;
+            if (isVectorSharing)
+                stopVectorShare(false);
+            else
+                startVectorShare();
+        });
+        bind('wb-video-sync-btn', function() {
+            if (isReadOnly) return;
             if (isSharing)
                 stopShare(false);
             else
                 startShare().catch(reportError);
         });
         bind('wb-close-btn', function() {
+            if (!isReadOnly && isVectorSharing)
+                stopVectorShare(false);
             if (isSharing)
                 stopShare(false);
             close();
@@ -642,6 +772,11 @@
         close: close,
         isOpen: isOpen,
         isSharing: function() { return isSharing; },
+        isVectorSharing: function() { return isVectorSharing; },
+        startVectorShare: startVectorShare,
+        stopVectorShare: stopVectorShare,
+        applyRemoteEvent: applyRemoteEvent,
+        setReadOnly: function(v) { isReadOnly = !!v; syncToolbar(); },
         startShare: startShare,
         stopShare: stopShare,
     };

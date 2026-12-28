@@ -162,10 +162,40 @@
             <span class="sr-tool-label">پخش مدیا</span>
           </button>
 
-          <!-- Record Session (op + record permission only) -->
-          <button id="recordbutton" type="button" class="sr-tool-btn invisible" title="ضبط جلسه">
+          <!-- Record Session (op + record permission only — saves on server) -->
+          <button id="recordbutton" type="button" class="sr-tool-btn invisible" title="ضبط جلسه روی سرور">
             <svg class="icon" aria-hidden="true"><use id="record-icon" href="/icons.svg#icon-record"></use></svg>
             <span id="record-label" class="sr-tool-label">ضبط</span>
+          </button>
+
+          <!-- Optional Local Browser Recording (zero server load) -->
+          <button id="local-rec-btn" type="button" class="sr-tool-btn invisible" title="ضبط محلی روی سیستم شما (بدون فشار روی سرور)">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+            <span id="local-rec-label" class="sr-tool-label">ضبط محلی</span>
+          </button>
+
+          <!-- Live Reaction Popover -->
+          <div class="sr-menu-wrap">
+            <button id="reaction-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="واکنش زنده" aria-label="واکنش زنده" aria-haspopup="true" aria-expanded="false" aria-controls="reaction-popover">
+              <span aria-hidden="true">👍</span>
+            </button>
+            <div id="reaction-popover" class="sr-dropdown sr-reaction-popover invisible" role="menu" aria-label="ارسال واکنش">
+              <button type="button" class="sr-react-opt" data-emoji="👍" aria-label="تایید">👍</button>
+              <button type="button" class="sr-react-opt" data-emoji="👏" aria-label="تشویق">👏</button>
+              <button type="button" class="sr-react-opt" data-emoji="❤️" aria-label="لایک">❤️</button>
+              <button type="button" class="sr-react-opt" data-emoji="😂" aria-label="لبخند">😂</button>
+              <button type="button" class="sr-react-opt" data-emoji="🎉" aria-label="تبریک">🎉</button>
+            </div>
+          </div>
+
+          <!-- Quick Poll (op & present) -->
+          <button id="poll-btn" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="نظرسنجی زنده" aria-label="نظرسنجی زنده">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+          </button>
+
+          <!-- Audio-Only Data Saver Mode -->
+          <button id="audio-only-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="حالت صرفه‌جویی (فقط صدا)" aria-label="حالت فقط صدا" aria-pressed="false">
+            <svg class="icon" aria-hidden="true"><use id="audio-only-icon" href="/icons.svg#icon-volume-2"></use></svg>
           </button>
         </nav>
 
@@ -264,6 +294,7 @@
               </div>
 
               <div class="sr-chat-body">
+                <button id="chat-load-older-btn" type="button" class="sr-load-older-btn invisible">نمایش پیام‌های قبلی</button>
                 <div id="box" class="sr-chat-messages" role="log" aria-live="polite"></div>
                 <button id="new-messages-btn" type="button" class="sr-new-messages-pill invisible">
                   <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chevron-down"></use></svg>
@@ -312,6 +343,21 @@
 
             <div class="video-container invisible" id="video-container">
               <div id="peers" class="sr-peers-grid"></div>
+            </div>
+
+            <!-- Live Floating Reactions Layer -->
+            <div id="reactions-layer" class="sr-reactions-layer" aria-hidden="true"></div>
+
+            <!-- Live Quick Poll Card -->
+            <div id="poll-overlay" class="sr-poll-card invisible" role="region" aria-label="نظرسنجی زنده">
+              <div class="sr-poll-head">
+                <strong id="poll-card-question"></strong>
+                <button id="poll-card-close" type="button" class="sr-tool-btn sr-tool-btn-icon invisible" title="بستن نظرسنجی" aria-label="بستن نظرسنجی">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+                </button>
+              </div>
+              <div id="poll-card-options" class="sr-poll-options"></div>
+              <div id="poll-card-meta" class="sr-poll-meta tabular-nums"></div>
             </div>
 
             <!-- Live Captions -->
@@ -385,7 +431,8 @@
                   <button id="wb-download" type="button" class="sr-tool-btn sr-tool-btn-icon" title="دانلود تصویر PNG">
                     <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
                   </button>
-                  <button id="wb-share-btn" type="button" class="btn btn-sm btn-primary">شروع اشتراک تخته</button>
+                  <button id="wb-share-btn" type="button" class="btn btn-sm btn-primary">اشتراک برداری زنده</button>
+                  <button id="wb-video-sync-btn" type="button" class="btn btn-sm btn-ghost" title="ارسال تصویر تخته برای ذخیره در ضبط سروری">ضبط تصویری تخته</button>
                   <button id="wb-close-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="بستن تخته سفید">
                     <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
                   </button>
@@ -502,6 +549,13 @@
           <video id="test-video" controls muted autoplay playsinline></video>
           <span class="sr-meter-label">سطح صدای میکروفون:</span>
           <canvas id="test-fft" width="320" height="50"></canvas>
+          <div class="sr-greenroom-ping">
+            <button id="greenroom-ping-btn" type="button" class="btn btn-sm btn-ghost">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-wifi"></use></svg>
+              <span>تست کیفیت اتصال</span>
+            </button>
+            <span id="greenroom-ping-badge" class="sr-conn-badge invisible tabular-nums"></span>
+          </div>
         </details>
       </section>
     </div>
@@ -716,6 +770,44 @@
         </div>
       </form>
     </dialog>
+
+    <!-- Quick Live Poll Creation Modal -->
+    <div id="poll-modal" class="sr-modal-backdrop invisible" role="dialog" aria-modal="true" aria-labelledby="poll-modal-title">
+      <div class="sr-modal">
+        <div class="sr-modal-header">
+          <h2 id="poll-modal-title">ایجاد نظرسنجی زنده</h2>
+          <button id="poll-modal-close" type="button" class="sr-tool-btn sr-tool-btn-icon" aria-label="بستن">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+          </button>
+        </div>
+        <form id="poll-form" class="sr-modal-body">
+          <div class="sr-field">
+            <label for="poll-question-input">سوال نظرسنجی:</label>
+            <input id="poll-question-input" type="text" class="form-control bidi" maxlength="160" placeholder="مثلاً: آیا صدا و تصویر واضح است؟" required/>
+          </div>
+          <div class="sr-field">
+            <label for="poll-opt-1">گزینه ۱:</label>
+            <input id="poll-opt-1" type="text" class="form-control bidi" maxlength="80" placeholder="بله" required/>
+          </div>
+          <div class="sr-field">
+            <label for="poll-opt-2">گزینه ۲:</label>
+            <input id="poll-opt-2" type="text" class="form-control bidi" maxlength="80" placeholder="خیر" required/>
+          </div>
+          <div class="sr-field">
+            <label for="poll-opt-3">گزینه ۳ (اختیاری):</label>
+            <input id="poll-opt-3" type="text" class="form-control bidi" maxlength="80"/>
+          </div>
+          <div class="sr-field">
+            <label for="poll-opt-4">گزینه ۴ (اختیاری):</label>
+            <input id="poll-opt-4" type="text" class="form-control bidi" maxlength="80"/>
+          </div>
+          <div class="sr-modal-footer">
+            <button id="poll-modal-cancel" type="button" class="btn btn-ghost">انصراف</button>
+            <button type="submit" class="btn btn-primary">شروع نظرسنجی</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <!-- Video Controls Templates -->
     <div id="videocontrols-template" class="invisible">
