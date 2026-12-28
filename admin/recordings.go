@@ -2,11 +2,15 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jech/galene/group"
 )
 
 // RecordingItem describes a single recorded media file on disk.
@@ -128,10 +132,29 @@ func (m *Manager) ListRecordings(groupFilter string) (RecordingsSummary, error) 
 	return sum, nil
 }
 
+func isRoomActivelyRecording(slug string) bool {
+	g := group.Get(slug)
+	if g == nil {
+		return false
+	}
+	recording := false
+	g.Range(func(c group.Client) bool {
+		if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+			recording = true
+			return false
+		}
+		return true
+	})
+	return recording
+}
+
 func (m *Manager) DeleteRecording(slug, filename string) error {
 	p, err := m.SafeRecordingPath(slug, filename)
 	if err != nil {
 		return err
+	}
+	if isRoomActivelyRecording(slug) {
+		return fmt.Errorf("%w: ضبط این کلاس در حال انجام است؛ ابتدا ضبط را متوقف کنید", ErrConflict)
 	}
 	if err := os.Remove(p); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

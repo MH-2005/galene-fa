@@ -144,7 +144,7 @@
         const cur = document.documentElement.getAttribute('data-theme') || 'dark';
         const next = cur === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', next);
-        try { window.localStorage.setItem('skyroom.theme', next); } catch (e) { /* ignore */ }
+        try { window.localStorage.setItem('fastroom.theme', next); } catch (e) { /* ignore */ }
         syncThemeIcons();
     }
 

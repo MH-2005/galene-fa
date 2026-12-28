@@ -633,7 +633,12 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	}()
 
 	clients := g.getClientsUnlocked(nil)
 
@@ -741,9 +746,6 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 	u := c.Username()
 	p := c.Permissions()
-	if !isSystem && OnClientEvent != nil {
-		OnClientEvent("join", g.Name(), id, u, p)
-	}
 	s := c.Data()
 	c.PushClient(g.Name(), "add", c.Id(), u, p, s)
 	for _, cc := range clients {
@@ -751,6 +753,14 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 		uu := cc.Username()
 		c.PushClient(g.Name(), "add", cc.Id(), uu, pp, cc.Data())
 		cc.PushClient(g.Name(), "add", id, u, p, s)
+	}
+	gName := g.Name()
+	g.mu.Unlock()
+	locked = false
+
+	// Fire attendance callback outside g.mu to avoid blocking concurrent joins
+	if !isSystem && OnClientEvent != nil {
+		OnClientEvent("join", gName, id, u, p)
 	}
 
 	return g, nil

@@ -45,6 +45,7 @@ func newTestManager(t *testing.T, initUser, initPass string) (*Manager, string, 
 	if err != nil {
 		t.Fatalf("admin.New failed: %v", err)
 	}
+	t.Cleanup(mgr.Close)
 	return mgr, dataDir, groupsDir
 }
 

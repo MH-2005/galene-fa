@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const maxAttendanceRecords = 5000
+const (
+	maxAttendanceRecords   = 5000
+	attendanceFlushSeconds = 12
+)
 
 // AttendanceRecord tracks a single participant join/leave interval.
 type AttendanceRecord struct {
@@ -87,8 +90,53 @@ func roleFromPermissions(perms []string) string {
 	return "observe"
 }
 
+func (m *Manager) startAttendanceFlusher() {
+	go func() {
+		defer close(m.attDone)
+		ticker := time.NewTicker(attendanceFlushSeconds * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				_ = m.FlushAttendance()
+			case <-m.attStop:
+				_ = m.FlushAttendance()
+				return
+			}
+		}
+	}()
+}
+
+// FlushAttendance persists dirty attendance history outside join/leave hot paths.
+func (m *Manager) FlushAttendance() error {
+	m.attMu.Lock()
+	if !m.attDirty {
+		m.attMu.Unlock()
+		return nil
+	}
+	snapshot := make([]AttendanceRecord, 0, len(m.attendance))
+	for _, r := range m.attendance {
+		if !r.Active {
+			snapshot = append(snapshot, r)
+		}
+	}
+	m.attDirty = false
+	m.attMu.Unlock()
+
+	if len(snapshot) > maxAttendanceRecords {
+		snapshot = snapshot[len(snapshot)-maxAttendanceRecords:]
+	}
+	if err := atomicWriteJSON(m.attendancePath(), attendanceFile{Records: snapshot}, 0600); err != nil {
+		m.attMu.Lock()
+		m.attDirty = true
+		m.attMu.Unlock()
+		return err
+	}
+	return nil
+}
+
 // RecordClientEvent logs non-system join/leave transitions for attendance reports.
-// Called outside RTP hot paths (only on WebSocket join/leave).
+// Never performs synchronous disk I/O; background flusher persists every 12s and on shutdown.
 func (m *Manager) RecordClientEvent(kind, groupName, clientID, username string, permissions []string) {
 	if slices.Contains(permissions, "system") || clientID == "" {
 		return
@@ -134,7 +182,7 @@ func (m *Manager) RecordClientEvent(kind, groupName, clientID, username string, 
 				break
 			}
 		}
-		_ = m.saveAttendanceLocked()
+		m.attDirty = true
 	}
 }
 
@@ -174,20 +222,17 @@ func (m *Manager) ListAttendance(groupFilter, query string) []AttendanceRecord {
 func (m *Manager) ClearAttendance(groupFilter string) error {
 	gf := strings.TrimSpace(groupFilter)
 	m.attMu.Lock()
-	defer m.attMu.Unlock()
-	if gf == "" {
-		m.attendance = nil
-		m.attendanceActive = make(map[string]AttendanceRecord)
-	} else {
-		kept := make([]AttendanceRecord, 0, len(m.attendance))
-		for _, r := range m.attendance {
-			if r.Group != gf || r.Active {
-				kept = append(kept, r)
-			}
+	kept := make([]AttendanceRecord, 0, len(m.attendance))
+	for _, r := range m.attendance {
+		// Always preserve currently active sessions so their future leave is recorded
+		if r.Active || (gf != "" && r.Group != gf) {
+			kept = append(kept, r)
 		}
-		m.attendance = kept
 	}
-	return m.saveAttendanceLocked()
+	m.attendance = kept
+	m.attDirty = true
+	m.attMu.Unlock()
+	return m.FlushAttendance()
 }
 
 // sanitizeCSVCell prevents Excel/Calc formula injection (DDE/CSV injection).

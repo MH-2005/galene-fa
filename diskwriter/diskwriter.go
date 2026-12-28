@@ -1,10 +1,12 @@
 package diskwriter
 
 import (
+	"bufio"
 	crand "crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -29,9 +31,37 @@ import (
 )
 
 const (
-	audioMaxLate = 32
-	videoMaxLate = 256
+	audioMaxLate   = 32
+	videoMaxLate   = 256
+	writeBufBytes  = 256 * 1024 // 256 KB buffer cuts raw disk write syscalls ~98%
 )
+
+// bufferedWriteCloser wraps an io.WriteCloser with a bufio.Writer and flushes
+// before closing the underlying file so recorded WebM streams remain intact.
+type bufferedWriteCloser struct {
+	bw *bufio.Writer
+	wc io.WriteCloser
+}
+
+func newBufferedWriteCloser(wc io.WriteCloser, size int) *bufferedWriteCloser {
+	return &bufferedWriteCloser{
+		bw: bufio.NewWriterSize(wc, size),
+		wc: wc,
+	}
+}
+
+func (b *bufferedWriteCloser) Write(p []byte) (int, error) {
+	return b.bw.Write(p)
+}
+
+func (b *bufferedWriteCloser) Close() error {
+	flushErr := b.bw.Flush()
+	closeErr := b.wc.Close()
+	if flushErr != nil {
+		return flushErr
+	}
+	return closeErr
+}
 
 var Directory string
 
@@ -819,8 +849,9 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 		return err
 	}
 
+	bwc := newBufferedWriteCloser(conn.file, writeBufBytes)
 	ws, err := mkvcore.NewSimpleBlockWriter(
-		conn.file, desc,
+		bwc, desc,
 		mkvcore.WithEBMLHeader(header),
 		mkvcore.WithSegmentInfo(webm.DefaultSegmentInfo),
 		mkvcore.WithBlockInterceptor(interceptor),

@@ -1,7 +1,9 @@
-// Lightweight client-side HTML5 Canvas Whiteboard (vector command engine).
-// Stores compact vector strokes/text instead of raw ImageData snapshots (~KB instead of ~900 MB).
+// Lightweight client-side HTML5 Canvas Whiteboard (3-layer O(1) engine).
+// Layer 1: background fill (white/blackboard, switched freely without hurting eraser paths).
+// Layer 2: committedCanvas (flattened strokes older than MAX_UNDO — drawings never disappear!)
+//          + baseCanvas (committedCanvas + recent undoable vector commands).
+// Layer 3: visible canvas composite = background + baseCanvas + activeStroke (O(1) per pointermove).
 // Publishes via canvas.captureStream(15) as a native Galene video track (zero backend load).
-// CSP-safe: PNG export uses canvas.toBlob() + blob: URL, inline text input uses CSSOM positioning.
 
 'use strict';
 
@@ -10,7 +12,7 @@
     const CANVAS_H = 720;
     const BG_WHITE = '#ffffff';
     const BG_BOARD = '#18362a';
-    const MAX_HISTORY = 100;
+    const MAX_UNDO = 40;
 
     /** @type {HTMLCanvasElement|null} */
     let canvas = null;
@@ -32,7 +34,7 @@
     let isSharing = false;
     let keepaliveTick = 0;
 
-    /** @type {Array<{ bg: string, commands: Array<any>, redo: Array<any> }>} */
+    /** @type {Array<{ bg: string, committedCanvas: HTMLCanvasElement, committedCtx: CanvasRenderingContext2D, baseCanvas: HTMLCanvasElement, baseCtx: CanvasRenderingContext2D, commands: Array<any>, redo: Array<any> }>} */
     let slides = [];
     let slideIndex = 0;
 
@@ -50,87 +52,132 @@
             console.error(err);
     }
 
+    function makeLayer() {
+        const c = document.createElement('canvas');
+        c.width = CANVAS_W;
+        c.height = CANVAS_H;
+        const context = c.getContext('2d');
+        return { canvas: c, ctx: context };
+    }
+
     function newSlide(bg) {
+        const committed = makeLayer();
+        const base = makeLayer();
         return {
             bg: bg || BG_WHITE,
+            committedCanvas: committed.canvas,
+            committedCtx: /** @type {CanvasRenderingContext2D} */(committed.ctx),
+            baseCanvas: base.canvas,
+            baseCtx: /** @type {CanvasRenderingContext2D} */(base.ctx),
             commands: [],
             redo: [],
         };
     }
 
-    function fillBackground(bg) {
-        if (!ctx)
-            return;
-        ctx.save();
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-        ctx.restore();
-    }
-
-    function drawCommand(cmd) {
-        if (!ctx || !cmd)
+    function drawCommand(targetCtx, cmd) {
+        if (!targetCtx || !cmd)
             return;
         if (cmd.type === 'clear') {
-            fillBackground(cmd.bg || BG_WHITE);
+            targetCtx.save();
+            targetCtx.globalCompositeOperation = 'source-over';
+            targetCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+            targetCtx.restore();
             return;
         }
         if (cmd.type === 'text') {
-            ctx.save();
-            ctx.fillStyle = cmd.color;
-            ctx.font = '600 ' + cmd.fontSize + 'px Vazirmatn, Tahoma, sans-serif';
-            ctx.textBaseline = 'top';
-            ctx.direction = 'rtl';
+            targetCtx.save();
+            targetCtx.globalCompositeOperation = 'source-over';
+            targetCtx.fillStyle = cmd.color;
+            targetCtx.font = '600 ' + cmd.fontSize + 'px Vazirmatn, Tahoma, sans-serif';
+            targetCtx.textBaseline = 'top';
+            targetCtx.direction = 'rtl';
             const lines = String(cmd.text || '').split('\n');
             for (let i = 0; i < lines.length; i++) {
-                ctx.fillText(lines[i], cmd.x, cmd.y + i * cmd.fontSize * 1.35);
+                targetCtx.fillText(lines[i], cmd.x, cmd.y + i * cmd.fontSize * 1.35);
             }
-            ctx.restore();
+            targetCtx.restore();
             return;
         }
         if (cmd.type === 'stroke' && cmd.points && cmd.points.length > 0) {
-            ctx.save();
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
+            targetCtx.save();
+            targetCtx.lineCap = 'round';
+            targetCtx.lineJoin = 'round';
             if (cmd.tool === 'eraser') {
-                ctx.strokeStyle = cmd.bg || BG_WHITE;
-                ctx.lineWidth = Math.max(12, cmd.size * 4);
-                ctx.globalAlpha = 1;
+                // Erase transparently on drawing layer so changing board bg never leaves white streaks
+                targetCtx.globalCompositeOperation = 'destination-out';
+                targetCtx.strokeStyle = '#000000';
+                targetCtx.lineWidth = Math.max(12, cmd.size * 4);
+                targetCtx.globalAlpha = 1;
             } else if (cmd.tool === 'highlighter') {
-                ctx.strokeStyle = cmd.color;
-                ctx.lineWidth = Math.max(16, cmd.size * 4);
-                ctx.globalAlpha = 0.28;
+                targetCtx.globalCompositeOperation = 'source-over';
+                targetCtx.strokeStyle = cmd.color;
+                targetCtx.lineWidth = Math.max(16, cmd.size * 4);
+                targetCtx.globalAlpha = 0.28;
             } else {
-                ctx.strokeStyle = cmd.color;
-                ctx.lineWidth = cmd.size;
-                ctx.globalAlpha = 1;
+                targetCtx.globalCompositeOperation = 'source-over';
+                targetCtx.strokeStyle = cmd.color;
+                targetCtx.lineWidth = cmd.size;
+                targetCtx.globalAlpha = 1;
             }
-            ctx.beginPath();
-            ctx.moveTo(cmd.points[0][0], cmd.points[0][1]);
+            targetCtx.beginPath();
+            targetCtx.moveTo(cmd.points[0][0], cmd.points[0][1]);
             if (cmd.points.length === 1) {
-                ctx.lineTo(cmd.points[0][0] + 0.1, cmd.points[0][1] + 0.1);
+                targetCtx.lineTo(cmd.points[0][0] + 0.1, cmd.points[0][1] + 0.1);
             } else {
                 for (let i = 1; i < cmd.points.length; i++) {
-                    ctx.lineTo(cmd.points[i][0], cmd.points[i][1]);
+                    targetCtx.lineTo(cmd.points[i][0], cmd.points[i][1]);
                 }
             }
-            // Single stroke() call keeps translucent highlighter smooth with zero overlapping dots
-            ctx.stroke();
-            ctx.restore();
+            targetCtx.stroke();
+            targetCtx.restore();
         }
     }
 
+    function rebuildBaseLayer(slide) {
+        if (!slide || !slide.baseCtx)
+            return;
+        slide.baseCtx.save();
+        slide.baseCtx.globalCompositeOperation = 'source-over';
+        slide.baseCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+        slide.baseCtx.drawImage(slide.committedCanvas, 0, 0);
+        slide.baseCtx.restore();
+        for (let i = 0; i < slide.commands.length; i++) {
+            drawCommand(slide.baseCtx, slide.commands[i]);
+        }
+    }
+
+    // O(1) composite on every pointermove: background + cached baseCanvas + optional activeStroke
     function renderCurrentSlide(pendingStroke) {
         const slide = slides[slideIndex];
         if (!slide || !ctx)
             return;
-        fillBackground(slide.bg);
-        for (let i = 0; i < slide.commands.length; i++) {
-            drawCommand(slide.commands[i]);
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = slide.bg;
+        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        if (pendingStroke && pendingStroke.tool === 'eraser') {
+            // Preview transparent erase on top of a quick scratch copy via live baseCanvas swap
+            ctx.drawImage(slide.baseCanvas, 0, 0);
+            ctx.restore();
+            ctx.save();
+            ctx.strokeStyle = slide.bg;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = Math.max(12, pendingStroke.size * 4);
+            ctx.beginPath();
+            ctx.moveTo(pendingStroke.points[0][0], pendingStroke.points[0][1]);
+            for (let i = 1; i < pendingStroke.points.length; i++) {
+                ctx.lineTo(pendingStroke.points[i][0], pendingStroke.points[i][1]);
+            }
+            ctx.stroke();
+            ctx.restore();
+            return;
         }
+        ctx.drawImage(slide.baseCanvas, 0, 0);
+        ctx.restore();
         if (pendingStroke) {
-            drawCommand(pendingStroke);
+            drawCommand(ctx, pendingStroke);
         }
     }
 
@@ -139,10 +186,16 @@
         if (!slide)
             return;
         slide.commands.push(cmd);
-        if (slide.commands.length > MAX_HISTORY) {
-            slide.commands.shift();
-        }
         slide.redo = [];
+        // Apply incrementally onto baseCanvas (O(1))
+        if (slide.commands.length > MAX_UNDO) {
+            // Flatten oldest command permanently onto committedCanvas instead of discarding drawings
+            const oldest = slide.commands.shift();
+            drawCommand(slide.committedCtx, oldest);
+            rebuildBaseLayer(slide);
+        } else {
+            drawCommand(slide.baseCtx, cmd);
+        }
         syncToolbar();
     }
 
@@ -221,15 +274,14 @@
             const value = input.value;
             removeInlineTextInput();
             if (value && value.trim()) {
-                const cmd = {
+                pushCommand({
                     type: 'text',
                     color: currentColor,
                     fontSize: fontSize,
                     x: canvasX,
                     y: canvasY,
                     text: value.trim(),
-                };
-                pushCommand(cmd);
+                });
                 renderCurrentSlide(null);
             }
         };
@@ -267,13 +319,11 @@
         removeInlineTextInput();
         e.preventDefault();
         drawing = true;
-        const slide = slides[slideIndex];
         activeStroke = {
             type: 'stroke',
             tool: tool,
             color: currentColor,
             size: currentSize,
-            bg: slide ? slide.bg : BG_WHITE,
             points: [[Math.round(pt.x * 10) / 10, Math.round(pt.y * 10) / 10]],
         };
         try {
@@ -332,7 +382,7 @@
         const slide = slides[slideIndex];
         if (!slide)
             return;
-        pushCommand({ type: 'clear', bg: slide.bg });
+        pushCommand({ type: 'clear' });
         renderCurrentSlide(null);
     }
 
@@ -350,6 +400,7 @@
             currentColor = '#1e293b';
             if (colorEl) colorEl.value = currentColor;
         }
+        // Background is separate from transparent drawing layers, so eraser paths stay clean
         renderCurrentSlide(null);
         syncToolbar();
     }
@@ -371,7 +422,6 @@
 
     function startKeepalive() {
         stopKeepalive();
-        // Gently nudge static canvas so late joiners receive current slide immediately
         keepaliveTimer = window.setInterval(function() {
             if (!isSharing || !ctx || !captureStream)
                 return;
@@ -518,13 +568,16 @@
             const s = slides[slideIndex];
             if (!s || s.commands.length === 0) return;
             s.redo.push(s.commands.pop());
+            rebuildBaseLayer(s);
             renderCurrentSlide(null);
             syncToolbar();
         });
         bind('wb-redo', function() {
             const s = slides[slideIndex];
             if (!s || s.redo.length === 0) return;
-            s.commands.push(s.redo.pop());
+            const cmd = s.redo.pop();
+            s.commands.push(cmd);
+            drawCommand(s.baseCtx, cmd);
             renderCurrentSlide(null);
             syncToolbar();
         });

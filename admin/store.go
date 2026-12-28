@@ -130,6 +130,10 @@ type Manager struct {
 	attMu            sync.Mutex
 	attendance       []AttendanceRecord
 	attendanceActive map[string]AttendanceRecord
+	attDirty         bool
+	attStop          chan struct{}
+	attDone          chan struct{}
+	attCloseOnce     sync.Once
 
 	authMu   sync.Mutex
 	sessions map[string]*session
@@ -165,6 +169,8 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		},
 		users:            make(map[string]UserRecord),
 		attendanceActive: make(map[string]AttendanceRecord),
+		attStop:          make(chan struct{}),
+		attDone:          make(chan struct{}),
 		sessions:         make(map[string]*session),
 		attempts:         make(map[string]*attemptWindow),
 	}
@@ -189,7 +195,16 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 	}
 
 	group.SetGlobalMaxClients(m.settings.GlobalMaxClients)
+	m.startAttendanceFlusher()
 	return m, nil
+}
+
+// Close stops background workers and flushes pending attendance records to disk.
+func (m *Manager) Close() {
+	m.attCloseOnce.Do(func() {
+		close(m.attStop)
+		<-m.attDone
+	})
 }
 
 // Settings returns a copy of current global settings.

@@ -201,11 +201,52 @@ var gzipPool = sync.Pool{
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gz *gzip.Writer
+	gz          *gzip.Writer
+	useGzip     bool
+	headerSent  bool
+	wroteBytes  bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.headerSent {
+		return
+	}
+	g.headerSent = true
+	if code == http.StatusOK {
+		g.useGzip = true
+		g.Header().Add("Vary", "Accept-Encoding")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Del("Content-Length")
+	}
+	g.ResponseWriter.WriteHeader(code)
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.headerSent {
+		g.WriteHeader(http.StatusOK)
+	}
+	if !g.useGzip {
+		return g.ResponseWriter.Write(b)
+	}
+	if g.gz == nil {
+		g.gz = gzipPool.Get().(*gzip.Writer)
+		g.gz.Reset(g.ResponseWriter)
+	}
+	if len(b) > 0 {
+		g.wroteBytes = true
+	}
 	return g.gz.Write(b)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		if g.wroteBytes {
+			_ = g.gz.Close()
+		}
+		g.gz.Reset(io.Discard)
+		gzipPool.Put(g.gz)
+		g.gz = nil
+	}
 }
 
 func isCompressibleExt(name string) bool {
@@ -222,17 +263,9 @@ func serveCompressedContent(w http.ResponseWriter, r *http.Request, name string,
 		r.Header.Get("Range") == "" &&
 		isCompressibleExt(name) &&
 		strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		w.Header().Add("Vary", "Accept-Encoding")
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Del("Content-Length")
-		gz := gzipPool.Get().(*gzip.Writer)
-		gz.Reset(w)
-		defer func() {
-			_ = gz.Close()
-			gz.Reset(io.Discard)
-			gzipPool.Put(gz)
-		}()
-		http.ServeContent(&gzipResponseWriter{ResponseWriter: w, gz: gz}, r, name, modTime, rs)
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.Close()
+		http.ServeContent(gw, r, name, modTime, rs)
 		return
 	}
 	http.ServeContent(w, r, name, modTime, rs)
