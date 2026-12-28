@@ -1,44 +1,411 @@
+/* Vazirmatn Variable Font — 100% local, zero external CDN */
+@font-face {
+    font-family: 'Vazirmatn';
+    src: url('/fonts/Vazirmatn-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+}
+
+/* Skyroom Theme Tokens — Dark Slate Default + Light Mode */
+:root,
+[data-theme="dark"] {
+    color-scheme: dark;
+
+    --bg-canvas: #0f172a;
+    --bg-surface: #1e293b;
+    --bg-surface-2: #263348;
+    --bg-elevated: #283548;
+    --bg-hover: rgba(148, 163, 184, 0.12);
+    --bg-active: rgba(59, 130, 246, 0.18);
+    --bg-stage: #090e1a;
+    --bg-header: rgba(15, 23, 42, 0.94);
+    --bg-input: #0f172a;
+    --bg-backdrop: rgba(2, 6, 23, 0.72);
+
+    --border: #334155;
+    --border-subtle: rgba(148, 163, 184, 0.16);
+    --border-strong: #475569;
+
+    --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --text-inverse: #0f172a;
+
+    /* Brand & Semantic Colors */
+    --primary: #3b82f6;
+    --primary-hover: #2563eb;
+    --primary-soft: rgba(59, 130, 246, 0.16);
+
+    --success: #22c55e;
+    --success-hover: #16a34a;
+    --success-soft: rgba(34, 197, 94, 0.16);
+
+    --warning: #f59e0b;
+    --warning-hover: #d97706;
+    --warning-soft: rgba(245, 158, 11, 0.18);
+
+    --danger: #ef4444;
+    --danger-hover: #dc2626;
+    --danger-soft: rgba(239, 68, 68, 0.16);
+
+    /* Exact Skyroom Role Colors */
+    --role-admin: #ef4444;
+    --role-admin-soft: rgba(239, 68, 68, 0.16);
+    --role-op: #3b82f6;
+    --role-op-soft: rgba(59, 130, 246, 0.16);
+    --role-present: #22c55e;
+    --role-present-soft: rgba(34, 197, 94, 0.16);
+    --role-guest: #f1f5f9;
+    --role-guest-soft: rgba(241, 245, 249, 0.1);
+
+    /* Chat Surfaces */
+    --msg-bg: #263348;
+    --msg-self-bg: rgba(59, 130, 246, 0.18);
+    --msg-op-bg: rgba(59, 130, 246, 0.12);
+    --msg-private-bg: rgba(245, 158, 11, 0.12);
+    --msg-private-border: rgba(245, 158, 11, 0.45);
+    --msg-system-bg: rgba(148, 163, 184, 0.1);
+
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
+    --shadow-lg: 0 20px 55px rgba(0, 0, 0, 0.55);
+
+    --scrollbar-track: transparent;
+    --scrollbar-thumb: rgba(148, 163, 184, 0.28);
+    --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
+
+    --radius-sm: 0.4rem;
+    --radius-md: 0.65rem;
+    --radius-lg: 0.9rem;
+    --radius-full: 9999px;
+
+    --font-sans: 'Vazirmatn', Tahoma, 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+[data-theme="light"] {
+    color-scheme: light;
+
+    --bg-canvas: #f1f5f9;
+    --bg-surface: #ffffff;
+    --bg-surface-2: #f8fafc;
+    --bg-elevated: #ffffff;
+    --bg-hover: rgba(15, 23, 42, 0.06);
+    --bg-active: rgba(37, 99, 235, 0.12);
+    --bg-stage: #0f172a;
+    --bg-header: rgba(255, 255, 255, 0.96);
+    --bg-input: #f8fafc;
+    --bg-backdrop: rgba(15, 23, 42, 0.48);
+
+    --border: #cbd5e1;
+    --border-subtle: rgba(15, 23, 42, 0.1);
+    --border-strong: #94a3b8;
+
+    --text-primary: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #64748b;
+    --text-inverse: #f8fafc;
+
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --primary-soft: rgba(37, 99, 235, 0.1);
+
+    --success: #16a34a;
+    --success-hover: #15803d;
+    --success-soft: rgba(22, 163, 74, 0.1);
+
+    --warning: #d97706;
+    --warning-hover: #b45309;
+    --warning-soft: rgba(217, 119, 6, 0.12);
+
+    --danger: #dc2626;
+    --danger-hover: #b91c1c;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+
+    --role-admin: #dc2626;
+    --role-admin-soft: rgba(220, 38, 38, 0.1);
+    --role-op: #2563eb;
+    --role-op-soft: rgba(37, 99, 235, 0.1);
+    --role-present: #16a34a;
+    --role-present-soft: rgba(22, 163, 74, 0.1);
+    --role-guest: #1e293b;
+    --role-guest-soft: rgba(30, 41, 59, 0.08);
+
+    --msg-bg: #f1f5f9;
+    --msg-self-bg: rgba(37, 99, 235, 0.12);
+    --msg-op-bg: rgba(37, 99, 235, 0.08);
+    --msg-private-bg: rgba(217, 119, 6, 0.1);
+    --msg-private-border: rgba(217, 119, 6, 0.45);
+    --msg-system-bg: rgba(100, 116, 139, 0.12);
+
+    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.08);
+    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
+    --shadow-lg: 0 20px 55px rgba(15, 23, 42, 0.18);
+
+    --scrollbar-thumb: rgba(100, 116, 139, 0.3);
+    --scrollbar-thumb-hover: rgba(100, 116, 139, 0.5);
+}
+
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    text-align: start;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+button, input, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+}
+
 h1 {
-    font-size: 160%;
+    font-size: 1.5rem;
+    font-weight: 700;
+    margin: 0;
+}
+
+h2 {
+    font-size: 1.15rem;
+    font-weight: 700;
+    margin: 0;
+}
+
+a {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+a:hover {
+    color: var(--primary-hover);
+    text-decoration: underline;
+}
+
+:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.invisible {
+    display: none !important;
 }
 
 .inline {
     display: inline;
 }
 
+.bidi {
+    unicode-bidi: plaintext;
+    text-align: start;
+}
+
+.tabular-nums {
+    font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.icon {
+    width: 1.15em;
+    height: 1.15em;
+    display: inline-block;
+    vertical-align: middle;
+    flex-shrink: 0;
+}
+
+.icon-sm {
+    width: 0.95em;
+    height: 0.95em;
+}
+
+.icon-lg {
+    width: 1.45em;
+    height: 1.45em;
+}
+
+/* Scrollbar styling */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: var(--radius-full);
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+}
+
 .signature {
-    border-top: solid;
-    padding-top: 0;
-    border-width: thin;
-    clear: both;
-    min-height: 3.125rem;
+    border-top: 1px solid var(--border-subtle);
+    padding: 1rem;
+    min-height: 3.2rem;
     text-align: center;
+    font-size: 0.85rem;
+    color: var(--text-muted);
 }
 
-body {
-    overflow-x: hidden;
-}
-body, html {
-    height: 100%;
-}
-body {
-    margin: 0;
-    font-family: Metropolis,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica Neue,Arial,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;
-    font-size: 1rem;
-    font-weight: 400;
-    line-height: 1.5;
-    color: #687281;
-    text-align: left;
-    background-color: #eff3f9;
+/* Shared form & button primitives */
+.form-control {
+    display: block;
+    width: 100%;
+    padding: 0.55rem 0.85rem;
+    font-size: 0.9375rem;
+    color: var(--text-primary);
+    background-color: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-*, :after, :before {
-    box-sizing: border-box;
+.form-control:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
-textarea {
-    font-family: Metropolis,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica Neue,Arial,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;
-    font-size: 1rem;
-    font-weight: 400;
-    line-height: 1.5;
+.form-control::placeholder {
+    color: var(--text-muted);
+}
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    padding: 0.5rem 1rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+    user-select: none;
+}
+
+.btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.btn-blue,
+.btn-primary {
+    background-color: var(--primary);
+    color: #fff;
+}
+
+.btn-blue:hover:not(:disabled),
+.btn-primary:hover:not(:disabled) {
+    background-color: var(--primary-hover);
+}
+
+.btn-success {
+    background-color: var(--success);
+    color: #fff;
+}
+
+.btn-success:hover:not(:disabled) {
+    background-color: var(--success-hover);
+}
+
+.btn-cancel,
+.btn-danger {
+    background-color: var(--danger);
+    color: #fff;
+}
+
+.btn-cancel:hover:not(:disabled),
+.btn-danger:hover:not(:disabled) {
+    background-color: var(--danger-hover);
+}
+
+.btn-warning {
+    background-color: var(--warning);
+    color: #0f172a;
+}
+
+.btn-warning:hover:not(:disabled) {
+    background-color: var(--warning-hover);
+}
+
+.btn-default,
+.btn-ghost {
+    background-color: var(--bg-surface-2);
+    border-color: var(--border);
+    color: var(--text-primary);
+}
+
+.btn-default:hover:not(:disabled),
+.btn-ghost:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+}
+
+.btn-sm {
+    padding: 0.3rem 0.65rem;
+    font-size: 0.8rem;
+}
+
+.btn-large {
+    padding: 0.65rem 1.4rem;
+    font-size: 0.98rem;
+}
+
+.select {
+    display: inline-block;
+    width: 100%;
+    min-height: 2.25rem;
+    padding: 0.42rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    white-space: nowrap;
+    color: var(--text-primary);
+    background-color: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+}
+
+.select:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-soft);
 }

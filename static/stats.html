@@ -1,17 +1,27 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fa" dir="rtl" data-theme="dark">
   <head>
-    <title>Galène statistics</title>
+    <title>آمار سرور</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="/common.css">
-    <link rel="author" href="https://www.irif.fr/~jch/"/>
+    <link rel="stylesheet" href="/mainpage.css">
+    <script src="/theme-init.js"></script>
   </head>
 
   <body>
-  
-    <h1 id="title" class="navbar-brand">Galène statistics</h1>
-    <table id="stats-table"></table>
+    <main class="utility-wrap">
+      <section class="utility-card">
+        <div class="portal-section-head">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
+          <h1 id="title">آمار زنده اتاق‌ها و استریم‌ها</h1>
+        </div>
+        <div id="stats-container">
+          <table id="stats-table" class="tabular-nums"></table>
+        </div>
+      </section>
+    </main>
+    <script src="/i18n-fa.js" defer></script>
     <script src="/stats.js" defer></script>
   </body>
 </html>

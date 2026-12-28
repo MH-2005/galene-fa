@@ -1,61 +1,57 @@
-// Copyright (c) 2020 by Juliusz Chroboczek.
-
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-// THE SOFTWARE.
-
 'use strict';
 
-document.getElementById('passwordform').onsubmit = async function(e) {
-    e.preventDefault();
+(function() {
+    /** @type {any} */
+    const i18n = window['SkyroomI18n'] || {
+        translateError: function(e) { return String(e); },
+    };
 
-    let parms = new URLSearchParams(window.location.search);
-    let group = parms.get('group');
-    if(!group) {
-        displayError("Couldn't determine group");
+    const form = document.getElementById('passwordform');
+    if (!form)
         return;
-    }
-    let user = parms.get('username');
-    if(!user) {
-        displayError("Couldn't determine username");
-        return;
-    }
 
-    let old = document.getElementById('old').value;
-    let new1 = document.getElementById('new1').value;
-    let new2 = document.getElementById('new2').value;
-    if(new1 !== new2) {
-        displayError("Passwords don't match.");
-        return;
-    }
+    form.onsubmit = async function(e) {
+        e.preventDefault();
+        const msgEl = document.getElementById('message');
+        if (msgEl)
+            msgEl.textContent = '';
 
-    try {
-        await setPassword(group, user, false, new1, old);
-        document.getElementById('old').value = '';
-        document.getElementById('new1').value = '';
-        document.getElementById('new2').value = '';
-        displayError(null);
-        document.getElementById('message').textContent =
-            'Password successfully changed.';
-    } catch(e) {
-        displayError(e.toString());
-    }
-}
+        const parms = new URLSearchParams(window.location.search);
+        const group = parms.get('group');
+        if (!group) {
+            displayError('نام اتاق مشخص نیست.');
+            return;
+        }
+        const user = parms.get('username');
+        if (!user) {
+            displayError('نام کاربری مشخص نیست.');
+            return;
+        }
 
-function displayError(message) {
-    document.getElementById('errormessage').textContent = (message || '');
-}
+        const oldInput = /** @type {HTMLInputElement} */(document.getElementById('old'));
+        const new1Input = /** @type {HTMLInputElement} */(document.getElementById('new1'));
+        const new2Input = /** @type {HTMLInputElement} */(document.getElementById('new2'));
+        if (new1Input.value !== new2Input.value) {
+            displayError('رمز عبور جدید و تکرار آن مطابقت ندارند.');
+            return;
+        }
+
+        try {
+            await setPassword(group, user, false, new1Input.value, oldInput.value);
+            oldInput.value = '';
+            new1Input.value = '';
+            new2Input.value = '';
+            displayError(null);
+            if (msgEl)
+                msgEl.textContent = 'رمز عبور با موفقیت تغییر یافت.';
+        } catch (err) {
+            displayError(i18n.translateError(err));
+        }
+    };
+
+    function displayError(message) {
+        const el = document.getElementById('errormessage');
+        if (el)
+            el.textContent = message || '';
+    }
+})();
