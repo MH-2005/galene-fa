@@ -89,6 +89,29 @@
             nodes[i].setAttribute('href', href);
     }
 
+    function setPasswordVisibility(inputOrId, show) {
+        var inp = typeof inputOrId === 'string' ? document.getElementById(inputOrId) : inputOrId;
+        if (!inp) return false;
+        var reveal = !!show;
+        inp.type = reveal ? 'text' : 'password';
+        var id = inp.id;
+        if (id) {
+            var btns = document.querySelectorAll('[data-pw-toggle="' + id + '"]');
+            var label = reveal ? 'مخفی کردن رمز عبور' : 'نمایش رمز عبور';
+            var iconHref = reveal ? '/icons.svg#icon-eye-off' : '/icons.svg#icon-eye';
+            for (var i = 0; i < btns.length; i++) {
+                btns[i].setAttribute('aria-pressed', reveal ? 'true' : 'false');
+                btns[i].setAttribute('title', label);
+                btns[i].setAttribute('aria-label', label);
+                var useEl = btns[i].querySelector('use');
+                if (useEl) useEl.setAttribute('href', iconHref);
+            }
+        }
+        return reveal;
+    }
+
+    window.FastRoomSetPasswordVisibility = setPasswordVisibility;
+
     function wirePasswordToggles() {
         var btns = document.querySelectorAll('[data-pw-toggle]');
         for (var i = 0; i < btns.length; i++) {
@@ -96,13 +119,7 @@
                 var targetId = this.getAttribute('data-pw-toggle');
                 var inp = targetId ? document.getElementById(targetId) : null;
                 if (!inp) return;
-                var show = inp.type === 'password';
-                inp.type = show ? 'text' : 'password';
-                this.setAttribute('aria-pressed', show ? 'true' : 'false');
-                this.setAttribute('title', show ? 'مخفی کردن رمز عبور' : 'نمایش رمز عبور');
-                var useEl = this.querySelector('use');
-                if (useEl)
-                    useEl.setAttribute('href', show ? '/icons.svg#icon-eye-off' : '/icons.svg#icon-eye');
+                setPasswordVisibility(inp, inp.type === 'password');
             });
         }
     }

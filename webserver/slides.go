@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,15 +40,204 @@ var (
 	slidesTmpDir    string
 	slidesConvertMu sync.Mutex
 
+	activeSlideTmpMu sync.Mutex
+	activeSlideTmp   = make(map[string]bool)
+
+	slideJobsMu sync.Mutex
+	slideJobs   = make(map[string]*slideJob)
+
 	safeGroupKeyRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{2,48}$`)
 	deckIDRe       = regexp.MustCompile(`^[a-f0-9]{32}$`)
-	slideFileRe    = regexp.MustCompile(`^slide-[0-9]{3}\.png$`)
+	sha256HexRe    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	slideFileRe    = regexp.MustCompile(`^slide-[0-9]{3}\.(png|webp|jpg)$`)
 
 	errOfficeUnavailable = errors.New("libreoffice not installed")
 
 	convertPDFToPNG    = defaultConvertPDFToPNG
 	convertOfficeToPDF = defaultConvertOfficeToPDF
 )
+
+const (
+	maxSlideJobs     = 64
+	slideJobMaxAge   = 30 * time.Minute
+	slidesCacheDir   = ".cache"
+)
+
+type slideCacheEntry struct {
+	DeckID string   `json:"deckId"`
+	Name   string   `json:"name"`
+	Slides []string `json:"slides"`
+}
+
+type slideJob struct {
+	ID        string    `json:"jobId"`
+	GroupName string    `json:"-"`
+	GroupKey  string    `json:"groupKey"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	Progress  int       `json:"progress"`
+	Stage     string    `json:"stage"`
+	Error     string    `json:"error,omitempty"`
+	DeckID    string    `json:"deckId,omitempty"`
+	Count     int       `json:"count,omitempty"`
+	Slides    []string  `json:"slides,omitempty"`
+	Cached    bool      `json:"cached,omitempty"`
+	CreatedAt time.Time `json:"-"`
+	UpdatedAt time.Time `json:"-"`
+}
+
+func getSlidesTmpRoot() string {
+	if slidesTmpDir != "" {
+		return slidesTmpDir
+	}
+	return filepath.Join(slidesDir, ".tmp")
+}
+
+func markSlideTmpActive(dir string, active bool) {
+	activeSlideTmpMu.Lock()
+	if active {
+		activeSlideTmp[dir] = true
+	} else {
+		delete(activeSlideTmp, dir)
+	}
+	activeSlideTmpMu.Unlock()
+}
+
+func isSlideTmpActive(dir string) bool {
+	activeSlideTmpMu.Lock()
+	v := activeSlideTmp[dir]
+	activeSlideTmpMu.Unlock()
+	return v
+}
+
+func storeSlideJob(j *slideJob) {
+	now := time.Now()
+	slideJobsMu.Lock()
+	defer slideJobsMu.Unlock()
+	for id, old := range slideJobs {
+		if now.Sub(old.UpdatedAt) > slideJobMaxAge && old.Status != "queued" && old.Status != "processing" {
+			delete(slideJobs, id)
+		}
+	}
+	if len(slideJobs) >= maxSlideJobs {
+		var oldestID string
+		var oldestTime time.Time
+		for id, old := range slideJobs {
+			if old.Status == "queued" || old.Status == "processing" {
+				continue
+			}
+			if oldestID == "" || old.UpdatedAt.Before(oldestTime) {
+				oldestID = id
+				oldestTime = old.UpdatedAt
+			}
+		}
+		if oldestID != "" {
+			delete(slideJobs, oldestID)
+		}
+	}
+	j.CreatedAt = now
+	j.UpdatedAt = now
+	slideJobs[j.ID] = j
+}
+
+func updateSlideJob(id string, fn func(j *slideJob)) {
+	slideJobsMu.Lock()
+	if j, ok := slideJobs[id]; ok {
+		fn(j)
+		j.UpdatedAt = time.Now()
+	}
+	slideJobsMu.Unlock()
+}
+
+func getSlideJobSnapshot(id string) (slideJob, bool) {
+	slideJobsMu.Lock()
+	defer slideJobsMu.Unlock()
+	j, ok := slideJobs[id]
+	if !ok {
+		return slideJob{}, false
+	}
+	cp := *j
+	if len(j.Slides) > 0 {
+		cp.Slides = append([]string(nil), j.Slides...)
+	}
+	return cp, true
+}
+
+func loadSlideCache(gk, hashHex string) (slideCacheEntry, bool) {
+	if !safeGroupKeyRe.MatchString(gk) || !sha256HexRe.MatchString(hashHex) {
+		return slideCacheEntry{}, false
+	}
+	p := filepath.Join(slidesDir, gk, slidesCacheDir, hashHex+".json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return slideCacheEntry{}, false
+	}
+	var entry slideCacheEntry
+	if err := json.Unmarshal(b, &entry); err != nil || !deckIDRe.MatchString(entry.DeckID) || len(entry.Slides) == 0 {
+		return slideCacheEntry{}, false
+	}
+	// Verify every referenced slide file still exists on disk
+	for _, u := range entry.Slides {
+		parts := strings.Split(strings.TrimPrefix(u, "/slides/"), "/")
+		if len(parts) != 3 || parts[0] != gk || parts[1] != entry.DeckID || !slideFileRe.MatchString(parts[2]) {
+			return slideCacheEntry{}, false
+		}
+		if _, err := os.Stat(filepath.Join(slidesDir, gk, entry.DeckID, parts[2])); err != nil {
+			return slideCacheEntry{}, false
+		}
+	}
+	return entry, true
+}
+
+func saveSlideCache(gk, hashHex string, entry slideCacheEntry) {
+	if !safeGroupKeyRe.MatchString(gk) || !sha256HexRe.MatchString(hashHex) || !deckIDRe.MatchString(entry.DeckID) {
+		return
+	}
+	cacheDir := filepath.Join(slidesDir, gk, slidesCacheDir)
+	if err := os.MkdirAll(cacheDir, 0o750); err != nil {
+		return
+	}
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(cacheDir, hashHex+".json"), b, 0o640)
+}
+
+func removeSlideCacheForDeck(gk, deckID string) {
+	cacheDir := filepath.Join(slidesDir, gk, slidesCacheDir)
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		p := filepath.Join(cacheDir, e.Name())
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var entry slideCacheEntry
+		if json.Unmarshal(b, &entry) == nil && entry.DeckID == deckID {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+func detectImageFormat(magic []byte) (string, string, bool) {
+	if len(magic) >= 8 && bytes.Equal(magic[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return ".png", "image/png", true
+	}
+	if len(magic) >= 3 && magic[0] == 0xFF && magic[1] == 0xD8 && magic[2] == 0xFF {
+		return ".jpg", "image/jpeg", true
+	}
+	if len(magic) >= 12 && bytes.Equal(magic[:4], []byte("RIFF")) && bytes.Equal(magic[8:12], []byte("WEBP")) {
+		return ".webp", "image/webp", true
+	}
+	return "", "", false
+}
 
 const slidesViewCookieName = "fr_slides"
 
@@ -297,14 +487,16 @@ func CleanupExpiredSlides() {
 			pruneGroupDecks(filepath.Join(slidesDir, e.Name()), maxDecksPerGroup)
 		}
 	}
-	if slidesTmpDir != "" {
-		tmpEntries, err := os.ReadDir(slidesTmpDir)
-		if err == nil {
-			cutoff := time.Now().Add(-time.Hour)
-			for _, e := range tmpEntries {
-				if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
-					_ = os.RemoveAll(filepath.Join(slidesTmpDir, e.Name()))
-				}
+	tmpRoot := getSlidesTmpRoot()
+	if tmpEntries, err := os.ReadDir(tmpRoot); err == nil {
+		cutoff := time.Now().Add(-time.Hour)
+		for _, e := range tmpEntries {
+			full := filepath.Join(tmpRoot, e.Name())
+			if isSlideTmpActive(full) {
+				continue
+			}
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.RemoveAll(full)
 			}
 		}
 	}
@@ -331,6 +523,10 @@ func slidesHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
+		if strings.HasPrefix(rel, "job/") {
+			handleSlidesJobGet(w, r, strings.TrimPrefix(rel, "job/"))
+			return
+		}
 		handleSlidesGet(w, r, rel)
 	case http.MethodPost:
 		handleSlidesUpload(w, r, rel)
@@ -339,6 +535,176 @@ func slidesHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		methodNotAllowed(w, "GET, HEAD, POST, DELETE")
 	}
+}
+
+func handleSlidesJobGet(w http.ResponseWriter, r *http.Request, jobID string) {
+	if !deckIDRe.MatchString(jobID) {
+		writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "شناسه وظیفه نامعتبر است."})
+		return
+	}
+	job, ok := getSlideJobSnapshot(jobID)
+	if !ok {
+		writeSlidesJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "وظیفه تبدیل یافت نشد یا منقضی شده است."})
+		return
+	}
+	tok := r.Header.Get("X-Slides-Token")
+	if !group.ValidateSlidesToken(job.GroupName, tok) {
+		writeSlidesJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "دسترسی به وضعیت تبدیل مجاز نیست."})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeSlidesJSON(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+		slideJob
+	}{OK: true, slideJob: job})
+}
+
+func slidesImagesHandler(w http.ResponseWriter, r *http.Request) {
+	if slidesDir == "" {
+		writeSlidesJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "سرویس بارگذاری اسلاید راه‌اندازی نشده است."})
+		return
+	}
+	groupName := parseGroupName("/slides-images/", r.URL.Path)
+	if groupName == "" || strings.Contains(groupName, "..") {
+		writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "نام اتاق معتبر نیست."})
+		return
+	}
+	tok := r.Header.Get("X-Slides-Token")
+	if !group.ValidateSlidesToken(groupName, tok) {
+		writeSlidesJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "اجازه بارگذاری اسلاید ندارید."})
+		return
+	}
+	gk := safeGroupKey(groupName)
+
+	if r.Method == http.MethodGet {
+		hashHex := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sha256")))
+		if !sha256HexRe.MatchString(hashHex) {
+			writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "هش فایل معتبر نیست."})
+			return
+		}
+		if entry, ok := loadSlideCache(gk, hashHex); ok {
+			writeSlidesJSON(w, http.StatusOK, map[string]any{
+				"ok":     true,
+				"cached": true,
+				"deckId": entry.DeckID,
+				"name":   entry.Name,
+				"count":  len(entry.Slides),
+				"slides": entry.Slides,
+			})
+			return
+		}
+		writeSlidesJSON(w, http.StatusOK, map[string]any{"ok": true, "cached": false})
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "GET, POST")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxSlidesUploadBytes)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		var mberr *http.MaxBytesError
+		if errors.As(err, &mberr) {
+			writeSlidesJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "حجم تصاویر نباید بیشتر از ۲۵ مگابایت باشد."})
+			return
+		}
+		writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "خواندن تصاویر اسلاید ناموفق بود."})
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	hashHex := strings.ToLower(strings.TrimSpace(r.FormValue("sha256")))
+	if sha256HexRe.MatchString(hashHex) {
+		if entry, ok := loadSlideCache(gk, hashHex); ok {
+			writeSlidesJSON(w, http.StatusOK, map[string]any{
+				"ok":     true,
+				"cached": true,
+				"deckId": entry.DeckID,
+				"name":   entry.Name,
+				"count":  len(entry.Slides),
+				"slides": entry.Slides,
+			})
+			return
+		}
+	}
+
+	files := r.MultipartForm.File["page"]
+	if len(files) == 0 {
+		writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "تصویر اسلایدی ارسال نشده است."})
+		return
+	}
+	if len(files) > maxSlidesPages {
+		files = files[:maxSlidesPages]
+	}
+
+	deckID, err := newDeckID()
+	if err != nil {
+		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ایجاد شناسه اسلاید."})
+		return
+	}
+	groupDir := filepath.Join(slidesDir, gk)
+	deckDir := filepath.Join(groupDir, deckID)
+	if err := os.MkdirAll(deckDir, 0o750); err != nil {
+		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ایجاد پوشه اسلاید."})
+		return
+	}
+
+	slideURLs := make([]string, 0, len(files))
+	for i, fh := range files {
+		src, err := fh.Open()
+		if err != nil {
+			_ = os.RemoveAll(deckDir)
+			writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "خواندن یکی از صفحات ناموفق بود."})
+			return
+		}
+		headerBuf := make([]byte, 12)
+		hn, _ := io.ReadFull(src, headerBuf)
+		ext, _, ok := detectImageFormat(headerBuf[:hn])
+		if !ok {
+			src.Close()
+			_ = os.RemoveAll(deckDir)
+			writeSlidesJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "فرمت یکی از تصاویر اسلاید معتبر نیست."})
+			return
+		}
+		name := fmt.Sprintf("slide-%03d%s", i+1, ext)
+		dst, err := os.OpenFile(filepath.Join(deckDir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+		if err != nil {
+			src.Close()
+			_ = os.RemoveAll(deckDir)
+			writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ذخیره تصویر اسلاید."})
+			return
+		}
+		_, err1 := dst.Write(headerBuf[:hn])
+		_, err2 := io.Copy(dst, src)
+		err3 := dst.Close()
+		src.Close()
+		if err1 != nil || err2 != nil || err3 != nil {
+			_ = os.RemoveAll(deckDir)
+			writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در نوشتن تصویر اسلاید."})
+			return
+		}
+		slideURLs = append(slideURLs, fmt.Sprintf("/slides/%s/%s/%s", gk, deckID, name))
+	}
+
+	deckName := filepath.Base(strings.TrimSpace(r.FormValue("name")))
+	if deckName == "" || deckName == "." {
+		deckName = "slides.pdf"
+	}
+	if sha256HexRe.MatchString(hashHex) {
+		saveSlideCache(gk, hashHex, slideCacheEntry{DeckID: deckID, Name: deckName, Slides: slideURLs})
+	}
+	pruneGroupDecks(groupDir, maxDecksPerGroup)
+
+	writeSlidesJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"deckId": deckID,
+		"name":   deckName,
+		"count":  len(slideURLs),
+		"slides": slideURLs,
+	})
 }
 
 func handleSlidesGet(w http.ResponseWriter, r *http.Request, rel string) {
@@ -379,7 +745,14 @@ func handleSlidesGet(w http.ResponseWriter, r *http.Request, rel string) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	contentType := "image/png"
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".webp":
+		contentType = "image/webp"
+	case ".jpg":
+		contentType = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -414,6 +787,7 @@ func handleSlidesDelete(w http.ResponseWriter, r *http.Request, rel string) {
 		return
 	}
 	_ = os.RemoveAll(filepath.Join(slidesDir, gk, deckID))
+	removeSlideCacheForDeck(gk, deckID)
 	writeSlidesJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -486,17 +860,15 @@ func handleSlidesUpload(w http.ResponseWriter, r *http.Request, rawGroup string)
 	}
 
 	// Keep temporary uploads/PNG renders on disk under slidesDir rather than RAM-backed /tmp tmpfs.
-	if slidesTmpDir == "" {
-		slidesTmpDir = filepath.Join(slidesDir, ".tmp")
-	}
-	if err := os.MkdirAll(slidesTmpDir, 0o750); err != nil {
+	tmpRoot := getSlidesTmpRoot()
+	if err := os.MkdirAll(tmpRoot, 0o750); err != nil {
 		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok":    false,
 			"error": "ساخت فضای موقت روی سرور ناموفق بود.",
 		})
 		return
 	}
-	tmpDir, err := os.MkdirTemp(slidesTmpDir, "fastroom-slide-*")
+	tmpDir, err := os.MkdirTemp(tmpRoot, "fastroom-slide-*")
 	if err != nil {
 		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok":    false,
@@ -504,7 +876,14 @@ func handleSlidesUpload(w http.ResponseWriter, r *http.Request, rawGroup string)
 		})
 		return
 	}
-	defer os.RemoveAll(tmpDir)
+	markSlideTmpActive(tmpDir, true)
+	keepTmpForAsync := false
+	defer func() {
+		if !keepTmpForAsync {
+			markSlideTmpActive(tmpDir, false)
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
 
 	srcPath := filepath.Join(tmpDir, "upload"+canonicalExt)
 	srcFile, err := os.Create(srcPath)
@@ -515,12 +894,14 @@ func handleSlidesUpload(w http.ResponseWriter, r *http.Request, rawGroup string)
 		})
 		return
 	}
-	if _, err := srcFile.Write(magic); err != nil {
+	hasher := sha256.New()
+	mw := io.MultiWriter(srcFile, hasher)
+	if _, err := mw.Write(magic); err != nil {
 		srcFile.Close()
 		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در نوشتن فایل."})
 		return
 	}
-	if _, err := io.Copy(srcFile, file); err != nil {
+	if _, err := io.Copy(mw, file); err != nil {
 		srcFile.Close()
 		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ذخیره فایل."})
 		return
@@ -529,56 +910,149 @@ func handleSlidesUpload(w http.ResponseWriter, r *http.Request, rawGroup string)
 		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در بستن فایل."})
 		return
 	}
+	hashHex := hex.EncodeToString(hasher.Sum(nil))
+	gk := safeGroupKey(groupName)
+	baseName := filepath.Base(header.Filename)
 
+	if entry, ok := loadSlideCache(gk, hashHex); ok {
+		writeSlidesJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"cached": true,
+			"deckId": entry.DeckID,
+			"name":   entry.Name,
+			"count":  len(entry.Slides),
+			"slides": entry.Slides,
+		})
+		return
+	}
+
+	// PowerPoint conversions run asynchronously (jobId + polling) to avoid proxy timeouts.
+	if canonicalExt == ".pptx" || canonicalExt == ".ppt" {
+		jobID, err := newDeckID()
+		if err != nil {
+			writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ایجاد شناسه تبدیل."})
+			return
+		}
+		job := &slideJob{
+			ID:        jobID,
+			GroupName: groupName,
+			GroupKey:  gk,
+			Name:      baseName,
+			Status:    "queued",
+			Progress:  5,
+			Stage:     "در صف تبدیل اسلاید...",
+		}
+		storeSlideJob(job)
+		keepTmpForAsync = true
+		go runSlideConversionJob(jobID, groupName, gk, baseName, canonicalExt, srcPath, tmpDir, hashHex)
+		w.Header().Set("Cache-Control", "no-store")
+		writeSlidesJSON(w, http.StatusAccepted, map[string]any{
+			"ok":     true,
+			"async":  true,
+			"jobId":  jobID,
+			"status": "queued",
+		})
+		return
+	}
+
+	// Synchronous PDF fallback (when client-side pdf.js is unavailable or bypassed).
+	ctx, cancel := context.WithTimeout(r.Context(), slidesConvertTimeout)
+	defer cancel()
+	entry, statusCode, convErr := executeSlideConversion(ctx, gk, baseName, canonicalExt, srcPath, tmpDir, hashHex, nil)
+	if convErr != nil {
+		writeSlidesJSON(w, statusCode, map[string]any{
+			"ok":    false,
+			"error": convErr.Error(),
+		})
+		return
+	}
+	writeSlidesJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"deckId": entry.DeckID,
+		"name":   entry.Name,
+		"count":  len(entry.Slides),
+		"slides": entry.Slides,
+	})
+}
+
+func runSlideConversionJob(jobID, groupName, gk, baseName, canonicalExt, srcPath, tmpDir, hashHex string) {
+	defer func() {
+		markSlideTmpActive(tmpDir, false)
+		_ = os.RemoveAll(tmpDir)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), slidesConvertTimeout)
+	defer cancel()
+
+	progress := func(pct int, stage string) {
+		updateSlideJob(jobID, func(j *slideJob) {
+			j.Status = "processing"
+			j.Progress = pct
+			j.Stage = stage
+		})
+	}
+	entry, _, err := executeSlideConversion(ctx, gk, baseName, canonicalExt, srcPath, tmpDir, hashHex, progress)
+	if err != nil {
+		updateSlideJob(jobID, func(j *slideJob) {
+			j.Status = "error"
+			j.Progress = 0
+			j.Stage = "خطا در تبدیل"
+			j.Error = err.Error()
+		})
+		return
+	}
+	updateSlideJob(jobID, func(j *slideJob) {
+		j.Status = "done"
+		j.Progress = 100
+		j.Stage = "آماده نمایش"
+		j.DeckID = entry.DeckID
+		j.Count = len(entry.Slides)
+		j.Slides = entry.Slides
+	})
+}
+
+func executeSlideConversion(ctx context.Context, gk, baseName, canonicalExt, srcPath, tmpDir, hashHex string, onProgress func(int, string)) (slideCacheEntry, int, error) {
 	// Serialize heavy PDF/Office conversions to protect low-RAM/1-2 vCPU servers.
 	slidesConvertMu.Lock()
 	defer slidesConvertMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(r.Context(), slidesConvertTimeout)
-	defer cancel()
+	if entry, ok := loadSlideCache(gk, hashHex); ok {
+		return entry, http.StatusOK, nil
+	}
 
 	pdfPath := srcPath
+	var err error
 	if canonicalExt == ".pptx" || canonicalExt == ".ppt" {
+		if onProgress != nil {
+			onProgress(25, "در حال تبدیل PowerPoint به PDF...")
+		}
 		pdfPath, err = convertOfficeToPDF(ctx, srcPath, tmpDir)
 		if err != nil {
 			if errors.Is(err, errOfficeUnavailable) {
-				writeSlidesJSON(w, http.StatusServiceUnavailable, map[string]any{
-					"ok":    false,
-					"error": "تبدیل مستقیم PowerPoint روی این سرور فعال نیست. لطفاً فایل را به‌صورت PDF ذخیره و بارگذاری کنید یا LibreOffice را روی سرور نصب نمایید.",
-				})
-				return
+				return slideCacheEntry{}, http.StatusServiceUnavailable, errors.New("تبدیل مستقیم PowerPoint روی این سرور فعال نیست. لطفاً فایل را به‌صورت PDF ذخیره و بارگذاری کنید یا LibreOffice را روی سرور نصب نمایید.")
 			}
-			writeSlidesJSON(w, http.StatusUnprocessableEntity, map[string]any{
-				"ok":    false,
-				"error": err.Error(),
-			})
-			return
+			return slideCacheEntry{}, http.StatusUnprocessableEntity, err
 		}
 	}
 
+	if onProgress != nil {
+		onProgress(65, "در حال تبدیل صفحات به تصویر...")
+	}
 	pngPaths, err := convertPDFToPNG(ctx, pdfPath, tmpDir)
 	if err != nil {
-		writeSlidesJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"ok":    false,
-			"error": err.Error(),
-		})
-		return
+		return slideCacheEntry{}, http.StatusUnprocessableEntity, err
 	}
 	if len(pngPaths) > maxSlidesPages {
 		pngPaths = pngPaths[:maxSlidesPages]
 	}
 
-	gk := safeGroupKey(groupName)
 	deckID, err := newDeckID()
 	if err != nil {
-		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ایجاد شناسه اسلاید."})
-		return
+		return slideCacheEntry{}, http.StatusInternalServerError, errors.New("خطا در ایجاد شناسه اسلاید.")
 	}
 	groupDir := filepath.Join(slidesDir, gk)
 	deckDir := filepath.Join(groupDir, deckID)
 	if err := os.MkdirAll(deckDir, 0o750); err != nil {
-		writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ایجاد پوشه اسلاید."})
-		return
+		return slideCacheEntry{}, http.StatusInternalServerError, errors.New("خطا در ایجاد پوشه اسلاید.")
 	}
 
 	slideURLs := make([]string, 0, len(pngPaths))
@@ -588,24 +1062,21 @@ func handleSlidesUpload(w http.ResponseWriter, r *http.Request, rawGroup string)
 		data, err := os.ReadFile(pngSrc)
 		if err != nil {
 			_ = os.RemoveAll(deckDir)
-			writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در خواندن تصویر اسلاید."})
-			return
+			return slideCacheEntry{}, http.StatusInternalServerError, errors.New("خطا در خواندن تصویر اسلاید.")
 		}
 		if err := os.WriteFile(dst, data, 0o640); err != nil {
 			_ = os.RemoveAll(deckDir)
-			writeSlidesJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "خطا در ذخیره تصویر اسلاید."})
-			return
+			return slideCacheEntry{}, http.StatusInternalServerError, errors.New("خطا در ذخیره تصویر اسلاید.")
 		}
 		slideURLs = append(slideURLs, fmt.Sprintf("/slides/%s/%s/%s", gk, deckID, name))
 	}
 
+	entry := slideCacheEntry{
+		DeckID: deckID,
+		Name:   baseName,
+		Slides: slideURLs,
+	}
+	saveSlideCache(gk, hashHex, entry)
 	pruneGroupDecks(groupDir, maxDecksPerGroup)
-
-	writeSlidesJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"deckId": deckID,
-		"name":   filepath.Base(header.Filename),
-		"count":  len(slideURLs),
-		"slides": slideURLs,
-	})
+	return entry, http.StatusOK, nil
 }

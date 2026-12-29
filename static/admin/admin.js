@@ -841,6 +841,10 @@
         $('usr-username').value = u ? u.username : '';
         $('usr-username').disabled = !!u;
         $('usr-password').value = '';
+        if (typeof window['FastRoomSetPasswordVisibility'] === 'function')
+            window['FastRoomSetPasswordVisibility']('usr-password', false);
+        else
+            $('usr-password').type = 'password';
         $('usr-password').required = !u;
         $('usr-pw-hint').textContent = u ? '(خالی = حفظ رمز قبلی)' : '(حداقل ۴ کاراکتر)';
         $('usr-role').value = u ? u.defaultRole : 'message';
@@ -954,12 +958,58 @@
             btn.href = '/admin/api/attendance/export.csv?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q);
     }
 
+    let attViewMode = 'log';
+    const ATT_STATUS_LABELS = {
+        present: { text: 'حاضر', cls: 'is-green' },
+        late: { text: 'با تأخیر', cls: 'is-amber' },
+        absent: { text: 'غایب', cls: 'is-red' },
+    };
+
     async function loadAttendance() {
         if (!STATE.authenticated) return;
         const g = $('att-group-filter') ? $('att-group-filter').value : '';
         const q = $('att-search') ? $('att-search').value.trim() : '';
         updateAttendanceExportHref();
+        const isSummary = attViewMode === 'summary';
+        if ($('att-log-wrap')) $('att-log-wrap').classList.toggle('invisible', isSummary);
+        if ($('att-summary-wrap')) $('att-summary-wrap').classList.toggle('invisible', !isSummary);
+        if ($('att-view-log-btn')) {
+            $('att-view-log-btn').classList.toggle('btn-primary', !isSummary);
+            $('att-view-log-btn').classList.toggle('btn-ghost', isSummary);
+        }
+        if ($('att-view-summary-btn')) {
+            $('att-view-summary-btn').classList.toggle('btn-primary', isSummary);
+            $('att-view-summary-btn').classList.toggle('btn-ghost', !isSummary);
+        }
         try {
+            if (isSummary) {
+                const summary = await api('GET', '/admin/api/attendance/summary?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+                const tbody = $('att-summary-tbody');
+                if (!tbody) return;
+                tbody.replaceChildren();
+                $('att-empty').classList.toggle('invisible', summary.length > 0);
+                const frag = document.createDocumentFragment();
+                summary.forEach(function(s) {
+                    const tr = document.createElement('tr');
+                    const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = s.group;
+                    const c2 = document.createElement('td'); c2.className = 'bidi'; c2.textContent = s.displayName || s.username;
+                    const c3 = document.createElement('td'); c3.className = 'adm-mono'; c3.textContent = s.username;
+                    const c4 = document.createElement('td');
+                    const rm = ROLE_LABELS[s.role] || { text: s.role, cls: '' };
+                    c4.appendChild(makePill(rm.text, rm.cls));
+                    const c5 = document.createElement('td'); c5.textContent = s.firstJoin ? formatDateTimeFa(s.firstJoin) : '—';
+                    const c6 = document.createElement('td'); c6.textContent = s.active ? 'آنلاین' : (s.lastLeave ? formatDateTimeFa(s.lastLeave) : '—');
+                    const c7 = document.createElement('td'); c7.className = 'tabular-nums'; c7.textContent = i18n.toPersianDigits(s.totalMinutes || 0) + ' دقیقه';
+                    const c8 = document.createElement('td'); c8.className = 'tabular-nums'; c8.textContent = i18n.toPersianDigits(s.sessions || 0);
+                    const c9 = document.createElement('td');
+                    const sm = ATT_STATUS_LABELS[s.status] || { text: s.status, cls: '' };
+                    c9.appendChild(makePill(sm.text, sm.cls));
+                    tr.append(c1, c2, c3, c4, c5, c6, c7, c8, c9);
+                    frag.appendChild(tr);
+                });
+                tbody.appendChild(frag);
+                return;
+            }
             const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
             STATE.attendanceRows = rows;
             const tbody = $('att-tbody');
@@ -1122,6 +1172,7 @@
             $('set-pub-limit').value = String(s.safePublisherLimit || 4);
             $('set-base-url').value = s.publicBaseURL || '';
             if ($('set-max-per-ip')) $('set-max-per-ip').value = String(typeof s.maxConnsPerIP === 'number' ? s.maxConnsPerIP : 4);
+            if ($('set-auto-downshift')) $('set-auto-downshift').value = String(typeof s.autoDownshiftThreshold === 'number' ? s.autoDownshiftThreshold : 50);
             if ($('set-show-public')) $('set-show-public').checked = !!s.showPublicRooms;
             const b = s.branding || {};
             if ($('brand-name')) $('brand-name').value = b.brandName || 'فَست‌روم';
@@ -1276,8 +1327,10 @@
                 for (let i = 0; i < bytes.length; i++)
                     out += alphabet[bytes[i] % alphabet.length];
                 const inp = $('usr-password');
-                inp.value = out;
-                inp.type = 'text';
+                if (typeof window['FastRoomSetPasswordVisibility'] === 'function')
+                    window['FastRoomSetPasswordVisibility'](inp, true);
+                else
+                    inp.type = 'text';
                 showToast('رمز تصادفی ساخته شد؛ پس از ذخیره، آن را برای کاربر ارسال کنید.', 'info');
             });
         }
@@ -1320,64 +1373,11 @@
         $('bulk-modal-close').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         $('bulk-modal-cancel').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         let parsedBulkValidRows = [];
-        // Full RFC-4180 multi-line CSV parser supporting quoted fields & whitespace before quotes
+        // Full RFC-4180 multi-line CSV parser supporting quoted fields & rejecting trailing junk
         function parseCSVRecordsClient(raw) {
-            const clean = String(raw || '').replace(/^\uFEFF/, '');
-            const records = [];
-            let row = [];
-            let cur = '';
-            let inQuotes = false;
-            let afterClosingQuote = false;
-            let fieldStart = true;
-            let lineNo = 1;
-            let rowStartLine = 1;
-            for (let i = 0; i < clean.length; i++) {
-                const ch = clean[i];
-                if (inQuotes) {
-                    if (ch === '"') {
-                        if (clean[i + 1] === '"') { cur += '"'; i++; }
-                        else { inQuotes = false; afterClosingQuote = true; }
-                    } else {
-                        if (ch === '\n') lineNo++;
-                        cur += ch;
-                    }
-                } else {
-                    if (afterClosingQuote) {
-                        if (ch === ',') {
-                            row.push(cur); cur = ''; fieldStart = true; afterClosingQuote = false;
-                        } else if (ch === '\r' || ch === '\n') {
-                            if (ch === '\r' && clean[i + 1] === '\n') i++;
-                            row.push(cur);
-                            records.push({ line: rowStartLine, fields: row });
-                            row = []; cur = ''; fieldStart = true; afterClosingQuote = false;
-                            lineNo++; rowStartLine = lineNo;
-                        }
-                        continue;
-                    }
-                    if (fieldStart && (ch === ' ' || ch === '\t')) {
-                        cur += ch;
-                    } else if (fieldStart && ch === '"') {
-                        cur = '';
-                        inQuotes = true;
-                        fieldStart = false;
-                    } else if (ch === ',') {
-                        row.push(cur); cur = ''; fieldStart = true;
-                    } else if (ch === '\r' || ch === '\n') {
-                        if (ch === '\r' && clean[i + 1] === '\n') i++;
-                        row.push(cur);
-                        records.push({ line: rowStartLine, fields: row });
-                        row = []; cur = ''; fieldStart = true;
-                        lineNo++; rowStartLine = lineNo;
-                    } else {
-                        cur += ch; fieldStart = false;
-                    }
-                }
-            }
-            if (cur !== '' || row.length > 0) {
-                row.push(cur);
-                records.push({ line: rowStartLine, fields: row });
-            }
-            return records;
+            if (window['SkyroomCore'] && typeof window['SkyroomCore'].parseCSVRecordsClient === 'function')
+                return window['SkyroomCore'].parseCSVRecordsClient(raw);
+            return [];
         }
         function parseBulkCSVClient(raw) {
             const records = parseCSVRecordsClient(raw);
@@ -1393,7 +1393,7 @@
                 const uname = (rec[0] || '').trim();
                 if (!seenFirst) {
                     seenFirst = true;
-                    if (uname.toLowerCase() === 'username') continue;
+                    if (!item.malformed && uname.toLowerCase() === 'username') continue;
                 }
                 const pass = (rec[1] || '').trim();
                 const dname = (rec[2] || '').trim() || uname;
@@ -1401,7 +1401,8 @@
                 let err = '';
                 const unameLen = Array.from(uname).length;
                 const passLen = Array.from(pass).length;
-                if (unameLen < 2 || unameLen > 64 || uname.startsWith('.') || /[\r\n\t\x00:\/\\]/.test(uname)) err = 'نام کاربری نامعتبر است';
+                if (item.malformed) err = 'ساختار کوتیشن CSV نامعتبر است';
+                else if (unameLen < 2 || unameLen > 64 || uname.startsWith('.') || /[\r\n\t\x00:\/\\]/.test(uname)) err = 'نام کاربری نامعتبر است';
                 else if (existing.has(uname) || seen.has(uname)) err = 'نام کاربری تکراری است';
                 else if (passLen < 4 || new TextEncoder().encode(pass).length > 72) err = 'رمز عبور نامعتبر است (حداقل ۴ کاراکتر)';
                 else if (!validRoles[role]) err = 'نقش نامعتبر (op / present / message / observe)';
@@ -1509,31 +1510,41 @@
             setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
         }
         function escapeHtmlCell(v) {
-            return String(v == null ? '' : v)
+            if (window['SkyroomCore'] && typeof window['SkyroomCore'].escapeHtmlCell === 'function')
+                return window['SkyroomCore'].escapeHtmlCell(v);
+            const raw = String(v == null ? '' : v);
+            const safe = /^[=+\-@\t\r]/.test(raw) ? ("'" + raw) : raw;
+            return safe
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;');
         }
         function exportAttendanceXLSClient(rows) {
+            if (!Array.isArray(rows) || rows.length === 0) {
+                showToast('هیچ رکوردی برای خروجی گرفتن وجود ندارد.', 'warning');
+                return;
+            }
             const header = ['کلاس', 'نام کاربر', 'نقش', 'زمان ورود', 'زمان خروج', 'مدت حضور (دقیقه)', 'وضعیت'];
-            let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" lang="fa" dir="rtl"><head><meta charset="utf-8"><style>table{border-collapse:collapse;direction:rtl;font-family:Vazirmatn,Tahoma,sans-serif;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right;}th{background:#0f766e;color:#ffffff;font-weight:bold;}</style></head><body><table><thead><tr>';
+            let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" lang="fa" dir="rtl"><head><meta charset="utf-8"><style>table{border-collapse:collapse;direction:rtl;font-family:Vazirmatn,Tahoma,sans-serif;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right;}th{background:#0f766e;color:#ffffff;font-weight:bold;}.txt{mso-number-format:"\\@";}</style></head><body><table><thead><tr>';
             header.forEach(function(h) { html += '<th>' + escapeHtmlCell(h) + '</th>'; });
             html += '</tr></thead><tbody>';
-            (rows || []).forEach(function(r) {
+            rows.forEach(function(r) {
                 const roleLabel = (ROLE_LABELS[r.role] || {}).text || r.role || '';
                 const mins = Math.round(((r.durationSec || 0) / 60) * 10) / 10;
                 const cells = [
-                    r.group,
-                    r.username,
-                    roleLabel,
-                    formatDateTimeFa(r.joinedAt),
-                    r.active ? '' : formatDateTimeFa(r.leftAt),
-                    mins,
-                    r.active ? 'آنلاین' : 'خارج‌شده',
+                    { v: r.group, cls: 'txt' },
+                    { v: r.username, cls: 'txt' },
+                    { v: roleLabel, cls: '' },
+                    { v: formatDateTimeFa(r.joinedAt), cls: 'txt' },
+                    { v: r.active ? '' : formatDateTimeFa(r.leftAt), cls: 'txt' },
+                    { v: mins, cls: '' },
+                    { v: r.active ? 'آنلاین' : 'خارج‌شده', cls: '' },
                 ];
                 html += '<tr>';
-                cells.forEach(function(c) { html += '<td>' + escapeHtmlCell(c) + '</td>'; });
+                cells.forEach(function(c) {
+                    html += '<td' + (c.cls ? ' class="' + c.cls + '"' : '') + '>' + escapeHtmlCell(c.v) + '</td>';
+                });
                 html += '</tr>';
             });
             html += '</tbody></table></body></html>';
@@ -1547,16 +1558,43 @@
             document.body.removeChild(a);
             setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
         }
+        if ($('att-view-log-btn')) {
+            $('att-view-log-btn').addEventListener('click', function() {
+                attViewMode = 'log';
+                loadAttendance();
+            });
+        }
+        if ($('att-view-summary-btn')) {
+            $('att-view-summary-btn').addEventListener('click', function() {
+                attViewMode = 'summary';
+                loadAttendance();
+            });
+        }
         if ($('att-export-xls-btn')) {
             $('att-export-xls-btn').addEventListener('click', async function() {
+                const g = $('att-group-filter') ? $('att-group-filter').value : '';
+                const q = $('att-search') ? $('att-search').value.trim() : '';
+                const endpoint = '/admin/api/attendance/export.xlsx?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q);
                 try {
-                    const g = $('att-group-filter') ? $('att-group-filter').value : '';
-                    const q = $('att-search') ? $('att-search').value.trim() : '';
-                    const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
-                    STATE.attendanceRows = rows;
-                    exportAttendanceXLSClient(rows);
+                    const resp = await fetch(endpoint, { credentials: 'same-origin' });
+                    if (resp.status === 401) {
+                        STATE.authenticated = false;
+                        stopPolling();
+                        renderAuthView();
+                        return;
+                    }
+                    if (!resp.ok) throw new Error('تولید فایل اکسل ناموفق بود.');
+                    const blob = await resp.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'attendance.xlsx';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
                 } catch (err) {
-                    if (err.status !== 401) showToast(err.message, 'error');
+                    showToast(err.message, 'error');
                 }
             });
         }
@@ -1649,11 +1687,18 @@
                     showToast('سقف اتصال برای هر IP نامعتبر است.', 'error');
                     return;
                 }
+                const dsRaw = $('set-auto-downshift') ? $('set-auto-downshift').value.trim() : '50';
+                const parsedDS = parseInt(dsRaw, 10);
+                if (dsRaw === '' || isNaN(parsedDS) || parsedDS < 0 || parsedDS > 5000) {
+                    showToast('آستانه کاهش خودکار کیفیت نامعتبر است.', 'error');
+                    return;
+                }
                 const saved = await api('PUT', '/admin/api/settings', {
                     globalMaxClients: parsedMax,
                     safePublisherLimit: parsedPub,
                     publicBaseURL: $('set-base-url').value.trim(),
                     maxConnsPerIP: parsedIP,
+                    autoDownshiftThreshold: parsedDS,
                     showPublicRooms: !!($('set-show-public') && $('set-show-public').checked),
                     branding: {
                         brandName: $('brand-name').value.trim(),

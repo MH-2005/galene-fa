@@ -2116,6 +2116,9 @@ body.galene {
     #header-theme-btn {
         display: inline-flex;
     }
+    .toastify.toastify-top {
+        margin-top: calc(var(--header-height) + 3.4rem) !important;
+    }
 }
 
 .sr-whiteboard-panel.is-readonly #wb-delete-deck-btn {

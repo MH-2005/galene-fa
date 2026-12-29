@@ -189,9 +189,9 @@ func (m *Manager) createSession(username string) (*session, error) {
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
 
-	// Clean expired and enforce maxSessions cap
+	// Clean expired and idle-expired sessions, then enforce maxSessions cap
 	for k, existing := range m.sessions {
-		if now.After(existing.expiresAt) {
+		if now.After(existing.expiresAt) || (!existing.lastSeenAt.IsZero() && now.Sub(existing.lastSeenAt) > sessionIdleTTL) {
 			delete(m.sessions, k)
 		}
 	}

@@ -94,7 +94,7 @@ test('audit4: S3 RawPath, slides tmpdir/memlimit, camera guards, mobile 640px wr
     assert.match(s3, /baseURL\.RawPath = sigV4EncodePath\(baseURL\.Path\)/);
 
     const slidesGo = read('webserver/slides.go');
-    assert.match(slidesGo, /os\.MkdirTemp\(slidesTmpDir,/);
+    assert.match(slidesGo, /os\.MkdirTemp\(tmpRoot,/);
     assert.match(slidesGo, /ulimit -v/);
 
     const css = read('static/skyroom.css');
@@ -109,6 +109,6 @@ test('audit4: S3 RawPath, slides tmpdir/memlimit, camera guards, mobile 640px wr
     assert.match(gjs, /let audioOn = desiredCamAudio;/);
     assert.match(gjs, /onDeleteDeck:/);
 
-    const adminJs = read('static/admin/admin.js');
-    assert.match(adminJs, /afterClosingQuote/);
+    const coreJs = read('static/skyroom-core.js');
+    assert.match(coreJs, /afterClosingQuote/);
 });

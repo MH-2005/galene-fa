@@ -809,3 +809,10 @@
         white-space: normal !important;
     }
 }
+
+.adm-att-views {
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    align-items: center;
+}

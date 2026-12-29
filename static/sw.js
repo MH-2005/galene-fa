@@ -3,7 +3,7 @@
 
 'use strict';
 
-const CACHE_NAME = 'fastroom-shell-v3';
+const CACHE_NAME = 'fastroom-shell-v4';
 const SHELL_ASSETS = [
     '/common.css',
     '/skyroom.css',
@@ -23,6 +23,7 @@ const BYPASS_PREFIXES = [
     '/admin/api/',
     '/recordings/',
     '/slides/',
+    '/slides-images/',
     '/slides-session/',
     '/metrics',
     '/branding.json',

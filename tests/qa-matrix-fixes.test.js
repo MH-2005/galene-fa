@@ -33,12 +33,12 @@ test('qa-fix: a.btn:hover preserves button contrast and light mode styles center
 
 test('qa-fix: chat trims whitespace, webcam locks in-flight clicks, mic-only hides empty box, media replays', () => {
     const js = read('static/galene.js');
-    assert.match(js, /if\(data\.trim\(\) === ''\)\s*return;/);
+    assert.match(js, /let trimmed = data\.trim\(\);\s*if\(trimmed === ''\)\s*return;/);
     assert.match(js, /let localMediaBusy = false;/);
-    assert.match(js, /let display = hasVideo \|\| c\.label === 'video';/);
-    assert.match(js, /if\(c\.up \|\| !hasAudio\)\s*\{\s*volume\.remove\(\);/);
+    assert.match(js, /let display = hasVideo \|\| c\.label === 'video' \|\| \(!c\.up && !!getSettings\(\)\.displayAll\);/);
+    assert.match(js, /volume\.classList\.toggle\('invisible', !!\(c\.up \|\| !hasAudio\)\);/);
     assert.match(js, /video\.onended = function\(\)/);
-    assert.match(js, /saveSessionToken\(group,\s*token\)/);
+    assert.match(js, /saveSessionToken\(targetGroup,\s*token\)/);
     assert.match(js, /loadSessionToken\(group\)/);
     assert.match(js, /local-rec-download-bar/);
     assert.match(js, /close-room-stop-rec-btn/);

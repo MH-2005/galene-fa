@@ -15,7 +15,12 @@
     const MAX_UNDO = 40;
     const MAX_SLIDE_DECK = 60;
     const MAX_SLIDE_UPLOAD_BYTES = 25 * 1024 * 1024;
-    const SLIDE_URL_RE = /^\/slides\/[a-zA-Z0-9_-]{2,48}\/[a-f0-9]{32}\/slide-[0-9]{3}\.png$/;
+    const SLIDE_URL_RE = /^\/slides\/[a-zA-Z0-9_-]{2,48}\/[a-f0-9]{32}\/slide-[0-9]{3}\.(png|webp|jpg)$/;
+
+    function coreHelper(name) {
+        const core = /** @type {any} */(window['SkyroomCore']);
+        return core && typeof core[name] === 'function' ? core[name] : null;
+    }
 
     /** @type {Map<string, HTMLImageElement>} */
     const slideImageCache = new Map();
@@ -28,7 +33,26 @@
     const loadingSlideUrls = new Set();
 
     function isValidSlideUrl(url) {
-        return typeof url === 'string' && SLIDE_URL_RE.test(url);
+        const fn = coreHelper('isValidSlideUrl');
+        return fn ? fn(url) : (typeof url === 'string' && SLIDE_URL_RE.test(url));
+    }
+
+    function parseDeckMetaFromUrl(url) {
+        const fn = coreHelper('parseDeckMetaFromUrl');
+        if (fn) return fn(url);
+        if (!isValidSlideUrl(url)) return { groupKey: '', deckId: '' };
+        const parts = url.split('/');
+        return { groupKey: parts[2] || '', deckId: parts[3] || '' };
+    }
+
+    function sameSlideUrls(a, b) {
+        const fn = coreHelper('sameSlideUrls');
+        if (fn) return fn(a, b);
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+            if ((a[i] || '') !== (b[i] || '')) return false;
+        }
+        return true;
     }
 
     function getSlideImage(url) {
@@ -104,6 +128,7 @@
     let isVectorSharing = false;
     let isReadOnly = false;
     let isUploadingSlides = false;
+    let isDeletingDeck = false;
     let currentDeckId = '';
     let currentDeckGroupKey = '';
     let keepaliveTick = 0;
@@ -512,9 +537,9 @@
         const valid = (Array.isArray(urls) ? urls : []).filter(isValidSlideUrl).slice(0, MAX_SLIDE_DECK);
         if (valid.length === 0)
             return;
-        const parts = valid[0].split('/');
-        currentDeckGroupKey = parts[2] || '';
-        currentDeckId = deckId || parts[3] || '';
+        const meta = parseDeckMetaFromUrl(valid[0]);
+        currentDeckGroupKey = meta.groupKey;
+        currentDeckId = deckId || meta.deckId;
         removeInlineTextInput();
         slides = valid.map(function(u) { return newSlide(BG_WHITE, u); });
         slideIndex = 0;
@@ -691,10 +716,16 @@
         const urls = slides.slice(0, MAX_SLIDE_DECK).map(function(s) { return s.bgImageUrl || ''; });
         if (urls.some(Boolean))
             payload.slideUrls = urls;
-        if (slide && slide.commands.length > 0 && slide.commands.length <= MAX_UNDO) {
+        if (slide && slide.commands.length > 0) {
             try {
-                if (JSON.stringify(slide.commands).length < 32768)
-                    payload.commands = slide.commands;
+                const slice = slide.commands.slice(-MAX_UNDO);
+                if (JSON.stringify(slice).length < 56000) {
+                    payload.commands = slice;
+                    if (slide.commands.length > MAX_UNDO)
+                        payload.commandsTruncated = true;
+                } else {
+                    payload.commandsTruncated = true;
+                }
             } catch (e) { /* skip snapshot if unserializable */ }
         }
         return payload;
@@ -748,9 +779,19 @@
             return;
         if (evt.action === 'open') {
             if (Array.isArray(evt.slideUrls) && evt.slideUrls.length > 0 && evt.slideUrls.length <= MAX_SLIDE_DECK) {
-                slides = evt.slideUrls.map(function(u) {
-                    return newSlide(BG_WHITE, isValidSlideUrl(u) ? u : null);
-                });
+                const nextUrls = evt.slideUrls.map(function(u) { return isValidSlideUrl(u) ? u : ''; });
+                const curUrls = slides.map(function(s) { return s.bgImageUrl || ''; });
+                if (!sameSlideUrls(curUrls, nextUrls)) {
+                    slides = nextUrls.map(function(u) {
+                        return newSlide(BG_WHITE, u || null);
+                    });
+                }
+                const firstValid = nextUrls.find(Boolean);
+                if (firstValid) {
+                    const meta = parseDeckMetaFromUrl(firstValid);
+                    currentDeckGroupKey = meta.groupKey;
+                    currentDeckId = evt.deckId || meta.deckId;
+                }
                 const idx = (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < slides.length) ? evt.slideIndex : 0;
                 slideIndex = idx;
             }
@@ -930,19 +971,29 @@
             });
         }
         bind('wb-delete-deck-btn', async function() {
-            if (isReadOnly || !currentDeckId || !currentDeckGroupKey) return;
+            if (isReadOnly || isDeletingDeck || isUploadingSlides || !currentDeckId || !currentDeckGroupKey) return;
             if (!confirm('آیا از حذف فایل اسلایدهای فعلی از سرور مطمئن هستید؟')) return;
             const gk = currentDeckGroupKey;
             const did = currentDeckId;
-            if (callbacks.onDeleteDeck) {
-                try {
+            const delBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-delete-deck-btn'));
+            const uploadBtn2 = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-upload-slides-btn'));
+            const menuBtn2 = /** @type {HTMLButtonElement|null} */(document.getElementById('slides-upload-btn'));
+            isDeletingDeck = true;
+            if (delBtn) delBtn.disabled = true;
+            if (uploadBtn2) uploadBtn2.disabled = true;
+            if (menuBtn2) menuBtn2.disabled = true;
+            try {
+                if (callbacks.onDeleteDeck)
                     await callbacks.onDeleteDeck(gk, did);
-                } catch (err) {
-                    reportError(err);
-                    return;
-                }
+                clearDeck(false);
+            } catch (err) {
+                reportError(err);
+            } finally {
+                isDeletingDeck = false;
+                if (delBtn) delBtn.disabled = false;
+                if (uploadBtn2) uploadBtn2.disabled = false;
+                if (menuBtn2) menuBtn2.disabled = false;
             }
-            clearDeck(false);
         });
         bind('wb-share-btn', function() {
             if (isReadOnly) return;
@@ -970,7 +1021,7 @@
     }
 
     async function uploadSlideFile(file) {
-        if (!file || isReadOnly || isUploadingSlides)
+        if (!file || isReadOnly || isUploadingSlides || isDeletingDeck)
             return;
         const lower = (file.name || '').toLowerCase();
         if (!lower.endsWith('.pdf') && !lower.endsWith('.pptx') && !lower.endsWith('.ppt')) {
@@ -987,14 +1038,19 @@
         }
         const uploadBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-upload-slides-btn'));
         const menuBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('slides-upload-btn'));
+        const delBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('wb-delete-deck-btn'));
         const labelEl = uploadBtn ? uploadBtn.querySelector('span') : null;
         const prevText = labelEl ? labelEl.textContent : '';
+        const setStatus = function(msg) {
+            if (labelEl && msg) labelEl.textContent = msg;
+        };
         isUploadingSlides = true;
         if (uploadBtn) uploadBtn.disabled = true;
         if (menuBtn) menuBtn.disabled = true;
-        if (labelEl) labelEl.textContent = 'در حال تبدیل...';
+        if (delBtn) delBtn.disabled = true;
+        setStatus('در حال آماده‌سازی...');
         try {
-            const res = await callbacks.onUploadSlides(file);
+            const res = await callbacks.onUploadSlides(file, setStatus);
             if (res && Array.isArray(res.slides) && res.slides.length > 0) {
                 open(true);
                 loadDeck(res.slides, res.deckId || '', false);
@@ -1005,6 +1061,7 @@
             isUploadingSlides = false;
             if (uploadBtn) uploadBtn.disabled = false;
             if (menuBtn) menuBtn.disabled = false;
+            if (delBtn) delBtn.disabled = false;
             if (labelEl) labelEl.textContent = prevText || 'PDF / اسلاید';
         }
     }

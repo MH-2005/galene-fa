@@ -325,7 +325,143 @@
         };
     }
 
-    window['SkyroomCore'] = {
+    /**
+     * Escape HTML cell content and neutralize spreadsheet formula prefixes.
+     * @param {any} v
+     * @returns {string}
+     */
+    function escapeHtmlCell(v) {
+        const raw = String(v == null ? '' : v);
+        const safe = /^[=+\-@\t\r]/.test(raw) ? ("'" + raw) : raw;
+        return safe
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    /**
+     * RFC-4180 multi-line CSV parser flagging trailing garbage after closing quotes.
+     * @param {string} raw
+     * @returns {Array<{ line: number, fields: Array<string>, malformed?: boolean }>}
+     */
+    function parseCSVRecordsClient(raw) {
+        const clean = String(raw || '').replace(/^\uFEFF/, '');
+        const records = [];
+        let row = [];
+        let cur = '';
+        let inQuotes = false;
+        let afterClosingQuote = false;
+        let fieldStart = true;
+        let malformed = false;
+        let lineNo = 1;
+        let rowStartLine = 1;
+        for (let i = 0; i < clean.length; i++) {
+            const ch = clean[i];
+            if (inQuotes) {
+                if (ch === '"') {
+                    if (clean[i + 1] === '"') { cur += '"'; i++; }
+                    else { inQuotes = false; afterClosingQuote = true; }
+                } else {
+                    if (ch === '\n') lineNo++;
+                    cur += ch;
+                }
+            } else {
+                if (afterClosingQuote) {
+                    if (ch === ',') {
+                        row.push(cur); cur = ''; fieldStart = true; afterClosingQuote = false;
+                    } else if (ch === '\r' || ch === '\n') {
+                        if (ch === '\r' && clean[i + 1] === '\n') i++;
+                        row.push(cur);
+                        records.push(malformed ? { line: rowStartLine, fields: row, malformed: true } : { line: rowStartLine, fields: row });
+                        row = []; cur = ''; fieldStart = true; afterClosingQuote = false; malformed = false;
+                        lineNo++; rowStartLine = lineNo;
+                    } else if (ch !== ' ' && ch !== '\t') {
+                        malformed = true;
+                    }
+                    continue;
+                }
+                if (fieldStart && (ch === ' ' || ch === '\t')) {
+                    cur += ch;
+                } else if (fieldStart && ch === '"') {
+                    cur = '';
+                    inQuotes = true;
+                    fieldStart = false;
+                } else if (ch === ',') {
+                    row.push(cur); cur = ''; fieldStart = true;
+                } else if (ch === '\r' || ch === '\n') {
+                    if (ch === '\r' && clean[i + 1] === '\n') i++;
+                    row.push(cur);
+                    records.push(malformed ? { line: rowStartLine, fields: row, malformed: true } : { line: rowStartLine, fields: row });
+                    row = []; cur = ''; fieldStart = true; malformed = false;
+                    lineNo++; rowStartLine = lineNo;
+                } else {
+                    cur += ch; fieldStart = false;
+                }
+            }
+        }
+        if (inQuotes) malformed = true;
+        if (cur !== '' || row.length > 0) {
+            row.push(cur);
+            records.push(malformed ? { line: rowStartLine, fields: row, malformed: true } : { line: rowStartLine, fields: row });
+        }
+        return records;
+    }
+
+    const SLIDE_URL_RE = /^\/slides\/[a-zA-Z0-9_-]{2,48}\/[a-f0-9]{32}\/slide-[0-9]{3}\.(png|webp|jpg)$/;
+
+    /**
+     * @param {any} url
+     * @returns {boolean}
+     */
+    function isValidSlideUrl(url) {
+        return typeof url === 'string' && SLIDE_URL_RE.test(url);
+    }
+
+    /**
+     * Extract groupKey and deckId from a validated slide URL.
+     * @param {string} url
+     * @returns {{ groupKey: string, deckId: string }}
+     */
+    function parseDeckMetaFromUrl(url) {
+        if (!isValidSlideUrl(url))
+            return { groupKey: '', deckId: '' };
+        const parts = url.split('/');
+        return { groupKey: parts[2] || '', deckId: parts[3] || '' };
+    }
+
+    /**
+     * Compare two slide URL lists for structural equality.
+     * @param {Array<string>} a
+     * @param {Array<string>} b
+     * @returns {boolean}
+     */
+    function sameSlideUrls(a, b) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+            return false;
+        for (let i = 0; i < a.length; i++) {
+            if ((a[i] || '') !== (b[i] || ''))
+                return false;
+        }
+        return true;
+    }
+
+    /**
+     * Recommend camera resolution/bitrate cap when online attendees exceed threshold.
+     * @param {number} onlineCount
+     * @param {number} threshold
+     * @returns {{ tier: 'normal'|'medium'|'low', width: number, height: number, maxBitrate: number }|null}
+     */
+    function recommendVideoCap(onlineCount, threshold) {
+        const t = parseInt(String(threshold || 0), 10);
+        if (!t || t <= 0 || onlineCount <= t)
+            return { tier: 'normal', width: 0, height: 0, maxBitrate: 0 };
+        if (onlineCount > t * 2)
+            return { tier: 'low', width: 640, height: 360, maxBitrate: 280000 };
+        return { tier: 'medium', width: 854, height: 480, maxBitrate: 500000 };
+    }
+
+    const API = {
         isRecordingActive: isRecordingActive,
         countAttendees: countAttendees,
         roleRank: roleRank,
@@ -339,5 +475,15 @@
         routeStreamZone: routeStreamZone,
         computeBitrateAndLoss: computeBitrateAndLoss,
         createWhiteboardHistory: createWhiteboardHistory,
+        escapeHtmlCell: escapeHtmlCell,
+        parseCSVRecordsClient: parseCSVRecordsClient,
+        isValidSlideUrl: isValidSlideUrl,
+        parseDeckMetaFromUrl: parseDeckMetaFromUrl,
+        sameSlideUrls: sameSlideUrls,
+        recommendVideoCap: recommendVideoCap,
     };
+    if (typeof window !== 'undefined')
+        window['SkyroomCore'] = API;
+    if (typeof module !== 'undefined' && module.exports)
+        module.exports = API;
 })();

@@ -2,6 +2,8 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"os"
 	"time"
 )
@@ -16,6 +18,12 @@ func (m *Manager) loadClassMeta() error {
 	}
 	var raw map[string]time.Time
 	if err := json.Unmarshal(b, &raw); err != nil {
+		backup := fmt.Sprintf("%s.corrupt.%d", m.classMetaPath(), time.Now().UTC().Unix())
+		if rerr := os.Rename(m.classMetaPath(), backup); rerr != nil {
+			log.Printf("class_meta.json corrupt (%v) and backup rename failed: %v", err, rerr)
+		} else {
+			log.Printf("class_meta.json corrupt, moved to %s: %v", backup, err)
+		}
 		return nil
 	}
 	if raw != nil {
@@ -36,7 +44,9 @@ func (m *Manager) recordClassCreatedLocked(slug string, t time.Time) {
 		m.classMeta = make(map[string]time.Time)
 	}
 	m.classMeta[slug] = t.UTC()
-	_ = m.saveClassMetaLocked()
+	if err := m.saveClassMetaLocked(); err != nil {
+		log.Printf("class_meta save failed for %s: %v", slug, err)
+	}
 }
 
 func (m *Manager) deleteClassMetaLocked(slug string) {
@@ -47,7 +57,9 @@ func (m *Manager) deleteClassMetaLocked(slug string) {
 		return
 	}
 	delete(m.classMeta, slug)
-	_ = m.saveClassMetaLocked()
+	if err := m.saveClassMetaLocked(); err != nil {
+		log.Printf("class_meta delete save failed for %s: %v", slug, err)
+	}
 }
 
 func (m *Manager) classCreatedAtLocked(slug string) time.Time {

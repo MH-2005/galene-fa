@@ -82,6 +82,43 @@ type webClient struct {
 	upCount      atomic.Int32
 }
 
+type activePollMeta struct {
+	id          string
+	ownerId     string
+	hideResults bool
+}
+
+var (
+	activePollsMu sync.Mutex
+	activePolls   = make(map[string]activePollMeta)
+)
+
+func setActivePoll(groupName string, meta activePollMeta) {
+	activePollsMu.Lock()
+	activePolls[groupName] = meta
+	activePollsMu.Unlock()
+}
+
+func getActivePoll(groupName string) (activePollMeta, bool) {
+	activePollsMu.Lock()
+	meta, ok := activePolls[groupName]
+	activePollsMu.Unlock()
+	return meta, ok
+}
+
+func clearActivePoll(groupName string) {
+	activePollsMu.Lock()
+	delete(activePolls, groupName)
+	activePollsMu.Unlock()
+}
+
+// TokenID returns the stateful invite token associated with this connection, if any.
+func (c *webClient) TokenID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tokenID
+}
+
 // KickExpiredTokenClients disconnects any client whose stateful invite token has expired.
 func KickExpiredTokenClients() {
 	now := time.Now()
@@ -1393,7 +1430,12 @@ func leaveGroup(c *webClient) {
 		}
 	}
 
+	gName := c.group.Name()
+	gRef := c.group
 	group.DelClient(c)
+	if gRef.ClientCount() == 0 {
+		clearActivePoll(gName)
+	}
 	c.mu.Lock()
 	c.permissions = nil
 	c.data = nil
@@ -1478,6 +1520,18 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		}
 		c.mu.Lock()
 		c.data = maps.Clone(m.Data)
+		if m.Token != "" {
+			c.tokenID = m.Token
+			if st, _, terr := token.Get(m.Token); terr == nil && st != nil && st.Expires != nil {
+				tCopy := *st.Expires
+				c.tokenExpires = &tCopy
+			} else {
+				c.tokenExpires = nil
+			}
+		} else {
+			c.tokenID = ""
+			c.tokenExpires = nil
+		}
 		c.mu.Unlock()
 		g, err := group.AddClient(m.Group, c,
 			group.ClientCredentials{
@@ -1487,6 +1541,10 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			},
 		)
 		if err != nil {
+			c.mu.Lock()
+			c.tokenID = ""
+			c.tokenExpires = nil
+			c.mu.Unlock()
 			var e, s string
 			var autherr *group.NotAuthorisedError
 			if errors.Is(err, group.ErrUsernameRequired) {
@@ -1518,33 +1576,15 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			})
 		}
 		c.group = g
-		if m.Token != "" {
-			// Enforce single active session per stateful invite token while letting page reloads take over smoothly.
-			for _, other := range g.GetClients(c) {
-				if owc, ok := other.(*webClient); ok {
-					owc.mu.Lock()
-					same := owc.tokenID != "" && owc.tokenID == m.Token
-					owc.mu.Unlock()
-					if same {
-						_ = owc.Kick("", nil, "این لینک دعوت در تب یا دستگاه دیگری باز شد.")
-					}
-				}
-			}
-			var exp *time.Time
-			if st, _, terr := token.Get(m.Token); terr == nil && st != nil && st.Expires != nil {
-				tCopy := *st.Expires
-				exp = &tCopy
-			}
-			c.mu.Lock()
-			c.tokenID = m.Token
-			c.tokenExpires = exp
-			c.mu.Unlock()
-		}
 		if redirect := g.Description().Redirect; redirect != "" {
 			// We normally redirect at the HTTP level, but the group
 			// description could have been edited in the meantime.
 			username := c.username
 			group.DelClient(c)
+			c.mu.Lock()
+			c.tokenID = ""
+			c.tokenExpires = nil
+			c.mu.Unlock()
 			c.group = nil
 			return c.write(clientMessage{
 				Type:     "joined",
@@ -1694,6 +1734,30 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				if !slices.Contains(perms, "present") && !slices.Contains(perms, "op") {
 					return c.error(group.UserError("not authorised"))
 				}
+				if m.Kind == "poll" {
+					if pm, ok := m.Value.(map[string]any); ok {
+						action, _ := pm["action"].(string)
+						pid, _ := pm["id"].(string)
+						switch action {
+						case "close":
+							clearActivePoll(g.Name())
+						case "reveal":
+							if cur, exists := getActivePoll(g.Name()); exists && (pid == "" || cur.id == pid) {
+								cur.hideResults = false
+								setActivePoll(g.Name(), cur)
+							}
+						default:
+							if pid != "" {
+								hr, _ := pm["hideResults"].(bool)
+								setActivePoll(g.Name(), activePollMeta{
+									id:          pid,
+									ownerId:     c.id,
+									hideResults: hr,
+								})
+							}
+						}
+					}
+				}
 			case "qa-clear":
 				if !slices.Contains(perms, "op") {
 					return c.error(group.UserError("not authorised"))
@@ -1756,7 +1820,24 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			if m.NoEcho {
 				except = c
 			}
-			err := broadcast(g.GetClients(except), mm)
+			targets := g.GetClients(except)
+			if m.Type == "usermessage" && m.Kind == "poll-vote" {
+				if meta, ok := getActivePoll(g.Name()); ok && meta.hideResults {
+					vm, _ := m.Value.(map[string]any)
+					vpid, _ := vm["pollId"].(string)
+					if vpid == meta.id {
+						filtered := make([]group.Client, 0, len(targets))
+						for _, tc := range targets {
+							tp := tc.Permissions()
+							if slices.Contains(tp, "op") || slices.Contains(tp, "present") || tc.Id() == meta.ownerId {
+								filtered = append(filtered, tc)
+							}
+						}
+						targets = filtered
+					}
+				}
+			}
+			err := broadcast(targets, mm)
 			if err != nil {
 				log.Printf("broadcast(chat): %v", err)
 			}

@@ -63,6 +63,20 @@ let hiddenTabTimer = null;
 let pushToTalkActive = false;
 let audioOnlyMode = false;
 let audioSaverSuggested = false;
+let autoDownshiftThreshold = 50;
+let autoDownshiftTier = 'normal';
+let autoDownshiftCap = { tier: 'normal', width: 0, height: 0, maxBitrate: 0 };
+
+function readAutoDownshiftFromBranding(b) {
+    if(b && typeof b.autoDownshiftThreshold === 'number')
+        autoDownshiftThreshold = b.autoDownshiftThreshold;
+}
+readAutoDownshiftFromBranding(window['FastRoomBranding']);
+document.addEventListener('fastroom:branding', function(ev) {
+    readAutoDownshiftFromBranding(/** @type {CustomEvent} */(ev).detail);
+    if(typeof updateAttendeeCounts === 'function')
+        updateAttendeeCounts();
+});
 let activeSpeakerLimit = false;
 /** @type {Map<string, number>} */
 let recentSpeakers = new Map();
@@ -837,6 +851,12 @@ function setButtonsVisibility() {
     setVisibility('recordbutton', !!connected && canRecord);
     setVisibility('local-rec-btn', !!connected && (isOp || canPresent) && typeof window.MediaRecorder === 'function');
     setVisibility('reaction-btn', !!connected && canSendChat && (!reactionsLocked || isOp));
+    if(reactionsLocked && !isOp) {
+        let reactPop = document.getElementById('reaction-popover');
+        let reactBtn = document.getElementById('reaction-btn');
+        if(reactPop) reactPop.classList.add('invisible');
+        if(reactBtn) reactBtn.setAttribute('aria-expanded', 'false');
+    }
     setVisibility('poll-btn', !!connected && (isOp || canPresent));
     setVisibility('qa-btn', !!connected);
     setVisibility('qa-clear-btn', !!connected && isOp);
@@ -1041,18 +1061,30 @@ document.getElementById('mutebutton').onclick = async function(e) {
     let cam = findUpMedia('camera');
     let hasAudio = !!(cam && cam.stream && cam.stream.getAudioTracks().length > 0);
     if(!cam) {
+        let prevAudio = desiredCamAudio;
+        let prevVideo = desiredCamVideo;
         desiredCamAudio = true;
         desiredCamVideo = false;
         setLocalMute(false, true);
-        await addLocalMedia(null, { audioOnly: true });
+        let ok = await addLocalMedia(null, { audioOnly: true });
+        if(!ok) {
+            desiredCamAudio = prevAudio;
+            desiredCamVideo = prevVideo;
+        }
         syncMediaToolbarState();
         return;
     }
     if(!hasAudio) {
+        let prevAudio = desiredCamAudio;
+        let prevVideo = desiredCamVideo;
         desiredCamAudio = true;
         desiredCamVideo = cam.stream.getVideoTracks().length > 0;
         setLocalMute(false, true);
-        await addLocalMedia(cam.localId, { forceAudio: true, forceVideo: desiredCamVideo });
+        let ok = await addLocalMedia(cam.localId, { forceAudio: true, forceVideo: desiredCamVideo });
+        if(!ok) {
+            desiredCamAudio = prevAudio;
+            desiredCamVideo = prevVideo;
+        }
         syncMediaToolbarState();
         return;
     }
@@ -1066,9 +1098,12 @@ document.getElementById('webcambutton').onclick = async function(e) {
     let cam = findUpMedia('camera');
     let hasVideo = !!(cam && cam.stream && cam.stream.getVideoTracks().length > 0);
     if(!cam) {
+        let prevVideo = desiredCamVideo;
         desiredCamVideo = true;
         let audioOn = desiredCamAudio;
-        await addLocalMedia(null, { forceVideo: true, forceAudio: audioOn });
+        let ok = await addLocalMedia(null, { forceVideo: true, forceAudio: audioOn });
+        if(!ok)
+            desiredCamVideo = prevVideo;
         syncMediaToolbarState();
         return;
     }
@@ -1081,9 +1116,12 @@ document.getElementById('webcambutton').onclick = async function(e) {
             closeUpMedia('camera');
         }
     } else {
+        let prevVideo = desiredCamVideo;
         desiredCamVideo = true;
         let hasAudio = cam.stream.getAudioTracks().length > 0;
-        await addLocalMedia(cam.localId, { forceVideo: true, forceAudio: hasAudio });
+        let ok = await addLocalMedia(cam.localId, { forceVideo: true, forceAudio: hasAudio });
+        if(!ok)
+            desiredCamVideo = prevVideo;
     }
     syncMediaToolbarState();
 };
@@ -1173,7 +1211,10 @@ getSelectElement('filterselect').onchange = async function(e) {
  */
 function getMaxVideoThroughput() {
     let v = getSettings().send;
-    return SR_CORE ? SR_CORE.bitrateForSendSetting(v) : 700000;
+    let base = SR_CORE ? SR_CORE.bitrateForSendSetting(v) : 700000;
+    if(autoDownshiftCap && autoDownshiftCap.maxBitrate > 0)
+        return base > 0 ? Math.min(base, autoDownshiftCap.maxBitrate) : autoDownshiftCap.maxBitrate;
+    return base;
 }
 
 getSelectElement('sendselect').onchange = async function(e) {
@@ -1805,10 +1846,10 @@ function replaceCameraStream() {
  */
 async function addLocalMedia(localId, opts) {
     if(localMediaBusy)
-        return;
+        return false;
     if(!localId && findUpMedia('camera')) {
         displayWarning('دوربین یا میکروفون هم‌اکنون فعال است.');
-        return;
+        return false;
     }
     localMediaBusy = true;
     let muteBtnEl = /** @type {HTMLButtonElement|null} */(document.getElementById('mutebutton'));
@@ -1838,6 +1879,14 @@ async function addLocalMedia(localId, opts) {
         } else {
             video.aspectRatio = { ideal: 16/9 };
         }
+        if(autoDownshiftCap && autoDownshiftCap.width > 0 && autoDownshiftCap.height > 0 && !settings.blackboardMode) {
+            let curW = (video.width && typeof video.width === 'object' && video.width.ideal) ? video.width.ideal : 1280;
+            let curH = (video.height && typeof video.height === 'object' && video.height.ideal) ? video.height.ideal : 720;
+            if(curW > autoDownshiftCap.width || curH > autoDownshiftCap.height) {
+                video.width = { ideal: autoDownshiftCap.width };
+                video.height = { ideal: autoDownshiftCap.height };
+            }
+        }
     }
 
     if(audio && typeof audio === 'object') {
@@ -1860,7 +1909,7 @@ async function addLocalMedia(localId, opts) {
             try { old.close(); } catch(err) { /* ignore */ }
         }
         displayError('دسترسی به دوربین و میکروفن فقط روی اتصال امن (HTTPS یا localhost) امکان‌پذیر است.');
-        return;
+        return false;
     }
 
     let constraints = {audio: audio, video: video};
@@ -1873,7 +1922,7 @@ async function addLocalMedia(localId, opts) {
             try { old.close(); } catch(err) { /* ignore */ }
         }
         displayError(e);
-        return;
+        return false;
     }
 
     setMediaChoices(true);
@@ -1886,7 +1935,7 @@ async function addLocalMedia(localId, opts) {
         stopStream(stream);
         console.log(e);
         displayError(e);
-        return;
+        return false;
     }
 
     c.label = 'camera';
@@ -1899,15 +1948,18 @@ async function addLocalMedia(localId, opts) {
             displayWarning(`فیلتر ناشناخته: ${settings.filter}`);
     }
 
+    let mediaOk = true;
     try {
         await setUpStream(c, stream);
         await setMedia(c, settings.mirrorView);
     } catch(e) {
+        mediaOk = false;
         console.error(e);
         displayError(e);
         c.close();
     }
     setButtonsVisibility();
+    return mediaOk;
     } finally {
         localMediaBusy = false;
         if(muteBtnEl) muteBtnEl.disabled = false;
@@ -2272,6 +2324,23 @@ async function setMedia(c, mirror, video) {
  * @param {Stream} c
  * @param {HTMLElement} elt
  */
+function syncVolumeControl(c) {
+    let controls = document.getElementById('controls-' + c.localId);
+    let media = /** @type {HTMLVideoElement|null} */(document.getElementById('media-' + c.localId));
+    if(!controls)
+        return;
+    let volume = getVideoButton(controls, 'volume');
+    if(!volume)
+        return;
+    let hasAudio = !!(c.stream && c.stream.getAudioTracks && c.stream.getAudioTracks().length > 0);
+    volume.classList.toggle('invisible', !!(c.up || !hasAudio));
+    if(!c.up && hasAudio && media) {
+        setVolumeButton(media.muted,
+                        getVideoButton(controls, "volume-mute"),
+                        getVideoButton(controls, "volume-slider"));
+    }
+}
+
 function showHideMedia(c, elt) {
     let hasVideo = false;
     if(c.stream) {
@@ -2283,8 +2352,9 @@ function showHideMedia(c, elt) {
             }
         }
     }
-    // Avoid showing an empty black webcam box for mic-only streams
-    let display = hasVideo || c.label === 'video';
+    syncVolumeControl(c);
+    // Avoid showing an empty black webcam box for mic-only streams unless displayAll is enabled
+    let display = hasVideo || c.label === 'video' || (!c.up && !!getSettings().displayAll);
     if(display)
         elt.classList.remove('peer-hidden');
     else
@@ -2335,12 +2405,16 @@ function addCustomControls(media, container, c, toponly) {
         let volume = getVideoButton(controls, 'volume');
         let hasAudio = !!(c.stream && c.stream.getAudioTracks && c.stream.getAudioTracks().length > 0);
 
-        if(c.up || !hasAudio) {
-            volume.remove();
-        } else {
+        if(volume)
+            volume.classList.toggle('invisible', !!(c.up || !hasAudio));
+        if(!c.up && hasAudio) {
             setVolumeButton(media.muted,
                             getVideoButton(controls, "volume-mute"),
                             getVideoButton(controls, "volume-slider"));
+        }
+        if(c.stream && typeof c.stream.addEventListener === 'function') {
+            c.stream.addEventListener('addtrack', function() { syncVolumeControl(c); });
+            c.stream.addEventListener('removetrack', function() { syncVolumeControl(c); });
         }
         let playBtn = getVideoButton(controls, 'video-play');
         if(playBtn && c.label !== 'video') {
@@ -2990,6 +3064,22 @@ function updateAttendeeCounts() {
         onlineText.textContent = SR_I18N.formatCount(count);
     if (panelCount)
         panelCount.textContent = SR_I18N.toPersianDigits(count);
+    if (SR_CORE && typeof SR_CORE.recommendVideoCap === 'function') {
+        const nextCap = SR_CORE.recommendVideoCap(count, autoDownshiftThreshold);
+        if (nextCap && nextCap.tier !== autoDownshiftTier) {
+            const prevTier = autoDownshiftTier;
+            autoDownshiftTier = nextCap.tier;
+            autoDownshiftCap = nextCap;
+            if (nextCap.tier !== 'normal' && typeof displayWarning === 'function' && findUpMedia('camera')) {
+                displayWarning(`تعداد حاضران بالا رفت؛ برای پایداری سرور، کیفیت وبکم خودکار به ${SR_I18N.toPersianDigits(nextCap.height)}p تنظیم شد.`);
+            }
+            if (prevTier !== nextCap.tier && typeof reconsiderSendParameters === 'function') {
+                reconsiderSendParameters();
+            }
+        } else if (nextCap) {
+            autoDownshiftCap = nextCap;
+        }
+    }
 }
 
 function flushUserList() {
@@ -3395,7 +3485,8 @@ async function closeSafariStream() {
  * @param {string} error
  * @param {string} message
  */
-async function gotJoined(kind, group, perms, status, data, error, message) {
+async function gotJoined(kind, joinedGroup, perms, status, data, error, message) {
+    let targetGroup = joinedGroup || group;
     let present = presentRequested;
     presentRequested = null;
 
@@ -3413,7 +3504,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             if(tabs) tabs.classList.add('invisible');
         } else {
             lastJoinPassword = '';
-            saveSessionToken(group, null);
+            saveSessionToken(targetGroup, null);
             token = null;
             let form = document.getElementById('loginform');
             if(form) form.removeAttribute('data-token-ready');
@@ -3437,7 +3528,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
     case 'redirect':
         fatalJoinError = true;
         lastJoinPassword = '';
-        saveSessionToken(group, null);
+        saveSessionToken(targetGroup, null);
         closeSafariStream();
         this.close();
         setLoginBusy(false);
@@ -3471,7 +3562,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             let form = document.getElementById('loginform');
             if(form) form.removeAttribute('data-token-ready');
             if(kind === 'join' && token)
-                saveSessionToken(group, token);
+                saveSessionToken(targetGroup, token);
             token = null;
             if(kind === 'join') {
                 setLoginBusy(false);
@@ -3481,6 +3572,8 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
 
         let prevLocked = !!groupStatus.locked;
         let prevChatLocked = !!groupData.chatLocked;
+        let prevQaLocked = !!groupData.qaLocked;
+        let prevReactionsLocked = !!groupData.reactionsLocked;
         let prevPerms = lastPermissions.slice();
 
         // Replace snapshot keys so server-omitted flags (e.g. locked) are cleared,
@@ -3499,10 +3592,10 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             groupData = data;
 
         lastPermissions = (perms || []).slice();
-        setTitle((status && status.displayName) || capitalise(group));
+        setTitle((status && status.displayName) || capitalise(targetGroup));
         displayUsername();
         setButtonsVisibility();
-        if(serverConnection.slidesViewToken && group)
+        if(serverConnection.slidesViewToken && targetGroup)
             ensureSlidesSession();
         setChangePassword(pwAuth && !!groupStatus.canChangePassword &&
                           serverConnection.username);
@@ -3541,6 +3634,12 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             if(!!groupData.chatLocked !== prevChatLocked) {
                 displayWarning(groupData.chatLocked ? SR_I18N.strings.chatLockedToast : SR_I18N.strings.chatUnlockedToast);
             }
+            if(!!groupData.qaLocked !== prevQaLocked) {
+                displayWarning(groupData.qaLocked ? 'بخش پرسش و پاسخ توسط اپراتور بسته شد.' : 'بخش پرسش و پاسخ باز شد.');
+            }
+            if(!!groupData.reactionsLocked !== prevReactionsLocked) {
+                displayWarning(groupData.reactionsLocked ? 'ارسال واکنش توسط اپراتور غیرفعال شد.' : 'ارسال واکنش دوباره فعال شد.');
+            }
             return;
         }
         wasJoined = true;
@@ -3555,6 +3654,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         displayError('پیام ورود ناشناخته از سرور دریافت شد.');
         closeSafariStream();
         this.close();
+        setLoginBusy(false);
         return;
     }
 
@@ -3862,6 +3962,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         break;
     }
     case 'qa': {
+        let senderQa = serverConnection && id ? serverConnection.users[id] : null;
+        let sqp = (senderQa && senderQa.permissions) || [];
+        if(groupData && groupData.qaLocked && !privileged && sqp.indexOf('op') < 0) return;
         if(!message || !message.id || !message.text) return;
         if(qaItems.some(q => q.id === message.id)) return;
         qaItems.push({
@@ -3878,6 +3981,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         break;
     }
     case 'qa-vote': {
+        let senderQv = serverConnection && id ? serverConnection.users[id] : null;
+        let sqvp = (senderQv && senderQv.permissions) || [];
+        if(groupData && groupData.qaLocked && !privileged && sqvp.indexOf('op') < 0) return;
         if(!message || !message.qid || !id) return;
         const item = qaItems.find(q => q.id === message.qid);
         if(!item) return;
@@ -3904,6 +4010,10 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         break;
     }
     case 'reaction': {
+        let senderRx = serverConnection && id ? serverConnection.users[id] : null;
+        let srxp = (senderRx && senderRx.permissions) || [];
+        if(groupData && groupData.reactionsLocked && !privileged && srxp.indexOf('op') < 0)
+            return;
         const ALLOWED_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉'];
         let emoji = message && message.emoji;
         if(ALLOWED_EMOJIS.indexOf(emoji) < 0)
@@ -3933,6 +4043,8 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         if(message.action === 'reveal') {
             if(activePoll && activePoll.id === message.id) {
                 activePoll.revealed = true;
+                if(Array.isArray(message.counts))
+                    activePoll.revealedCounts = message.counts.map(n => Math.max(0, parseInt(n, 10) || 0));
                 scheduleRenderPoll();
             }
             return;
@@ -3944,6 +4056,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                 options: message.options.slice(0, 4).map(o => String(o).slice(0, 80)),
                 hideResults: !!message.hideResults,
                 revealed: !message.hideResults,
+                revealedCounts: null,
                 votes: {},
                 myVote: null,
             };
@@ -5237,22 +5350,23 @@ function handleInput() {
 
     let message, me;
 
-    if(data.trim() === '')
+    let trimmed = data.trim();
+    if(trimmed === '')
         return;
 
-    if(data[0] === '/') {
-        if(data.length > 1 && data[1] === '/') {
-            message = data.slice(1);
+    if(trimmed[0] === '/') {
+        if(trimmed.length > 1 && trimmed[1] === '/') {
+            message = trimmed.slice(1);
             me = false;
         } else {
             let cmd, rest;
-            let space = data.indexOf(' ');
+            let space = trimmed.indexOf(' ');
             if(space < 0) {
-                cmd = data.slice(1);
+                cmd = trimmed.slice(1);
                 rest = '';
             } else {
-                cmd = data.slice(1, space);
-                rest = data.slice(space + 1);
+                cmd = trimmed.slice(1, space);
+                rest = trimmed.slice(space + 1);
             }
 
             if(cmd === 'me') {
@@ -6070,6 +6184,11 @@ if(reactBtn && reactPop) {
         opt.addEventListener('click', function() {
             reactPop.classList.add('invisible');
             reactBtn.setAttribute('aria-expanded', 'false');
+            let perms = (serverConnection && serverConnection.permissions) || [];
+            if(groupData && groupData.reactionsLocked && perms.indexOf('op') < 0) {
+                displayWarning('ارسال واکنش توسط اپراتور غیرفعال شده است.');
+                return;
+            }
             let now = Date.now();
             if(now - lastReactionSentAt < 1200) return;
             if(!serverConnection || !serverConnection.socket) return;
@@ -6110,11 +6229,18 @@ function renderPollCard() {
         revealBtn.classList.toggle('invisible', !(isMod && activePoll.revealed === false));
     let counts = activePoll.options.map(() => 0);
     let total = 0;
-    for(let uid in activePoll.votes) {
-        let v = activePoll.votes[uid];
-        if(v >= 0 && v < counts.length) {
-            counts[v]++;
-            total++;
+    if(!isMod && Array.isArray(activePoll.revealedCounts) && activePoll.revealedCounts.length === counts.length) {
+        for(let i = 0; i < counts.length; i++) {
+            counts[i] = activePoll.revealedCounts[i];
+            total += counts[i];
+        }
+    } else {
+        for(let uid in activePoll.votes) {
+            let v = activePoll.votes[uid];
+            if(v >= 0 && v < counts.length) {
+                counts[v]++;
+                total++;
+            }
         }
     }
     if(optsEl) {
@@ -6143,8 +6269,11 @@ function renderPollCard() {
             optsEl.appendChild(b);
         });
     }
-    if(metaEl)
-        metaEl.textContent = `مجموع آرا: ${SR_I18N.toPersianDigits(total)}`;
+    if(metaEl) {
+        metaEl.textContent = canSeeResults
+            ? `مجموع آرا: ${SR_I18N.toPersianDigits(total)}`
+            : 'نتایج پس از افشا توسط ارائه‌دهنده نمایش داده می‌شود.';
+    }
     card.classList.remove('invisible');
 }
 let pollBtn = document.getElementById('poll-btn');
@@ -6173,24 +6302,30 @@ if(pollBtn && pollModal) {
             pollForm.reset();
         });
     }
-    let pollRevealBtn = document.getElementById('poll-card-reveal');
-    if(pollRevealBtn) {
-        pollRevealBtn.addEventListener('click', function() {
-            if(activePoll && serverConnection && serverConnection.socket) {
-                activePoll.revealed = true;
-                serverConnection.userMessage('poll', '', { action: 'reveal', id: activePoll.id });
-                renderPollCard();
+}
+let pollRevealBtn = document.getElementById('poll-card-reveal');
+if(pollRevealBtn) {
+    pollRevealBtn.addEventListener('click', function() {
+        if(activePoll && serverConnection && serverConnection.socket) {
+            let counts = activePoll.options.map(() => 0);
+            for(let uid in activePoll.votes) {
+                let v = activePoll.votes[uid];
+                if(v >= 0 && v < counts.length) counts[v]++;
             }
-        });
-    }
-    let pollCloseBtn = document.getElementById('poll-card-close');
-    if(pollCloseBtn) {
-        pollCloseBtn.addEventListener('click', function() {
-            if(activePoll && serverConnection && serverConnection.socket)
-                serverConnection.userMessage('poll', '', { action: 'close', id: activePoll.id });
-            closeActivePollUI();
-        });
-    }
+            activePoll.revealed = true;
+            activePoll.revealedCounts = counts;
+            serverConnection.userMessage('poll', '', { action: 'reveal', id: activePoll.id, counts: counts });
+            renderPollCard();
+        }
+    });
+}
+let pollCloseBtn = document.getElementById('poll-card-close');
+if(pollCloseBtn) {
+    pollCloseBtn.addEventListener('click', function() {
+        if(activePoll && serverConnection && serverConnection.socket)
+            serverConnection.userMessage('poll', '', { action: 'close', id: activePoll.id });
+        closeActivePollUI();
+    });
 }
 
 // Optional Client-Side Local Recording (keeps server-side recording intact!)
@@ -6579,6 +6714,11 @@ if(qaBtn && qaModal) {
         qaForm.addEventListener('submit', function(e) {
             e.preventDefault();
             if(!serverConnection || !serverConnection.socket) return;
+            let perms = (serverConnection && serverConnection.permissions) || [];
+            if(groupData && groupData.qaLocked && perms.indexOf('op') < 0) {
+                displayWarning('بخش پرسش و پاسخ توسط اپراتور بسته شده است.');
+                return;
+            }
             const input = getInputElement('qa-input');
             const text = input.value.trim();
             if(!text) return;
@@ -6618,14 +6758,74 @@ function initWhiteboardInstance() {
             }
             displaySuccess('فایل اسلایدها از سرور حذف شد.');
         },
-        onUploadSlides: async function(file) {
+        onUploadSlides: async function(file, setStatus) {
             if(!serverConnection || !serverConnection.slidesToken || !group) {
                 throw new Error('دسترسی بارگذاری اسلاید در این اتاق فعال نیست.');
             }
             await ensureSlidesSession();
+            const report = typeof setStatus === 'function' ? setStatus : function() {};
+            const groupPath = group.split('/').map(encodeURIComponent).join('/');
+            const lower = (file.name || '').toLowerCase();
+
+            // Compute SHA-256 hash when Web Crypto is available to skip duplicate conversions/uploads
+            let sha256Hex = '';
+            try {
+                if(window.crypto && window.crypto.subtle && typeof file.arrayBuffer === 'function') {
+                    const buf = await file.arrayBuffer();
+                    const digest = await window.crypto.subtle.digest('SHA-256', buf);
+                    sha256Hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+                }
+            } catch(e) { /* ignore hashing failure */ }
+
+            if(sha256Hex) {
+                try {
+                    const cr = await fetch(`/slides-images/${groupPath}?sha256=${sha256Hex}`, {
+                        headers: { 'X-Slides-Token': serverConnection.slidesToken },
+                    });
+                    if(cr.ok) {
+                        const cd = await cr.json();
+                        if(cd && cd.cached && Array.isArray(cd.slides) && cd.slides.length > 0) {
+                            displaySuccess(`تعداد ${SR_I18N.toPersianDigits(cd.count || cd.slides.length)} اسلاید از کش آماده شد.`);
+                            return cd;
+                        }
+                    }
+                } catch(e) { /* proceed normally */ }
+            }
+
+            // Client-side PDF rendering via locally bundled pdf.js (zero server CPU/RAM load)
+            if(lower.endsWith('.pdf')) {
+                try {
+                    const rendered = await renderPDFClientSide(file, report);
+                    if(rendered && rendered.length > 0) {
+                        report('در حال ارسال اسلایدها...');
+                        const imgForm = new FormData();
+                        if(sha256Hex) imgForm.append('sha256', sha256Hex);
+                        imgForm.append('name', file.name || 'slides.pdf');
+                        rendered.forEach(function(item, i) {
+                            imgForm.append('page', item.blob, `slide-${String(i + 1).padStart(3, '0')}.${item.ext}`);
+                        });
+                        const ir = await fetch('/slides-images/' + groupPath, {
+                            method: 'POST',
+                            headers: { 'X-Slides-Token': serverConnection.slidesToken },
+                            body: imgForm,
+                        });
+                        let idata = null;
+                        try { idata = await ir.json(); } catch(e) { /* ignore */ }
+                        if(ir.ok && idata && idata.ok && Array.isArray(idata.slides)) {
+                            displaySuccess(`تعداد ${SR_I18N.toPersianDigits(idata.count || idata.slides.length)} اسلاید با موفقیت آماده شد.`);
+                            return idata;
+                        }
+                    }
+                } catch(pdfErr) {
+                    console.warn('Client PDF render failed, falling back to server:', pdfErr);
+                    report('تبدیل در مرورگر ناموفق بود؛ ارسال به سرور...');
+                }
+            }
+
+            // Server upload: synchronous fallback for PDF, asynchronous jobId+polling for PowerPoint
             const form = new FormData();
             form.append('file', file);
-            const url = '/slides/' + group.split('/').map(encodeURIComponent).join('/');
+            const url = '/slides/' + groupPath;
             const resp = await fetch(url, {
                 method: 'POST',
                 headers: { 'X-Slides-Token': serverConnection.slidesToken },
@@ -6635,6 +6835,9 @@ function initWhiteboardInstance() {
             try { data = await resp.json(); } catch(e) { /* ignore */ }
             if(!resp.ok || !data || !data.ok) {
                 throw new Error((data && data.error) || 'بارگذاری یا تبدیل فایل ناموفق بود.');
+            }
+            if(data.async && data.jobId) {
+                data = await pollSlideJob(data.jobId, report);
             }
             displaySuccess(`تعداد ${SR_I18N.toPersianDigits(data.count || data.slides.length)} اسلاید با موفقیت آماده شد.`);
             return data;
@@ -6689,6 +6892,109 @@ function scheduleRenderPoll() {
         renderPollCard();
     });
 }
+let pdfJsLoadPromise = null;
+function ensurePdfJsLoaded() {
+    if(window['pdfjsLib'])
+        return Promise.resolve(window['pdfjsLib']);
+    if(pdfJsLoadPromise)
+        return pdfJsLoadPromise;
+    pdfJsLoadPromise = new Promise(function(resolve, reject) {
+        const sc = document.createElement('script');
+        sc.src = '/third-party/pdfjs/pdf.min.js';
+        sc.async = true;
+        sc.onload = function() {
+            const lib = window['pdfjsLib'];
+            if(!lib) {
+                pdfJsLoadPromise = null;
+                reject(new Error('pdf.js unavailable'));
+                return;
+            }
+            if(lib.GlobalWorkerOptions)
+                lib.GlobalWorkerOptions.workerSrc = '/third-party/pdfjs/pdf.worker.min.js';
+            resolve(lib);
+        };
+        sc.onerror = function() {
+            pdfJsLoadPromise = null;
+            reject(new Error('بارگذاری pdf.js ناموفق بود.'));
+        };
+        document.head.appendChild(sc);
+    });
+    return pdfJsLoadPromise;
+}
+
+function canvasToSlideBlob(cvs) {
+    return new Promise(function(resolve) {
+        if(cvs.toBlob) {
+            cvs.toBlob(function(blob) {
+                if(blob && blob.size > 0) {
+                    resolve({ blob: blob, ext: blob.type === 'image/webp' ? 'webp' : 'jpg' });
+                } else {
+                    cvs.toBlob(function(jb) {
+                        resolve(jb ? { blob: jb, ext: 'jpg' } : null);
+                    }, 'image/jpeg', 0.85);
+                }
+            }, 'image/webp', 0.82);
+        } else {
+            resolve(null);
+        }
+    });
+}
+
+async function renderPDFClientSide(file, report) {
+    report('در حال بارگذاری نمایشگر PDF...');
+    const lib = await ensurePdfJsLoaded();
+    const buf = await file.arrayBuffer();
+    const task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false });
+    const pdf = await task.promise;
+    const total = Math.min(pdf.numPages || 0, 60);
+    if(total === 0)
+        throw new Error('فایل PDF صفحه‌ای ندارد.');
+    const pages = [];
+    const cvs = document.createElement('canvas');
+    const cctx = cvs.getContext('2d');
+    if(!cctx) throw new Error('ساخت بوم رندر PDF ممکن نشد.');
+    for(let p = 1; p <= total; p++) {
+        report(`رندر صفحه ${SR_I18N.toPersianDigits(p)} از ${SR_I18N.toPersianDigits(total)}...`);
+        const page = await pdf.getPage(p);
+        const baseVp = page.getViewport({ scale: 1 });
+        const scale = Math.min(2, 1280 / Math.max(1, baseVp.width));
+        const vp = page.getViewport({ scale: scale });
+        cvs.width = Math.max(1, Math.round(vp.width));
+        cvs.height = Math.max(1, Math.round(vp.height));
+        cctx.fillStyle = '#ffffff';
+        cctx.fillRect(0, 0, cvs.width, cvs.height);
+        await page.render({ canvasContext: cctx, viewport: vp }).promise;
+        const item = await canvasToSlideBlob(cvs);
+        if(!item) throw new Error('تبدیل صفحه PDF به تصویر ناموفق بود.');
+        pages.push(item);
+        if(typeof page.cleanup === 'function') page.cleanup();
+    }
+    if(typeof pdf.destroy === 'function')
+        await pdf.destroy();
+    return pages;
+}
+
+async function pollSlideJob(jobId, report) {
+    const maxAttempts = 90;
+    for(let i = 0; i < maxAttempts; i++) {
+        await new Promise(function(r) { setTimeout(r, 1500); });
+        const resp = await fetch(`/slides/job/${encodeURIComponent(jobId)}`, {
+            headers: { 'X-Slides-Token': serverConnection.slidesToken },
+        });
+        let data = null;
+        try { data = await resp.json(); } catch(e) { /* ignore */ }
+        if(!resp.ok || !data || !data.ok)
+            throw new Error((data && data.error) || 'دریافت وضعیت تبدیل اسلاید ناموفق بود.');
+        if(data.stage)
+            report(data.stage);
+        if(data.status === 'done' && Array.isArray(data.slides) && data.slides.length > 0)
+            return data;
+        if(data.status === 'error')
+            throw new Error(data.error || 'تبدیل فایل PowerPoint ناموفق بود.');
+    }
+    throw new Error('زمان تبدیل فایل PowerPoint به پایان رسید.');
+}
+
 function ensureWhiteboardLoaded() {
     if(window['SkyroomWhiteboard'])
         return Promise.resolve(initWhiteboardInstance());

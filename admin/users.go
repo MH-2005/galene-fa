@@ -48,6 +48,7 @@ type BulkPreviewResult struct {
 	Rows         []BulkRowPreview `json:"rows"`
 	ValidCount   int              `json:"validCount"`
 	InvalidCount int              `json:"invalidCount"`
+	Truncated    bool             `json:"truncated,omitempty"`
 }
 
 func toUserDTO(u UserRecord) UserDTO {
@@ -444,6 +445,7 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 	seen := make(map[string]bool)
 	res := BulkPreviewResult{Rows: make([]BulkRowPreview, 0)}
 	lineNo := 0
+	dataRows := 0
 	seenFirstDataRow := false
 
 	for {
@@ -452,13 +454,6 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			break
 		}
 		lineNo++
-		if lineNo > 501 {
-			res.Rows = append(res.Rows, BulkRowPreview{
-				Line: lineNo, Valid: false, Error: "تعداد ردیف‌ها از سقف مجاز (۵۰۰ کاربر) بیشتر است",
-			})
-			res.InvalidCount++
-			break
-		}
 		if err != nil {
 			res.Rows = append(res.Rows, BulkRowPreview{
 				Line: lineNo, Valid: false, Error: "قالب ردیف CSV نامعتبر است",
@@ -475,6 +470,15 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			if strings.EqualFold(uname, "username") {
 				continue
 			}
+		}
+		dataRows++
+		if dataRows > 500 {
+			res.Truncated = true
+			res.Rows = append(res.Rows, BulkRowPreview{
+				Line: lineNo, Valid: false, Error: "تعداد ردیف‌ها از سقف مجاز (۵۰۰ کاربر) بیشتر است",
+			})
+			res.InvalidCount++
+			break
 		}
 		pass := ""
 		if len(rec) >= 2 {
@@ -612,7 +616,7 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 	}
 
 	preview := m.ParseBulkCSV(rawCSV)
-	if len(preview.Rows) > 500 {
+	if preview.Truncated || len(preview.Rows) > 500 {
 		return BulkImportResult{}, errors.New("حداکثر ۵۰۰ کاربر در هر بار ورود گروهی مجاز است.")
 	}
 	return m.bulkImportFromPreview(preview, touched)

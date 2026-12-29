@@ -47,7 +47,12 @@
           </div>
           <div id="auth-confirm-wrap" class="adm-field invisible">
             <label for="auth-password-confirm">تکرار رمز عبور</label>
-            <input id="auth-password-confirm" type="password" class="form-control" autocomplete="new-password" placeholder="تکرار رمز عبور"/>
+            <div class="sr-pw-wrap">
+              <input id="auth-password-confirm" type="password" class="form-control" autocomplete="new-password" placeholder="تکرار رمز عبور"/>
+              <button type="button" class="sr-pw-toggle" data-pw-toggle="auth-password-confirm" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+              </button>
+            </div>
           </div>
           <p id="auth-error" class="adm-error invisible" role="alert"></p>
           <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-large">ورود به پنل</button>
@@ -286,7 +291,7 @@
               </a>
               <button id="att-export-xls-btn" type="button" class="btn btn-primary">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
-                <span>خروجی اکسل (.xls)</span>
+                <span>خروجی اکسل (.xlsx)</span>
               </button>
               <button id="att-print-btn" type="button" class="btn btn-ghost">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-file"></use></svg>
@@ -308,8 +313,12 @@
               <select id="att-group-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
                 <option value="">همه کلاس‌ها</option>
               </select>
+              <div class="adm-att-views" role="group" aria-label="نمای گزارش">
+                <button id="att-view-log-btn" type="button" class="btn btn-sm btn-primary">گزارش ورود و خروج</button>
+                <button id="att-view-summary-btn" type="button" class="btn btn-sm btn-ghost">تحلیل حضور (حاضر / تأخیر / غایب)</button>
+              </div>
             </div>
-            <div class="adm-table-wrap">
+            <div id="att-log-wrap" class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
                   <tr>
@@ -323,6 +332,24 @@
                   </tr>
                 </thead>
                 <tbody id="att-tbody"></tbody>
+              </table>
+            </div>
+            <div id="att-summary-wrap" class="adm-table-wrap invisible">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>کلاس</th>
+                    <th>نام و نام خانوادگی</th>
+                    <th>نام کاربری</th>
+                    <th>نقش</th>
+                    <th>اولین ورود</th>
+                    <th>آخرین خروج</th>
+                    <th>جمع حضور (دقیقه)</th>
+                    <th>دفعات ورود</th>
+                    <th>وضعیت حضور</th>
+                  </tr>
+                </thead>
+                <tbody id="att-summary-tbody"></tbody>
               </table>
             </div>
             <p id="att-empty" class="adm-empty invisible">رکورد حضور و غیابی ثبت نشده است.</p>
@@ -392,6 +419,11 @@
                   <label for="set-max-per-ip">سقف اتصال هم‌زمان برای هر IP غیراپراتور (۰ = نامحدود)</label>
                   <input id="set-max-per-ip" type="number" min="0" max="1000" class="form-control tabular-nums" value="4"/>
                   <span class="adm-card-hint">برای جلوگیری از باز کردن تب‌های متعدد از یک سیستم. در شبکه‌های NAT دانشگاهی عدد بزرگ‌تر یا ۰ تنظیم کنید.</span>
+                </div>
+                <div class="adm-field">
+                  <label for="set-auto-downshift">آستانه کاهش خودکار کیفیت وبکم (۰ = غیرفعال)</label>
+                  <input id="set-auto-downshift" type="number" min="0" max="5000" class="form-control tabular-nums" value="50"/>
+                  <span class="adm-card-hint">وقتی تعداد حاضران از این عدد بیشتر شود، رزولوشن پیشنهادی وبکم ارائه‌دهنده خودکار به 480p (و بالای دو برابر به 360p) کاهش می‌یابد تا فشار روی CPU سرور کم بماند.</span>
                 </div>
                 <label class="adm-check">
                   <input id="set-show-public" type="checkbox"/>
@@ -527,7 +559,12 @@
             </div>
             <div id="cls-guest-pw-wrap" class="adm-field invisible">
               <label for="cls-guest-pw">رمز عمومی میهمان (در ویرایش اگر خالی بماند، رمز قبلی حفظ می‌شود)</label>
-              <input id="cls-guest-pw" type="password" class="form-control" autocomplete="new-password"/>
+              <div class="sr-pw-wrap">
+                <input id="cls-guest-pw" type="password" class="form-control" autocomplete="new-password"/>
+                <button type="button" class="sr-pw-toggle" data-pw-toggle="cls-guest-pw" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                </button>
+              </div>
             </div>
           </fieldset>
 
@@ -733,6 +770,7 @@
     </div>
 
     <script src="/i18n-fa.js" defer></script>
+    <script src="/skyroom-core.js" defer></script>
     <script src="/admin/admin.js" defer></script>
   </body>
 </html>

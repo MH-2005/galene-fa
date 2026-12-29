@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jech/galene/conn"
 	"github.com/jech/galene/group"
@@ -239,7 +240,7 @@ func TestSlidesUploadServeAndAuth(t *testing.T) {
 		t.Fatalf("expected 404 on traversal attempt, got %d", travRec.Code)
 	}
 
-	// 6. Valid PPTX upload routes through office converter -> PDF -> PNG
+	// 6. Valid PPTX upload queues async job (202 Accepted) routing through office converter -> PDF -> PNG
 	pptxMagic := []byte{'P', 'K', 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00}
 	body, ct = buildMultipartUpload(t, "slides.pptx", pptxMagic)
 	req = httptest.NewRequest(http.MethodPost, "/slides/slides-test", body)
@@ -247,8 +248,31 @@ func TestSlidesUploadServeAndAuth(t *testing.T) {
 	req.Header.Set("X-Slides-Token", tok)
 	rec = httptest.NewRecorder()
 	slidesHandler(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on valid PPTX upload, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on valid async PPTX upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var jobStart struct {
+		JobID string `json:"jobId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &jobStart); err != nil || jobStart.JobID == "" {
+		t.Fatalf("expected jobId in 202 response, got %s", rec.Body.String())
+	}
+	for i := 0; i < 200; i++ {
+		jreq := httptest.NewRequest(http.MethodGet, "/slides/job/"+jobStart.JobID, nil)
+		jreq.Header.Set("X-Slides-Token", tok)
+		jrec := httptest.NewRecorder()
+		slidesHandler(jrec, jreq)
+		var jr struct {
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(jrec.Body.Bytes(), &jr)
+		if jr.Status == "done" {
+			break
+		}
+		if jr.Status == "error" {
+			t.Fatalf("async PPTX job failed: %s", jrec.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 7. DELETE removes deck

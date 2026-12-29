@@ -139,6 +139,7 @@
                 throw new Error(String(r.status));
             groups = await r.json();
         } catch (err) {
+            publicRoomsLoaded = false;
             listEl.textContent = 'امکان دریافت فهرست اتاق‌ها وجود ندارد.';
             div.classList.remove('nogroups');
             div.classList.add('groups');

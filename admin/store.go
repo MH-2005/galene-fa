@@ -93,12 +93,13 @@ type AdminRecord struct {
 
 // Settings is stored in data/settings.json.
 type Settings struct {
-	GlobalMaxClients   int      `json:"globalMaxClients"`
-	SafePublisherLimit int      `json:"safePublisherLimit"`
-	PublicBaseURL      string   `json:"publicBaseURL,omitempty"`
-	ShowPublicRooms    bool     `json:"showPublicRooms"`
-	MaxConnsPerIP      int      `json:"maxConnsPerIP"`
-	Branding           Branding `json:"branding"`
+	GlobalMaxClients       int      `json:"globalMaxClients"`
+	SafePublisherLimit     int      `json:"safePublisherLimit"`
+	PublicBaseURL          string   `json:"publicBaseURL,omitempty"`
+	ShowPublicRooms        bool     `json:"showPublicRooms"`
+	MaxConnsPerIP          int      `json:"maxConnsPerIP"`
+	AutoDownshiftThreshold int      `json:"autoDownshiftThreshold"`
+	Branding               Branding `json:"branding"`
 }
 
 // UserRecord is stored in data/users.json.
@@ -169,11 +170,12 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		recordingsDir: filepath.Clean(filepath.Join(filepath.Dir(filepath.Clean(dataDir)), "recordings")),
 		startedAt:     time.Now(),
 		settings: Settings{
-			GlobalMaxClients:   defaultGlobalMaxClients,
-			SafePublisherLimit: defaultSafePublisherLimit(),
-			ShowPublicRooms:    false,
-			MaxConnsPerIP:      4,
-			Branding:           defaultBranding(),
+			GlobalMaxClients:       defaultGlobalMaxClients,
+			SafePublisherLimit:     defaultSafePublisherLimit(),
+			ShowPublicRooms:        false,
+			MaxConnsPerIP:          4,
+			AutoDownshiftThreshold: 50,
+			Branding:               defaultBranding(),
 		},
 		users:            make(map[string]UserRecord),
 		classMeta:        make(map[string]time.Time),

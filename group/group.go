@@ -148,6 +148,13 @@ const (
 	MaxBitrate = 1024 * 1024 * 1024
 )
 
+// TokenCarrier is an optional interface implemented by clients associated
+// with a stateful invite token so AddClient can atomically replace prior
+// sessions for the same token without tripping maxConnsPerIP.
+type TokenCarrier interface {
+	TokenID() string
+}
+
 type Group struct {
 	name string
 
@@ -676,6 +683,23 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 	clients := g.getClientsUnlocked(nil)
 
 	isSystem := slices.Contains(c.Permissions(), "system")
+	incomingTok := ""
+	if tc, ok := c.(TokenCarrier); ok {
+		incomingTok = tc.TokenID()
+	}
+	var sameTokenClients []Client
+	if incomingTok != "" {
+		for _, existing := range clients {
+			if etc, ok := existing.(TokenCarrier); ok && etc.TokenID() == incomingTok {
+				sameTokenClients = append(sameTokenClients, existing)
+			}
+		}
+	}
+	sameTokenSet := make(map[string]bool, len(sameTokenClients))
+	for _, old := range sameTokenClients {
+		sameTokenSet[old.Id()] = true
+	}
+
 	reserved := false
 	committed := false
 	defer func() {
@@ -740,7 +764,7 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 		if !isOp &&
 			g.description.MaxClients > 0 {
-			if len(g.clients) >= g.description.MaxClients {
+			if len(g.clients)-len(sameTokenClients) >= g.description.MaxClients {
 				return nil, UserError("too many users")
 			}
 		}
@@ -751,6 +775,9 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 				if cHost != "" {
 					ipCount := int64(0)
 					for _, existing := range clients {
+						if sameTokenSet[existing.Id()] {
+							continue
+						}
 						if existing.Addr() != nil && !slices.Contains(existing.Permissions(), "op") && !slices.Contains(existing.Permissions(), "system") {
 							if clientAddrHost(existing.Addr()) == cHost {
 								ipCount++
@@ -768,7 +795,7 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 			if limit := globalMaxClients.Load(); limit > 0 {
 				for {
 					cur := totalClients.Load()
-					if cur >= limit {
+					if cur-int64(len(sameTokenClients)) >= limit {
 						return nil, UserError("ظرفیت کل سرور تکمیل است. لطفاً کمی بعد دوباره تلاش کنید.")
 					}
 					if totalClients.CompareAndSwap(cur, cur+1) {
@@ -809,6 +836,11 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 	gName := g.Name()
 	g.mu.Unlock()
 	locked = false
+
+	// Kick superseded same-token sessions outside g.mu to avoid lock cycles with DelClient.
+	for _, old := range sameTokenClients {
+		_ = old.Kick("", nil, "این لینک دعوت در تب یا دستگاه دیگری باز شد.")
+	}
 
 	// Fire attendance callback outside g.mu to avoid blocking concurrent joins
 	if !isSystem && OnClientEvent != nil {

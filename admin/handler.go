@@ -44,10 +44,12 @@ func (m *Manager) BrandingHandler() http.Handler {
 		s := m.Settings()
 		writeJSON(w, http.StatusOK, struct {
 			Branding
-			ShowPublicRooms bool `json:"showPublicRooms"`
+			ShowPublicRooms        bool `json:"showPublicRooms"`
+			AutoDownshiftThreshold int  `json:"autoDownshiftThreshold"`
 		}{
-			Branding:        s.Branding,
-			ShowPublicRooms: s.ShowPublicRooms,
+			Branding:               s.Branding,
+			ShowPublicRooms:        s.ShowPublicRooms,
+			AutoDownshiftThreshold: s.AutoDownshiftThreshold,
 		})
 	})
 }
@@ -359,10 +361,17 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBulkImportBody)
 		var req struct {
 			CSV string `json:"csv"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var mberr *http.MaxBytesError
+			if errors.As(err, &mberr) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "حجم فایل ورود گروهی نباید بیشتر از ۵۱۲ کیلوبایت باشد.")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, "قالب درخواست نامعتبر است.")
 			return
 		}
 		writeJSON(w, http.StatusOK, m.ParseBulkCSV(req.CSV))
@@ -415,6 +424,40 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 		}
+
+	case "attendance/summary":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		lateMins := 10
+		if v := r.URL.Query().Get("lateMinutes"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 240 {
+				lateMins = n
+			}
+		}
+		writeJSON(w, http.StatusOK, m.SummarizeAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q"), lateMins))
+
+	case "attendance/export.xlsx":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		lateMins := 10
+		if v := r.URL.Query().Get("lateMinutes"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 240 {
+				lateMins = n
+			}
+		}
+		data, err := m.ExportAttendanceXLSX(r.URL.Query().Get("group"), r.URL.Query().Get("q"), lateMins)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "خطا در تولید فایل اکسل.")
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		w.Header().Set("Content-Disposition", `attachment; filename="attendance.xlsx"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 
 	case "attendance/export.csv":
 		if r.Method != http.MethodGet {
@@ -568,6 +611,10 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MaxConnsPerIP < 0 || req.MaxConnsPerIP > 1000 {
 			writeErr(w, http.StatusBadRequest, "سقف اتصال هم‌زمان برای هر IP باید بین ۰ (نامحدود) تا ۱۰۰۰ باشد.")
+			return
+		}
+		if req.AutoDownshiftThreshold < 0 || req.AutoDownshiftThreshold > 5000 {
+			writeErr(w, http.StatusBadRequest, "آستانه کاهش خودکار کیفیت باید بین ۰ (غیرفعال) تا ۵۰۰۰ باشد.")
 			return
 		}
 		baseURL, err := ValidatePublicBaseURL(req.PublicBaseURL)
