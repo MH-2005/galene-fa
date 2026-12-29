@@ -414,7 +414,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case "attendance":
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, http.StatusOK, m.ListAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q")))
+			rows := m.ListAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q"))
+			if paged, page, pageSize := parsePaginationQuery(r); paged {
+				writeJSON(w, http.StatusOK, paginateSlice(rows, page, pageSize))
+				return
+			}
+			writeJSON(w, http.StatusOK, rows)
 		case http.MethodDelete:
 			if err := m.ClearAttendance(r.URL.Query().Get("group")); err != nil {
 				writeErr(w, http.StatusInternalServerError, "خطا در پاکسازی گزارش حضور و غیاب.")
@@ -436,7 +441,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 				lateMins = n
 			}
 		}
-		writeJSON(w, http.StatusOK, m.SummarizeAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q"), lateMins))
+		summary := m.SummarizeAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q"), lateMins)
+		if paged, page, pageSize := parsePaginationQuery(r); paged {
+			writeJSON(w, http.StatusOK, paginateSlice(summary, page, pageSize))
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
 
 	case "attendance/export.xlsx":
 		if r.Method != http.MethodGet {
@@ -581,6 +591,67 @@ func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, re
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+	}
+}
+
+type pagedResponse[T any] struct {
+	Items      []T `json:"items"`
+	Total      int `json:"total"`
+	Page       int `json:"page"`
+	PageSize   int `json:"pageSize"`
+	TotalPages int `json:"totalPages"`
+}
+
+func parsePaginationQuery(r *http.Request) (paged bool, page, pageSize int) {
+	q := r.URL.Query()
+	if q.Get("paged") != "1" && q.Get("page") == "" && q.Get("pageSize") == "" {
+		return false, 1, 25
+	}
+	page = 1
+	pageSize = 25
+	if v := q.Get("page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			page = n
+		}
+	}
+	if v := q.Get("pageSize"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 200 {
+			pageSize = n
+		}
+	}
+	return true, page, pageSize
+}
+
+func paginateSlice[T any](all []T, page, pageSize int) pagedResponse[T] {
+	if pageSize < 1 {
+		pageSize = 25
+	}
+	total := len(all)
+	totalPages := (total + pageSize - 1) / pageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page < 1 {
+		page = 1
+	} else if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	items := make([]T, end-start)
+	copy(items, all[start:end])
+	return pagedResponse[T]{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		PageSize:   pageSize,
+		TotalPages: totalPages,
 	}
 }
 

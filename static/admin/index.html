@@ -353,6 +353,24 @@
               </table>
             </div>
             <p id="att-empty" class="adm-empty invisible">رکورد حضور و غیابی ثبت نشده است.</p>
+            <div id="att-pagination" class="adm-pagination invisible" aria-label="صفحه‌بندی گزارش حضور و غیاب">
+              <div class="adm-page-meta">
+                <span id="att-page-info" class="adm-muted tabular-nums"></span>
+                <label class="adm-page-size-label" for="att-page-size">در هر صفحه:
+                  <select id="att-page-size" class="select adm-page-size-select">
+                    <option value="20">۲۰</option>
+                    <option value="25" selected>۲۵</option>
+                    <option value="50">۵۰</option>
+                    <option value="100">۱۰۰</option>
+                  </select>
+                </label>
+              </div>
+              <div class="adm-page-controls">
+                <button id="att-page-prev" type="button" class="btn btn-sm btn-ghost">قبلی</button>
+                <div id="att-page-numbers" class="adm-page-numbers"></div>
+                <button id="att-page-next" type="button" class="btn btn-sm btn-ghost">بعدی</button>
+              </div>
+            </div>
           </section>
         </section>
 

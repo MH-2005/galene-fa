@@ -959,11 +959,70 @@
     }
 
     let attViewMode = 'log';
+    let attPage = 1;
+    let attPageSize = 25;
+    let attTotalPages = 1;
     const ATT_STATUS_LABELS = {
         present: { text: 'حاضر', cls: 'is-green' },
         late: { text: 'با تأخیر', cls: 'is-amber' },
         absent: { text: 'غایب', cls: 'is-red' },
     };
+
+    function renderAttendancePagination(total, page, pageSize, totalPages) {
+        const bar = $('att-pagination');
+        const info = $('att-page-info');
+        const nums = $('att-page-numbers');
+        const prevBtn = $('att-page-prev');
+        const nextBtn = $('att-page-next');
+        if (!bar) return;
+        attPage = page;
+        attTotalPages = totalPages;
+        bar.classList.toggle('invisible', total === 0);
+        if (total === 0) return;
+
+        const start = (page - 1) * pageSize + 1;
+        const end = Math.min(total, page * pageSize);
+        if (info) {
+            info.textContent = 'نمایش ' + i18n.toPersianDigits(start) + ' تا ' +
+                i18n.toPersianDigits(end) + ' از ' + i18n.toPersianDigits(total) + ' رکورد';
+        }
+        if (prevBtn) prevBtn.disabled = page <= 1;
+        if (nextBtn) nextBtn.disabled = page >= totalPages;
+        if (!nums) return;
+        nums.replaceChildren();
+
+        const pages = [];
+        const addPage = function(p) {
+            if (p >= 1 && p <= totalPages && pages.indexOf(p) < 0)
+                pages.push(p);
+        };
+        addPage(1);
+        for (let p = page - 1; p <= page + 1; p++) addPage(p);
+        addPage(totalPages);
+        pages.sort(function(a, b) { return a - b; });
+
+        let prevP = 0;
+        pages.forEach(function(p) {
+            if (prevP && p - prevP > 1) {
+                const ell = document.createElement('span');
+                ell.className = 'adm-page-ellipsis';
+                ell.textContent = '…';
+                nums.appendChild(ell);
+            }
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-sm tabular-nums ' + (p === page ? 'btn-primary' : 'btn-ghost');
+            b.textContent = i18n.toPersianDigits(p);
+            if (p === page) b.setAttribute('aria-current', 'page');
+            b.addEventListener('click', function() {
+                if (p === attPage) return;
+                attPage = p;
+                loadAttendance();
+            });
+            nums.appendChild(b);
+            prevP = p;
+        });
+    }
 
     async function loadAttendance() {
         if (!STATE.authenticated) return;
@@ -981,13 +1040,19 @@
             $('att-view-summary-btn').classList.toggle('btn-primary', isSummary);
             $('att-view-summary-btn').classList.toggle('btn-ghost', !isSummary);
         }
+        const pageQs = '&paged=1&page=' + encodeURIComponent(String(attPage)) + '&pageSize=' + encodeURIComponent(String(attPageSize));
         try {
             if (isSummary) {
-                const summary = await api('GET', '/admin/api/attendance/summary?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+                const payload = await api('GET', '/admin/api/attendance/summary?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q) + pageQs);
+                const summary = (payload && Array.isArray(payload.items)) ? payload.items : (Array.isArray(payload) ? payload : []);
+                const total = (payload && typeof payload.total === 'number') ? payload.total : summary.length;
+                const page = (payload && typeof payload.page === 'number') ? payload.page : 1;
+                const totalPages = (payload && typeof payload.totalPages === 'number') ? payload.totalPages : 1;
                 const tbody = $('att-summary-tbody');
                 if (!tbody) return;
                 tbody.replaceChildren();
-                $('att-empty').classList.toggle('invisible', summary.length > 0);
+                $('att-empty').classList.toggle('invisible', total > 0);
+                renderAttendancePagination(total, page, attPageSize, totalPages);
                 const frag = document.createDocumentFragment();
                 summary.forEach(function(s) {
                     const tr = document.createElement('tr');
@@ -1010,11 +1075,16 @@
                 tbody.appendChild(frag);
                 return;
             }
-            const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+            const payload = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q) + pageQs);
+            const rows = (payload && Array.isArray(payload.items)) ? payload.items : (Array.isArray(payload) ? payload : []);
+            const total = (payload && typeof payload.total === 'number') ? payload.total : rows.length;
+            const page = (payload && typeof payload.page === 'number') ? payload.page : 1;
+            const totalPages = (payload && typeof payload.totalPages === 'number') ? payload.totalPages : 1;
             STATE.attendanceRows = rows;
             const tbody = $('att-tbody');
             tbody.replaceChildren();
-            $('att-empty').classList.toggle('invisible', rows.length > 0);
+            $('att-empty').classList.toggle('invisible', total > 0);
+            renderAttendancePagination(total, page, attPageSize, totalPages);
             const frag = document.createDocumentFragment();
             rows.forEach(function(r) {
                 const tr = document.createElement('tr');
@@ -1476,6 +1546,7 @@
         // Settings, White-Label Branding, Attendance, Recordings & Invites
         let attDeb = null;
         $('att-search').addEventListener('input', function() {
+            attPage = 1;
             if (attDeb) clearTimeout(attDeb);
             attDeb = setTimeout(loadAttendance, 150);
         });
@@ -1561,13 +1632,39 @@
         if ($('att-view-log-btn')) {
             $('att-view-log-btn').addEventListener('click', function() {
                 attViewMode = 'log';
+                attPage = 1;
                 loadAttendance();
             });
         }
         if ($('att-view-summary-btn')) {
             $('att-view-summary-btn').addEventListener('click', function() {
                 attViewMode = 'summary';
+                attPage = 1;
                 loadAttendance();
+            });
+        }
+        if ($('att-page-size')) {
+            $('att-page-size').addEventListener('change', function() {
+                const n = parseInt($('att-page-size').value, 10);
+                attPageSize = (!isNaN(n) && n >= 1 && n <= 200) ? n : 25;
+                attPage = 1;
+                loadAttendance();
+            });
+        }
+        if ($('att-page-prev')) {
+            $('att-page-prev').addEventListener('click', function() {
+                if (attPage > 1) {
+                    attPage--;
+                    loadAttendance();
+                }
+            });
+        }
+        if ($('att-page-next')) {
+            $('att-page-next').addEventListener('click', function() {
+                if (attPage < attTotalPages) {
+                    attPage++;
+                    loadAttendance();
+                }
             });
         }
         if ($('att-export-xls-btn')) {
@@ -1613,13 +1710,17 @@
         if ($('att-print-btn')) {
             $('att-print-btn').addEventListener('click', function() { window.print(); });
         }
-        $('att-group-filter').addEventListener('change', loadAttendance);
+        $('att-group-filter').addEventListener('change', function() {
+            attPage = 1;
+            loadAttendance();
+        });
         $('att-clear-btn').addEventListener('click', async function() {
             if (!window.confirm('تاریخچه خروج‌های ثبت‌شده پاک شود؟')) return;
             const g = $('att-group-filter').value;
             try {
                 await api('DELETE', '/admin/api/attendance?group=' + encodeURIComponent(g));
                 showToast('تاریخچه حضور و غیاب پاکسازی شد.', 'success');
+                attPage = 1;
                 loadAttendance();
             } catch (err) { showToast(err.message, 'error'); }
         });

@@ -155,4 +155,12 @@ test('round-4 regression guards are present in galene.js, whiteboard.js, mainpag
 
     assert.match(main, /catch \(err\) \{\s*publicRoomsLoaded = false;/);
     assert.match(css, /\.toastify\.toastify-top \{\s*margin-top: calc\(var\(--header-height\) \+ 3\.4rem\) !important;/);
+
+    const adminHtml = fs.readFileSync(path.join(ROOT, 'static', 'admin', 'index.html'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(ROOT, 'static', 'admin', 'admin.js'), 'utf8');
+    for (const id of ['att-pagination', 'att-page-info', 'att-page-size', 'att-page-prev', 'att-page-next', 'att-page-numbers']) {
+        assert.match(adminHtml, new RegExp(`id="${id}"`), `missing ${id}`);
+    }
+    assert.match(adminJs, /&paged=1&page=/);
+    assert.match(adminJs, /renderAttendancePagination/);
 });

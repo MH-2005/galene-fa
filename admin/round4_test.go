@@ -3,6 +3,7 @@ package admin
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -199,5 +200,70 @@ func TestAttendanceAnalyticsAndXLSX(t *testing.T) {
 	}
 	if !strings.Contains(sheet2, "غایب") || !strings.Contains(sheet2, "با تأخیر") {
 		t.Fatal("expected Persian attendance status labels in sheet2.xml")
+	}
+}
+
+func TestAttendancePagination(t *testing.T) {
+	mgr, _, _ := newTestManager(t, "admin", "secretpass123")
+	defer mgr.Close()
+	s, err := mgr.createSession("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Add(-time.Hour)
+	mgr.attMu.Lock()
+	for i := 0; i < 5; i++ {
+		j := base.Add(time.Duration(i) * time.Minute)
+		l := j.Add(5 * time.Minute)
+		mgr.attendance = append(mgr.attendance, AttendanceRecord{
+			ClientID: fmt.Sprintf("p%d", i), Group: "cls-p", Username: fmt.Sprintf("user%d", i),
+			Role: "message", JoinedAt: j, LeftAt: &l, DurationSec: 300, Active: false,
+		})
+	}
+	mgr.attMu.Unlock()
+
+	h := mgr.Handler()
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: s.id})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// Backward-compatible unpaged array
+	wRaw := get("/admin/api/attendance?group=cls-p")
+	if wRaw.Code != http.StatusOK {
+		t.Fatalf("expected 200 raw, got %d", wRaw.Code)
+	}
+	var raw []AttendanceRecord
+	if err := json.Unmarshal(wRaw.Body.Bytes(), &raw); err != nil || len(raw) != 5 {
+		t.Fatalf("expected 5 raw records, err=%v len=%d", err, len(raw))
+	}
+
+	// Paged slice: page 2, size 2 -> items 2, total 5, totalPages 3
+	wPage := get("/admin/api/attendance?group=cls-p&paged=1&page=2&pageSize=2")
+	if wPage.Code != http.StatusOK {
+		t.Fatalf("expected 200 paged, got %d", wPage.Code)
+	}
+	var pg pagedResponse[AttendanceRecord]
+	if err := json.Unmarshal(wPage.Body.Bytes(), &pg); err != nil {
+		t.Fatal(err)
+	}
+	if pg.Total != 5 || pg.TotalPages != 3 || pg.Page != 2 || len(pg.Items) != 2 {
+		t.Fatalf("unexpected page response: %+v", pg)
+	}
+
+	// Out-of-range page clamps to last page (page 3, 1 item)
+	wClamp := get("/admin/api/attendance/summary?group=cls-p&paged=1&page=99&pageSize=2")
+	if wClamp.Code != http.StatusOK {
+		t.Fatalf("expected 200 summary paged, got %d", wClamp.Code)
+	}
+	var spg pagedResponse[AttendanceSummary]
+	if err := json.Unmarshal(wClamp.Body.Bytes(), &spg); err != nil {
+		t.Fatal(err)
+	}
+	if spg.Page != 3 || spg.Total != 5 || spg.TotalPages != 3 || len(spg.Items) != 1 {
+		t.Fatalf("unexpected clamped summary page: %+v", spg)
 	}
 }
