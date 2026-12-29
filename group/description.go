@@ -208,6 +208,12 @@ type Description struct {
 	// Whether to kick all users when the last op logs out.
 	Autokick bool `json:"autokick,omitempty"`
 
+	// Default chat mode for this group: "public", "mods-only", "both", or "closed".
+	ChatMode string `json:"chatMode,omitempty"`
+
+	// Whether non-operators may send private messages to moderators (defaults to true when nil).
+	AllowPrivateToOps *bool `json:"allowPrivateToOps,omitempty"`
+
 	// Users allowed to login
 	Users map[string]UserDescription `json:"users,omitempty"`
 

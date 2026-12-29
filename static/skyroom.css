@@ -2431,3 +2431,247 @@ body.galene {
     align-items: center;
     gap: 0.35rem;
 }
+
+/* =========================================================
+ * Moderator Private Inbox & Chat Mode System
+ * ========================================================= */
+.sr-chat-mode-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.4rem 0.65rem;
+}
+
+.sr-chat-mode-title {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--text-muted);
+}
+
+.sr-chat-mode-select {
+    width: 100%;
+    font-size: 0.82rem;
+    padding: 0.3rem 0.5rem;
+}
+
+.sr-chat-mode-check {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.sr-chat-tabs {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.35rem 0.5rem 0;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.sr-chat-tab {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.4rem 0.5rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+
+.sr-chat-tab.is-active {
+    color: var(--primary);
+    border-bottom-color: var(--primary);
+    background: var(--primary-soft);
+}
+
+.sr-inbox-badge {
+    min-width: 1.2rem;
+    height: 1.2rem;
+    padding: 0 0.3rem;
+    border-radius: var(--radius-full);
+    background: var(--danger);
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sr-chat-mode-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.4rem 0.65rem;
+    font-size: 0.77rem;
+    font-weight: 600;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.14);
+    border-bottom: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+[data-theme="light"] .sr-chat-mode-banner {
+    color: #1d4ed8;
+    background: rgba(59, 130, 246, 0.1);
+}
+
+.sr-mod-inbox {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.sr-mod-list-wrap,
+.sr-mod-thread-view {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.sr-mod-search-box {
+    margin: 0.4rem 0.5rem;
+}
+
+.sr-mod-thread-list {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 0 0.4rem 0.4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.sr-mod-thread-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    width: 100%;
+    text-align: right;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.sr-mod-thread-item:hover,
+.sr-mod-thread-item.is-selected {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+}
+
+.sr-mod-thread-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+
+.sr-mod-thread-preview {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    unicode-bidi: plaintext;
+}
+
+.sr-mod-thread-header {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.5rem;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+}
+
+.sr-mod-thread-title {
+    flex: 1 1 auto;
+    font-size: 0.82rem;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sr-mod-messages {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.sr-mod-msg {
+    max-width: 92%;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.82rem;
+    line-height: 1.5;
+    align-self: flex-start;
+    unicode-bidi: plaintext;
+}
+
+.sr-mod-msg.is-mine {
+    align-self: flex-end;
+    background: var(--primary-soft);
+    border-color: var(--primary);
+}
+
+.sr-mod-msg.is-op {
+    border-inline-start: 3px solid #38bdf8;
+}
+
+.sr-mod-msg-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    margin-bottom: 0.15rem;
+}
+
+.sr-chat-dest-row {
+    display: flex;
+    gap: 0.35rem;
+    padding: 0.35rem 0.55rem 0;
+}
+
+.sr-dest-pill {
+    flex: 1;
+    padding: 0.28rem 0.55rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-full);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.sr-dest-pill.is-active {
+    background: var(--primary-soft);
+    color: var(--primary);
+    border-color: var(--primary);
+}

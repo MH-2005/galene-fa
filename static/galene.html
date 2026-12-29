@@ -328,6 +328,20 @@
                       <span id="reactions-lock-label">غیرفعال کردن واکنش‌ها</span>
                     </button>
                     <div class="sr-dropdown-sep"></div>
+                    <div class="sr-chat-mode-menu" role="group" aria-label="حالت گفت‌وگوی کلاس">
+                      <label class="sr-chat-mode-title" for="chat-mode-select">حالت گفت‌وگو</label>
+                      <select id="chat-mode-select" class="select sr-chat-mode-select">
+                        <option value="public">گفت‌وگوی عمومی</option>
+                        <option value="mods-only">فقط پیام به مدیران</option>
+                        <option value="both">عمومی و خصوصی</option>
+                        <option value="closed">گفت‌وگوی بسته</option>
+                      </select>
+                      <label class="sr-chat-mode-check">
+                        <input id="chat-allow-modmsg-chk" type="checkbox" checked/>
+                        <span>اجازه پیام خصوصی به مدیران</span>
+                      </label>
+                    </div>
+                    <div class="sr-dropdown-sep"></div>
                     <button id="chat-muteall-btn" type="button" class="sr-dropdown-item" role="menuitem">
                       <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-mic-off"></use></svg>
                       <span>قطع میکروفون همه</span>
@@ -336,18 +350,57 @@
                 </div>
               </div>
 
+              <div id="chat-tabs" class="sr-chat-tabs invisible" role="tablist" aria-label="بخش‌های گفتگو">
+                <button id="chat-tab-public" type="button" class="sr-chat-tab is-active" role="tab" aria-selected="true">گفت‌وگوی عمومی</button>
+                <button id="chat-tab-mods" type="button" class="sr-chat-tab" role="tab" aria-selected="false">
+                  <span id="chat-tab-mods-label">پیام‌های خصوصی</span>
+                  <span id="mod-inbox-badge" class="sr-inbox-badge invisible tabular-nums">۰</span>
+                </button>
+              </div>
+
+              <div id="chat-mode-banner" class="sr-chat-mode-banner invisible" role="status">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-lock"></use></svg>
+                <span id="chat-mode-banner-text">حالت پیام خصوصی فعال است — پیام شما فقط برای مدیران کلاس قابل مشاهده خواهد بود.</span>
+              </div>
+
               <div id="chat-lock-banner" class="sr-chat-lock-banner invisible">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-lock"></use></svg>
                 <span id="chat-lock-banner-text">ارسال پیام در گفتگو قفل است</span>
               </div>
 
-              <div class="sr-chat-body">
+              <div id="chat-public-view" class="sr-chat-body">
                 <button id="chat-load-older-btn" type="button" class="sr-load-older-btn invisible">نمایش پیام‌های قبلی</button>
                 <div id="box" class="sr-chat-messages" role="log" aria-live="polite"></div>
                 <button id="new-messages-btn" type="button" class="sr-new-messages-pill invisible">
                   <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chevron-down"></use></svg>
                   <span id="new-messages-text">پیام‌های جدید</span>
                 </button>
+              </div>
+
+              <div id="mod-inbox-panel" class="sr-mod-inbox invisible" aria-label="صندوق پیام‌های خصوصی مدیران">
+                <div id="mod-op-list-wrap" class="sr-mod-list-wrap">
+                  <div class="sr-search-box sr-mod-search-box">
+                    <svg class="icon icon-sm sr-search-icon" aria-hidden="true"><use href="/icons.svg#icon-search"></use></svg>
+                    <input id="mod-inbox-search" type="search" class="sr-search-input bidi" placeholder="جست‌وجوی نام کاربر..." autocomplete="off"/>
+                  </div>
+                  <div id="mod-thread-list" class="sr-mod-thread-list"></div>
+                  <div id="mod-thread-empty" class="sr-users-empty">هنوز پیام خصوصی ارسال نشده است.</div>
+                </div>
+                <div id="mod-thread-view" class="sr-mod-thread-view invisible">
+                  <div id="mod-thread-header" class="sr-mod-thread-header">
+                    <button id="mod-thread-back-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="بازگشت به فهرست مکالمات" aria-label="بازگشت">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-chevron-right"></use></svg>
+                    </button>
+                    <span id="mod-thread-title" class="sr-mod-thread-title bidi">مکالمه خصوصی</span>
+                    <span id="mod-thread-status" class="sr-badge"></span>
+                  </div>
+                  <div id="mod-thread-messages" class="sr-chat-messages sr-mod-messages" role="log" aria-live="polite"></div>
+                </div>
+              </div>
+
+              <div id="chat-dest-row" class="sr-chat-dest-row invisible" role="group" aria-label="مقصد پیام">
+                <button id="chat-dest-public-btn" type="button" class="sr-dest-pill is-active">عمومی</button>
+                <button id="chat-dest-mods-btn" type="button" class="sr-dest-pill">🔒 فقط مدیران</button>
               </div>
 
               <div id="private-target-bar" class="sr-private-target invisible">

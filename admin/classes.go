@@ -23,9 +23,11 @@ type ClassDTO struct {
 	Public           bool              `json:"public"`
 	MaxClients       int               `json:"maxClients"`
 	AllowRecording   bool              `json:"allowRecording"`
-	AccessMode       string            `json:"accessMode"` // "open" | "password" | "private"
-	GuestChat        bool              `json:"guestChat"`
-	HasGuestPassword bool              `json:"hasGuestPassword"`
+	AccessMode        string            `json:"accessMode"` // "open" | "password" | "private"
+	GuestChat         bool              `json:"guestChat"`
+	ChatMode          string            `json:"chatMode"` // "public" | "mods-only" | "both" | "closed"
+	AllowPrivateToOps bool              `json:"allowPrivateToOps"`
+	HasGuestPassword  bool              `json:"hasGuestPassword"`
 	Members          map[string]string `json:"members"`
 	Online           int               `json:"online"`
 	Publishers       int               `json:"publishers"`
@@ -44,9 +46,11 @@ type classWriteReq struct {
 	MaxClients     int               `json:"maxClients"`
 	AllowRecording bool              `json:"allowRecording"`
 	AccessMode     string            `json:"accessMode"`
-	GuestPassword  string            `json:"guestPassword"`
-	GuestChat      bool              `json:"guestChat"`
-	Members        map[string]string `json:"members"`
+	GuestPassword     string            `json:"guestPassword"`
+	GuestChat         bool              `json:"guestChat"`
+	ChatMode          string            `json:"chatMode"`
+	AllowPrivateToOps *bool             `json:"allowPrivateToOps,omitempty"`
+	Members           map[string]string `json:"members"`
 }
 
 type upCounter interface {
@@ -134,11 +138,21 @@ func rawUsersMap(raw map[string]any) map[string]any {
 
 func buildClassDTO(slug string, raw map[string]any, managedUsers map[string]UserRecord, base string) ClassDTO {
 	dto := ClassDTO{
-		Slug:       slug,
-		AccessMode: "private",
-		GuestChat:  true,
-		Members:    make(map[string]string),
-		JoinURL:    fmt.Sprintf("%s/group/%s/", base, slug),
+		Slug:              slug,
+		AccessMode:        "private",
+		GuestChat:         true,
+		ChatMode:          "public",
+		AllowPrivateToOps: true,
+		Members:           make(map[string]string),
+		JoinURL:           fmt.Sprintf("%s/group/%s/", base, slug),
+	}
+	if cm, ok := raw["chatMode"].(string); ok {
+		if valid, ok2 := group.ValidChatMode(cm); ok2 {
+			dto.ChatMode = valid
+		}
+	}
+	if ap, ok := raw["allowPrivateToOps"].(bool); ok {
+		dto.AllowPrivateToOps = ap
 	}
 	if v, ok := raw["displayName"].(string); ok {
 		dto.DisplayName = v
@@ -279,6 +293,20 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 		delete(raw, "max-clients")
 	}
 	raw["allow-recording"] = req.AllowRecording
+	if req.ChatMode != "" {
+		validMode, ok := group.ValidChatMode(req.ChatMode)
+		if !ok {
+			return errors.New("حالت گفت‌وگوی کلاس نامعتبر است")
+		}
+		raw["chatMode"] = validMode
+	} else if !exists {
+		raw["chatMode"] = "mods-only"
+	}
+	if req.AllowPrivateToOps != nil {
+		raw["allowPrivateToOps"] = *req.AllowPrivateToOps
+	} else if !exists {
+		raw["allowPrivateToOps"] = true
+	}
 	if !exists {
 		raw["autolock"] = false
 		raw["autokick"] = false

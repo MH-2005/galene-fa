@@ -17,10 +17,12 @@
         csrfToken: '',
         activeTab: 'dashboard',
         classes: [],
+        classesLoaded: false,
         users: [],
         allUsers: [],
         editingClassSlug: null,
         editingUsername: null,
+        editingUserClasses: {},
         inviteClassSlug: null,
         classModalMembers: {},
         attendanceRows: [],
@@ -521,9 +523,11 @@
         if (!STATE.authenticated) return;
         try {
             STATE.classes = await api('GET', '/admin/api/classes') || [];
+            STATE.classesLoaded = true;
             renderClassesTable();
             populateClassFilterDropdown();
         } catch (err) {
+            STATE.classesLoaded = false;
             if (err.status !== 401)
                 showToast(err.message, 'error');
         }
@@ -644,6 +648,8 @@
         $('cls-recording').checked = cls ? !!cls.allowRecording : true;
         $('cls-guest-chat').checked = cls ? !!cls.guestChat : true;
         $('cls-public').checked = cls ? !!cls.public : false;
+        if ($('cls-chat-mode')) $('cls-chat-mode').value = (cls && cls.chatMode) ? cls.chatMode : 'mods-only';
+        if ($('cls-allow-private-ops')) $('cls-allow-private-ops').checked = cls ? (cls.allowPrivateToOps !== false) : true;
         $('cls-guest-pw').value = '';
 
         const mode = cls ? cls.accessMode : 'open';
@@ -852,7 +858,13 @@
         const box = $('usr-classes-list');
         box.replaceChildren();
         const assigned = u ? (u.classes || {}) : {};
-        if (STATE.classes.length === 0) {
+        STATE.editingUserClasses = Object.assign({}, assigned);
+        if (!STATE.classesLoaded) {
+            const p = document.createElement('p');
+            p.className = 'adm-error';
+            p.textContent = 'فهرست کلاس‌ها بارگذاری نشده است؛ برای جلوگیری از حذف عضویت‌های قبلی، عضویت فعلی کاربر حفظ خواهد شد.';
+            box.appendChild(p);
+        } else if (STATE.classes.length === 0) {
             const p = document.createElement('p');
             p.className = 'adm-muted';
             p.textContent = 'هنوز کلاسی تعریف نشده است.';
@@ -1354,6 +1366,8 @@
                 accessMode: checked ? checked.value : 'open',
                 guestPassword: $('cls-guest-pw').value,
                 guestChat: $('cls-guest-chat').checked,
+                chatMode: $('cls-chat-mode') ? $('cls-chat-mode').value : 'mods-only',
+                allowPrivateToOps: $('cls-allow-private-ops') ? $('cls-allow-private-ops').checked : true,
                 allowRecording: $('cls-recording').checked,
                 public: $('cls-public').checked,
                 members: STATE.classModalMembers,
@@ -1410,12 +1424,15 @@
 
         $('user-form').addEventListener('submit', async function(e) {
             e.preventDefault();
-            const classes = {};
-            document.querySelectorAll('#usr-classes-list .adm-member-row').forEach(function(row) {
-                const cb = row.querySelector('input[type="checkbox"]');
-                const sel = row.querySelector('select');
-                if (cb && cb.checked && sel) classes[row.dataset.slug] = sel.value;
-            });
+            const classes = Object.assign({}, STATE.editingUserClasses || {});
+            if (STATE.classesLoaded) {
+                document.querySelectorAll('#usr-classes-list .adm-member-row').forEach(function(row) {
+                    const cb = row.querySelector('input[type="checkbox"]');
+                    const sel = row.querySelector('select');
+                    if (cb && cb.checked && sel) classes[row.dataset.slug] = sel.value;
+                    else delete classes[row.dataset.slug];
+                });
+            }
             const payload = {
                 username: $('usr-username').value.trim(),
                 displayName: $('usr-display').value.trim(),

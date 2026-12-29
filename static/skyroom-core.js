@@ -461,6 +461,53 @@
         return { tier: 'medium', width: 854, height: 480, maxBitrate: 500000 };
     }
 
+    /**
+     * Resolve effective chat mode and routing rules so private drafts never leak to public chat.
+     * @param {{ chatMode?: string, allowPrivateToOps?: boolean, chatLocked?: boolean, isOp?: boolean, canMessage?: boolean, wantModMsg?: boolean, privateTargetId?: string|null, targetExists?: boolean, targetIsOp?: boolean }} ctx
+     * @returns {{ mode: 'public'|'mods-only'|'both'|'closed', canSendPublic: boolean, canSendToMods: boolean, route: 'public'|'direct'|'modmsg'|'block', error?: string }}
+     */
+    function resolveChatState(ctx) {
+        const c = ctx || {};
+        let mode = c.chatMode;
+        if (mode !== 'public' && mode !== 'mods-only' && mode !== 'both' && mode !== 'closed') {
+            mode = c.chatLocked ? 'closed' : 'public';
+        }
+        const isOp = !!c.isOp;
+        const canMsg = !!c.canMessage;
+        const allowPriv = c.allowPrivateToOps !== false;
+        const canSendPublic = isOp || (canMsg && (mode === 'public' || mode === 'both'));
+        const canSendToMods = !isOp && canMsg && allowPriv && mode !== 'closed';
+
+        // Never fall back from an invalid private target to public chat!
+        if (c.privateTargetId) {
+            if (!c.targetExists) {
+                return { mode, canSendPublic, canSendToMods, route: 'block', error: 'مخاطب پیام خصوصی دیگر در اتاق حضور ندارد؛ پیام شما ارسال نشد و متن حفظ گردید.' };
+            }
+            if (!isOp && mode === 'closed') {
+                return { mode, canSendPublic, canSendToMods, route: 'block', error: 'گفت‌وگو توسط مدیر بسته شده است.' };
+            }
+            if (!isOp && mode === 'mods-only' && !c.targetIsOp) {
+                return { mode, canSendPublic, canSendToMods, route: 'block', error: 'در حالت «فقط پیام به مدیران»، ارسال پیام مستقیم به سایر کاربران مجاز نیست.' };
+            }
+            return { mode, canSendPublic, canSendToMods, route: 'direct' };
+        }
+
+        if (!isOp && mode === 'mods-only') {
+            return canSendToMods
+                ? { mode, canSendPublic, canSendToMods, route: 'modmsg' }
+                : { mode, canSendPublic, canSendToMods, route: 'block', error: 'ارسال پیام خصوصی به مدیران در این کلاس فعال نیست.' };
+        }
+        if (!isOp && mode === 'both' && c.wantModMsg) {
+            return canSendToMods
+                ? { mode, canSendPublic, canSendToMods, route: 'modmsg' }
+                : { mode, canSendPublic, canSendToMods, route: 'block', error: 'ارسال پیام خصوصی به مدیران در این کلاس فعال نیست.' };
+        }
+        if (!canSendPublic) {
+            return { mode, canSendPublic, canSendToMods, route: 'block', error: mode === 'closed' ? 'گفت‌وگو توسط مدیر بسته شده است.' : 'امکان ارسال پیام عمومی فعال نیست.' };
+        }
+        return { mode, canSendPublic, canSendToMods, route: 'public' };
+    }
+
     const API = {
         isRecordingActive: isRecordingActive,
         countAttendees: countAttendees,
@@ -481,6 +528,7 @@
         parseDeckMetaFromUrl: parseDeckMetaFromUrl,
         sameSlideUrls: sameSlideUrls,
         recommendVideoCap: recommendVideoCap,
+        resolveChatState: resolveChatState,
     };
     if (typeof window !== 'undefined')
         window['SkyroomCore'] = API;

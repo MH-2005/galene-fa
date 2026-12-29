@@ -68,11 +68,18 @@ func (m *Manager) SummarizeAttendance(groupFilter, query string, lateMinutes int
 	agg := make(map[aggKey]*AttendanceSummary)
 	classStart := make(map[string]time.Time)
 
-	// Map registered usernames to display names for enrichment and absent detection
+	// Map registered usernames to deep-copied records so map iteration outside m.mu never races.
 	m.mu.RLock()
 	usersCopy := make(map[string]UserRecord, len(m.users))
 	for k, u := range m.users {
-		usersCopy[k] = u
+		cp := u
+		if u.Classes != nil {
+			cp.Classes = make(map[string]string, len(u.Classes))
+			for slug, role := range u.Classes {
+				cp.Classes[slug] = role
+			}
+		}
+		usersCopy[k] = cp
 	}
 	m.mu.RUnlock()
 

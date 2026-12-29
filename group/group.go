@@ -196,6 +196,90 @@ func (g *Group) SetLocked(locked bool, message string) {
 	}
 }
 
+// ValidChatMode normalizes and validates a chat mode identifier.
+func ValidChatMode(mode string) (string, bool) {
+	switch mode {
+	case "public", "mods-only", "both", "closed":
+		return mode, true
+	default:
+		return "public", false
+	}
+}
+
+// EffectiveChatMode returns the active chat mode for the group:
+// session override in g.data["chatMode"] -> legacy g.data["chatLocked"] ->
+// class default in g.description.ChatMode -> "public".
+func (g *Group) EffectiveChatMode() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.effectiveChatModeUnlocked()
+}
+
+func (g *Group) effectiveChatModeUnlocked() string {
+	if g.data != nil {
+		if m, ok := g.data["chatMode"].(string); ok {
+			if valid, ok2 := ValidChatMode(m); ok2 {
+				return valid
+			}
+		}
+		if locked, ok := g.data["chatLocked"].(bool); ok && locked {
+			return "closed"
+		}
+	}
+	if g.description != nil && g.description.ChatMode != "" {
+		if valid, ok := ValidChatMode(g.description.ChatMode); ok {
+			return valid
+		}
+	}
+	return "public"
+}
+
+// AllowPrivateToOps reports whether non-operators may send private messages to moderators.
+func (g *Group) AllowPrivateToOps() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.allowPrivateToOpsUnlocked()
+}
+
+func (g *Group) allowPrivateToOpsUnlocked() bool {
+	if g.data != nil {
+		if v, ok := g.data["allowPrivateToOps"].(bool); ok {
+			return v
+		}
+	}
+	if g.description != nil && g.description.AllowPrivateToOps != nil {
+		return *g.description.AllowPrivateToOps
+	}
+	return true
+}
+
+// ResolvedData returns a non-empty snapshot of g.data enriched with effective
+// chatMode and allowPrivateToOps so JSON omitempty never drops cleared locks.
+func (g *Group) ResolvedData() map[string]interface{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := maps.Clone(g.data)
+	if out == nil {
+		out = make(map[string]interface{}, 2)
+	}
+	out["chatMode"] = g.effectiveChatModeUnlocked()
+	out["allowPrivateToOps"] = g.allowPrivateToOpsUnlocked()
+	return out
+}
+
+// GetOps returns all currently connected clients holding the "op" permission.
+func (g *Group) GetOps() []Client {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var ops []Client
+	for _, c := range g.clients {
+		if slices.Contains(c.Permissions(), "op") {
+			ops = append(ops, c)
+		}
+	}
+	return ops
+}
+
 func (g *Group) Data() map[string]interface{} {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -212,6 +296,31 @@ func (g *Group) UpdateData(d map[string]interface{}) {
 			delete(g.data, k)
 		} else {
 			g.data[k] = v
+		}
+	}
+	// Keep legacy chatLocked synchronized with chatMode changes
+	if rawMode, hasMode := d["chatMode"]; hasMode {
+		if ms, ok := rawMode.(string); ok {
+			if valid, ok2 := ValidChatMode(ms); ok2 {
+				g.data["chatMode"] = valid
+				if valid == "closed" {
+					g.data["chatLocked"] = true
+				} else {
+					delete(g.data, "chatLocked")
+				}
+			} else {
+				delete(g.data, "chatMode")
+			}
+		} else if rawMode == nil {
+			delete(g.data, "chatMode")
+		}
+	} else if rawLock, hasLock := d["chatLocked"]; hasLock {
+		if locked, ok := rawLock.(bool); ok && locked {
+			g.data["chatMode"] = "closed"
+		} else if rawLock == nil || !locked {
+			if cur, _ := g.data["chatMode"].(string); cur == "closed" {
+				g.data["chatMode"] = "public"
+			}
 		}
 	}
 	clients := g.getClientsUnlocked(nil)
@@ -503,11 +612,15 @@ func APIFromNames(names []string) (*webrtc.API, error) {
 }
 
 func Add(name string, desc *Description) (*Group, error) {
-	g, notify, err := add(name, desc)
+	g, notify, lockNotify, kickList, err := add(name, desc)
+	if err != nil {
+		return g, err
+	}
 	for _, c := range notify {
 		c.Joined(g.Name(), "change")
 	}
-	return g, err
+	dispatchAutoLockKick(g.Name(), lockNotify, kickList)
+	return g, nil
 }
 
 func validGroupName(name string) bool {
@@ -528,9 +641,9 @@ func validGroupName(name string) bool {
 	return s == "/"+name
 }
 
-func add(name string, desc *Description) (*Group, []Client, error) {
+func add(name string, desc *Description) (*Group, []Client, []Client, []Client, error) {
 	if !validGroupName(name) {
-		return nil, nil, UserError("illegal group name")
+		return nil, nil, nil, nil, UserError("illegal group name")
 	}
 
 	groups.mu.Lock()
@@ -547,7 +660,7 @@ func add(name string, desc *Description) (*Group, []Client, error) {
 		if desc == nil {
 			desc, err = readDescription(name, true)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 
@@ -576,19 +689,22 @@ func add(name string, desc *Description) (*Group, []Client, error) {
 				log.Printf("Reading group %v: %v", name, err)
 			}
 			deleteUnlocked(g)
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		g.description = desc
 		notify = true
 	}
 
-	autoLockKick(g)
+	var lockNotify, kickList []Client
+	if len(g.clients) > 0 {
+		lockNotify, kickList = collectAutoLockKickUnlocked(g)
+	}
 
 	var clients []Client
 	if notify {
 		clients = g.getClientsUnlocked(nil)
 	}
-	return g, clients, nil
+	return g, clients, lockNotify, kickList, nil
 }
 
 func Range(f func(g *Group) bool) {
@@ -869,39 +985,47 @@ func ClientCredentialsAuthorised(group string, creds ClientCredentials) bool {
 	return true
 }
 
-// called locked
-func autoLockKick(g *Group) {
+// collectAutoLockKickUnlocked inspects autolock/autokick rules while g.mu is held
+// and returns immutable client snapshots to notify/kick after releasing locks.
+func collectAutoLockKickUnlocked(g *Group) (notify []Client, kick []Client) {
+	if g.description == nil {
+		return nil, nil
+	}
 	if !(g.description.Autolock && g.locked == nil) &&
 		!g.description.Autokick {
-		return
+		return nil, nil
 	}
 
 	clients := g.getClientsUnlocked(nil)
 	for _, c := range clients {
 		if slices.Contains(c.Permissions(), "op") {
-			return
+			return nil, nil
 		}
 	}
 	if g.description.Autolock && g.locked == nil {
 		m := "this group is locked"
 		g.locked = &m
-		for _, c := range clients {
-			c.Joined(g.Name(), "change")
-		}
+		notify = append([]Client(nil), clients...)
 	}
-
 	if g.description.Autokick {
-		// we cannot call kickall, since it requires the group to
-		// be unlocked.  And calling it asynchronously might
-		// spuriously kick out an operator.
-		go func(clients []Client) {
-			for _, c := range clients {
+		kick = append([]Client(nil), clients...)
+	}
+	return notify, kick
+}
+
+func dispatchAutoLockKick(groupName string, notify, kick []Client) {
+	for _, c := range notify {
+		c.Joined(groupName, "change")
+	}
+	if len(kick) > 0 {
+		go func(list []Client) {
+			for _, c := range list {
 				c.Kick(
 					"", nil,
 					"there are no operators in this group",
 				)
 			}
-		}(g.getClientsUnlocked(nil))
+		}(kick)
 	}
 }
 
@@ -922,6 +1046,7 @@ func DelClient(c Client) {
 	}
 	g.timestamp = time.Now()
 	clients := g.getClientsUnlocked(nil)
+	lockNotify, kickList := collectAutoLockKickUnlocked(g)
 	g.mu.Unlock()
 
 	c.Joined(g.Name(), "leave")
@@ -934,7 +1059,7 @@ func DelClient(c Client) {
 			g.Name(), "delete", c.Id(), c.Username(), nil, nil,
 		)
 	}
-	autoLockKick(g)
+	dispatchAutoLockKick(g.Name(), lockNotify, kickList)
 }
 
 func (g *Group) GetClients(except Client) []Client {

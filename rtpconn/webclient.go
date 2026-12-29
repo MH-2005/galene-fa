@@ -1254,7 +1254,7 @@ func handleAction(c *webClient, a any) error {
 			if g != nil {
 				s := g.Status(true, nil)
 				status = &s
-				data = g.Data()
+				data = g.ResolvedData()
 			}
 		}
 		perms := c.Permissions()
@@ -1357,6 +1357,7 @@ func handleAction(c *webClient, a any) error {
 			SlidesToken:      slidesTok,
 			SlidesViewToken:  slidesViewTok,
 			Status:           &status,
+			Data:             g.ResolvedData(),
 			RTCConfiguration: ice.ICEConfiguration(),
 		})
 		if !slices.Contains(perms, "present") {
@@ -1435,6 +1436,7 @@ func leaveGroup(c *webClient) {
 	group.DelClient(c)
 	if gRef.ClientCount() == 0 {
 		clearActivePoll(gName)
+		clearModInbox(gName)
 	}
 	c.mu.Lock()
 	c.permissions = nil
@@ -1603,7 +1605,8 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 	case "requestStream":
 		down := getDownConn(c, m.Id)
 		if down == nil {
-			return ErrUnknownId
+			// Stream may have closed while the client request was in flight; do not kill the WebSocket.
+			return nil
 		}
 		requested, err := toStringArray(m.Request)
 		if err != nil {
@@ -1730,6 +1733,140 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		}
 		if m.Type == "usermessage" {
 			switch m.Kind {
+			case "modmsg":
+				if !slices.Contains(perms, "op") && !g.AllowPrivateToOps() {
+					return c.error(group.UserError("ارسال پیام خصوصی به مدیران در این کلاس غیرفعال است."))
+				}
+				vm, ok := m.Value.(map[string]any)
+				if !ok {
+					return c.error(group.UserError("قالب پیام خصوصی نامعتبر است."))
+				}
+				rawText, _ := vm["text"].(string)
+				text := strings.TrimSpace(rawText)
+				if text == "" {
+					return nil
+				}
+				if len([]rune(text)) > maxModMsgRunes {
+					return c.error(group.UserError("متن پیام خصوصی بیش از حد طولانی است."))
+				}
+				ops := g.GetOps()
+				if len(ops) == 0 {
+					return c.error(group.UserError("در حال حاضر مدیری در کلاس آنلاین نیست. پیام شما ارسال نشد."))
+				}
+				buf := make([]byte, 8)
+				_, _ = crand.Read(buf)
+				msgID := base64.RawURLEncoding.EncodeToString(buf)
+				nowStr := time.Now().Format(time.RFC3339)
+				opIDs := make([]string, 0, len(ops))
+				for _, oc := range ops {
+					opIDs = append(opIDs, oc.Id())
+				}
+				senderName := c.username
+				rec := modMessageRecord{
+					ID:         msgID,
+					ThreadID:   c.id,
+					SenderID:   c.id,
+					SenderName: senderName,
+					IsOp:       slices.Contains(perms, "op"),
+					Text:       text,
+					Time:       nowStr,
+				}
+				appendModMessage(g.Name(), c.id, verifiedOwnerKey(c), rec, opIDs)
+				out := clientMessage{
+					Type:       "usermessage",
+					Id:         msgID,
+					Source:     c.id,
+					Username:   &senderName,
+					Privileged: rec.IsOp,
+					Time:       nowStr,
+					Kind:       "modmsg",
+					Value:      rec,
+				}
+				// Deliver ONLY to online operators (op) and echo back to sender; never broadcast!
+				seen := make(map[string]bool, len(ops)+1)
+				for _, oc := range ops {
+					if owc, ok := oc.(*webClient); ok && !seen[owc.id] {
+						seen[owc.id] = true
+						owc.write(out)
+					}
+				}
+				if !seen[c.id] {
+					c.write(out)
+				}
+				return nil
+
+			case "modreply":
+				if !slices.Contains(perms, "op") {
+					return c.error(group.UserError("فقط مدیران کلاس می‌توانند به صندوق پیام پاسخ دهند."))
+				}
+				vm, ok := m.Value.(map[string]any)
+				if !ok {
+					return c.error(group.UserError("قالب پاسخ مدیر نامعتبر است."))
+				}
+				threadID := strings.TrimSpace(m.Dest)
+				if threadID == "" {
+					if tv, ok := vm["threadId"].(string); ok {
+						threadID = strings.TrimSpace(tv)
+					}
+				}
+				rawText, _ := vm["text"].(string)
+				text := strings.TrimSpace(rawText)
+				if threadID == "" || text == "" {
+					return nil
+				}
+				if len([]rune(text)) > maxModMsgRunes {
+					return c.error(group.UserError("متن پاسخ بیش از حد طولانی است."))
+				}
+				target := g.GetClient(threadID)
+				if target == nil {
+					return c.error(group.UserError("کاربر مورد نظر در کلاس حضور ندارد."))
+				}
+				ops := g.GetOps()
+				opIDs := make([]string, 0, len(ops))
+				for _, oc := range ops {
+					opIDs = append(opIDs, oc.Id())
+				}
+				buf := make([]byte, 8)
+				_, _ = crand.Read(buf)
+				msgID := base64.RawURLEncoding.EncodeToString(buf)
+				nowStr := time.Now().Format(time.RFC3339)
+				responder := c.username
+				rec := modMessageRecord{
+					ID:            msgID,
+					ThreadID:      threadID,
+					SenderID:      c.id,
+					SenderName:    responder,
+					ResponderName: responder,
+					IsOp:          true,
+					Text:          text,
+					Time:          nowStr,
+				}
+				appendModMessage(g.Name(), threadID, "", rec, opIDs)
+				out := clientMessage{
+					Type:       "usermessage",
+					Id:         msgID,
+					Source:     c.id,
+					Dest:       threadID,
+					Username:   &responder,
+					Privileged: true,
+					Time:       nowStr,
+					Kind:       "modreply",
+					Value:      rec,
+				}
+				// Deliver ONLY to target attendee and online operators (shared moderator thread)
+				seen := make(map[string]bool, len(ops)+1)
+				if twc, ok := target.(*webClient); ok {
+					seen[twc.id] = true
+					twc.write(out)
+				}
+				for _, oc := range ops {
+					if owc, ok := oc.(*webClient); ok && !seen[owc.id] {
+						seen[owc.id] = true
+						owc.write(out)
+					}
+				}
+				return nil
+
 			case "wbvec", "poll", "qa-answer":
 				if !slices.Contains(perms, "present") && !slices.Contains(perms, "op") {
 					return c.error(group.UserError("not authorised"))
@@ -1781,8 +1918,18 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				return nil
 			}
 			if !slices.Contains(perms, "op") {
-				if locked, _ := g.Data()["chatLocked"].(bool); locked {
+				mode := g.EffectiveChatMode()
+				switch mode {
+				case "closed":
 					return c.error(group.UserError("chat is locked"))
+				case "mods-only":
+					if m.Dest == "" {
+						return c.error(group.UserError("در حالت «فقط پیام به مدیران»، امکان ارسال پیام عمومی وجود ندارد."))
+					}
+					target := g.GetClient(m.Dest)
+					if target == nil || !slices.Contains(target.Permissions(), "op") {
+						return c.error(group.UserError("در حالت «فقط پیام به مدیران»، فقط ارسال پیام به مدیران مجاز است."))
+					}
 				}
 			}
 		}

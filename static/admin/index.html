@@ -593,6 +593,23 @@
           </div>
 
           <fieldset class="adm-fieldset">
+            <legend>تنظیمات ارتباط و گفت‌وگوی کلاس</legend>
+            <div class="adm-field">
+              <label for="cls-chat-mode">حالت پیش‌فرض گفت‌وگو</label>
+              <select id="cls-chat-mode" class="select">
+                <option value="mods-only" selected>فقط پیام به مدیران (پیشنهادی کلاس آموزشی)</option>
+                <option value="public">گفت‌وگوی عمومی</option>
+                <option value="both">عمومی و خصوصی به مدیران</option>
+                <option value="closed">گفت‌وگوی بسته (فقط مدیران)</option>
+              </select>
+            </div>
+            <label class="adm-check">
+              <input id="cls-allow-private-ops" type="checkbox" checked/>
+              <span>اجازه ارسال پیام خصوصی به مدیران</span>
+            </label>
+          </fieldset>
+
+          <fieldset class="adm-fieldset">
             <legend>اختصاص کاربران ثبت‌نام‌شده به این کلاس</legend>
             <input id="cls-member-search" type="search" class="form-control bidi" placeholder="جستجوی کاربر برای افزودن یا تغییر نقش..."/>
             <div id="cls-members-list" class="adm-members-box"></div>

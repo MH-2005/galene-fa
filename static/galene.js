@@ -78,6 +78,11 @@ document.addEventListener('fastroom:branding', function(ev) {
         updateAttendeeCounts();
 });
 let activeSpeakerLimit = false;
+let activeChatTab = 'public'; // 'public' | 'mods'
+let wantModMsg = false;
+let modInboxThreads = {};
+let activeModThreadId = null;
+let modInboxTotalUnread = 0;
 /** @type {Map<string, number>} */
 let recentSpeakers = new Map();
 const VIRTUAL_USER_THRESHOLD = 120;
@@ -833,10 +838,18 @@ function setButtonsVisibility() {
     let canRecord = isOp && permissions.indexOf('record') >= 0;
     let canToken = permissions.indexOf('token') >= 0;
     let canMessage = permissions.indexOf('message') >= 0;
-    let chatLocked = !!(groupData && groupData.chatLocked);
+    let chatLocked = getEffectiveChatMode() === 'closed';
     let qaLocked = !!(groupData && groupData.qaLocked);
     let reactionsLocked = !!(groupData && groupData.reactionsLocked);
+    let modeNow = getEffectiveChatMode();
+    let allowPrivNow = getAllowPrivateToOps();
     let canSendChat = connected && canMessage && (!chatLocked || isOp);
+    let canCompose = connected && (isOp || (canMessage && (
+        (activeChatTab === 'mods' && allowPrivNow && modeNow !== 'closed') ||
+        (modeNow === 'mods-only' && allowPrivNow) ||
+        modeNow === 'public' ||
+        modeNow === 'both'
+    )));
 
     // Unified Skyroom toolbar hides legacy Enable/Disable buttons
     setVisibility('presentbutton', false);
@@ -919,17 +932,257 @@ function setButtonsVisibility() {
     setVisibility('chat-lock-banner', chatLocked);
 
     // Chat read-only state
-    setVisibility('chat-readonly-bar', !!connected && !canSendChat);
-    setVisibility('chat-composer', !connected || canSendChat);
+    setVisibility('chat-readonly-bar', !!connected && !canCompose);
+    setVisibility('chat-composer', !connected || canCompose);
     let inputEl = /** @type {HTMLTextAreaElement|null} */(document.getElementById('input'));
     let sendBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('inputbutton'));
-    if(inputEl) inputEl.disabled = !canSendChat;
-    if(sendBtn) sendBtn.disabled = !canSendChat;
+    if(inputEl) inputEl.disabled = !canCompose;
+    if(sendBtn) sendBtn.disabled = !canCompose;
 
     // Sync active toolbar indicators
     syncMediaToolbarState();
     syncRaiseHandButton();
     syncRecordingIndicator();
+    syncChatWorkspaceUI();
+}
+
+function getEffectiveChatMode() {
+    if(groupData && typeof groupData.chatMode === 'string' &&
+       ['public', 'mods-only', 'both', 'closed'].indexOf(groupData.chatMode) >= 0) {
+        return groupData.chatMode;
+    }
+    return (groupData && groupData.chatLocked) ? 'closed' : 'public';
+}
+
+function getAllowPrivateToOps() {
+    return !(groupData && groupData.allowPrivateToOps === false);
+}
+
+function clearModInboxUI() {
+    modInboxThreads = {};
+    activeModThreadId = null;
+    modInboxTotalUnread = 0;
+    if(activeChatTab === 'mods')
+        activeChatTab = 'public';
+    updateModInboxBadge();
+    renderModInbox();
+}
+
+function updateModInboxBadge() {
+    let badge = document.getElementById('mod-inbox-badge');
+    if(!badge) return;
+    badge.textContent = SR_I18N.toPersianDigits(modInboxTotalUnread);
+    badge.classList.toggle('invisible', modInboxTotalUnread <= 0);
+}
+
+function setActiveChatTab(tab) {
+    let isOp = lastPermissions.indexOf('op') >= 0;
+    let mode = getEffectiveChatMode();
+    if(tab === 'mods' && !isOp && !getAllowPrivateToOps())
+        tab = 'public';
+    if(!isOp && mode === 'mods-only' && getAllowPrivateToOps())
+        tab = 'mods';
+    activeChatTab = tab === 'mods' ? 'mods' : 'public';
+    if(activeChatTab === 'mods' && !isOp) {
+        modInboxTotalUnread = 0;
+        updateModInboxBadge();
+    }
+    syncChatWorkspaceUI();
+}
+
+function syncChatWorkspaceUI() {
+    let connected = serverConnection && serverConnection.socket;
+    let perms = (serverConnection && serverConnection.permissions) || lastPermissions || [];
+    let isOp = perms.indexOf('op') >= 0;
+    let canMessage = perms.indexOf('message') >= 0;
+    let mode = getEffectiveChatMode();
+    let allowPriv = getAllowPrivateToOps();
+
+    let tabsEl = document.getElementById('chat-tabs');
+    let pubTab = document.getElementById('chat-tab-public');
+    let modsTab = document.getElementById('chat-tab-mods');
+    let modsTabLbl = document.getElementById('chat-tab-mods-label');
+    let showTabs = !!connected && (isOp || (allowPriv && mode !== 'closed' && (mode === 'both' || mode === 'mods-only')));
+    if(tabsEl) tabsEl.classList.toggle('invisible', !showTabs);
+    if(modsTabLbl) modsTabLbl.textContent = isOp ? 'پیام‌های خصوصی' : 'پیام به مدیران';
+
+    if(!showTabs) activeChatTab = 'public';
+    else if(!isOp && mode === 'mods-only' && allowPriv) activeChatTab = 'mods';
+    let onModsTab = activeChatTab === 'mods';
+    if(pubTab) {
+        pubTab.classList.toggle('is-active', !onModsTab);
+        pubTab.setAttribute('aria-selected', !onModsTab ? 'true' : 'false');
+    }
+    if(modsTab) {
+        modsTab.classList.toggle('is-active', onModsTab);
+        modsTab.setAttribute('aria-selected', onModsTab ? 'true' : 'false');
+    }
+
+    let pubView = document.getElementById('chat-public-view');
+    let modPanel = document.getElementById('mod-inbox-panel');
+    let opListWrap = document.getElementById('mod-op-list-wrap');
+    let threadView = document.getElementById('mod-thread-view');
+    let backBtn = document.getElementById('mod-thread-back-btn');
+    if(pubView) pubView.classList.toggle('invisible', onModsTab);
+    if(modPanel) modPanel.classList.toggle('invisible', !onModsTab);
+    if(onModsTab) {
+        if(isOp) {
+            let hasThread = !!(activeModThreadId && modInboxThreads[activeModThreadId]);
+            if(opListWrap) opListWrap.classList.toggle('invisible', hasThread);
+            if(threadView) threadView.classList.toggle('invisible', !hasThread);
+            if(backBtn) backBtn.classList.remove('invisible');
+        } else {
+            if(opListWrap) opListWrap.classList.add('invisible');
+            if(threadView) threadView.classList.remove('invisible');
+            if(backBtn) backBtn.classList.add('invisible');
+        }
+        renderModInbox();
+    }
+
+    let modeBanner = document.getElementById('chat-mode-banner');
+    let modeBannerTxt = document.getElementById('chat-mode-banner-text');
+    if(modeBanner) {
+        let showPrivBanner = !isOp && (mode === 'mods-only' || (mode === 'both' && wantModMsg) || onModsTab);
+        modeBanner.classList.toggle('invisible', !showPrivBanner);
+        if(modeBannerTxt && showPrivBanner) {
+            modeBannerTxt.textContent = allowPriv
+                ? 'حالت پیام خصوصی فعال است — پیام شما فقط برای مدیران این کلاس قابل مشاهده خواهد بود.'
+                : 'ارسال پیام خصوصی به مدیران در این کلاس غیرفعال است.';
+        }
+    }
+
+    let destRow = document.getElementById('chat-dest-row');
+    let destPub = document.getElementById('chat-dest-public-btn');
+    let destMods = document.getElementById('chat-dest-mods-btn');
+    let showDest = !!connected && !isOp && canMessage && allowPriv && mode === 'both' && !privateTargetId && !onModsTab;
+    if(destRow) destRow.classList.toggle('invisible', !showDest);
+    if(destPub) destPub.classList.toggle('is-active', !wantModMsg);
+    if(destMods) destMods.classList.toggle('is-active', wantModMsg);
+
+    let modeSel = /** @type {HTMLSelectElement|null} */(document.getElementById('chat-mode-select'));
+    if(modeSel && modeSel.value !== mode) modeSel.value = mode;
+    let allowChk = /** @type {HTMLInputElement|null} */(document.getElementById('chat-allow-modmsg-chk'));
+    if(allowChk) allowChk.checked = allowPriv;
+
+    let inputEl = /** @type {HTMLTextAreaElement|null} */(document.getElementById('input'));
+    if(inputEl && connected) {
+        if(onModsTab && isOp) {
+            inputEl.placeholder = activeModThreadId ? 'پاسخ خصوصی به کاربر...' : 'ابتدا یک مکالمه را انتخاب کنید...';
+        } else if(onModsTab || (!isOp && (mode === 'mods-only' || (mode === 'both' && wantModMsg)))) {
+            inputEl.placeholder = '🔒 پیام خصوصی به مدیران کلاس...';
+        } else if(privateTargetId) {
+            inputEl.placeholder = `پیام خصوصی به ${privateTargetName}...`;
+        } else {
+            inputEl.placeholder = SR_I18N.strings.chatPlaceholder;
+        }
+    }
+}
+
+function renderModInbox() {
+    let perms = (serverConnection && serverConnection.permissions) || lastPermissions || [];
+    let isOp = perms.indexOf('op') >= 0;
+    let myId = (serverConnection && serverConnection.id) || '';
+
+    if(isOp) {
+        let listEl = document.getElementById('mod-thread-list');
+        let emptyEl = document.getElementById('mod-thread-empty');
+        let searchEl = /** @type {HTMLInputElement|null} */(document.getElementById('mod-inbox-search'));
+        let q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+        if(listEl) {
+            let items = Object.keys(modInboxThreads)
+                .map(k => modInboxThreads[k])
+                .filter(th => !q || (th.name || '').toLowerCase().indexOf(q) >= 0)
+                .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            if(emptyEl) emptyEl.classList.toggle('invisible', items.length > 0);
+            listEl.replaceChildren();
+            items.forEach(function(th) {
+                let btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'sr-mod-thread-item' + (th.threadId === activeModThreadId ? ' is-selected' : '');
+                let top = document.createElement('div');
+                top.className = 'sr-mod-thread-top';
+                let nm = document.createElement('span');
+                let online = !!(serverConnection && serverConnection.users && serverConnection.users[th.threadId]);
+                nm.textContent = (online ? '● ' : '○ ') + (th.name || SR_I18N.strings.anonymous);
+                top.appendChild(nm);
+                if(th.unread > 0) {
+                    let b = document.createElement('span');
+                    b.className = 'sr-inbox-badge tabular-nums';
+                    b.textContent = SR_I18N.toPersianDigits(th.unread);
+                    top.appendChild(b);
+                }
+                let last = th.messages[th.messages.length - 1];
+                let prev = document.createElement('div');
+                prev.className = 'sr-mod-thread-preview';
+                prev.textContent = last ? ((last.isOp ? 'پاسخ: ' : '') + last.text) : '';
+                btn.append(top, prev);
+                btn.addEventListener('click', function() {
+                    activeModThreadId = th.threadId;
+                    if(th.unread > 0) {
+                        modInboxTotalUnread = Math.max(0, modInboxTotalUnread - th.unread);
+                        th.unread = 0;
+                        updateModInboxBadge();
+                    }
+                    syncChatWorkspaceUI();
+                });
+                listEl.appendChild(btn);
+            });
+        }
+    }
+
+    let targetThreadId = isOp ? activeModThreadId : myId;
+    let th = targetThreadId ? modInboxThreads[targetThreadId] : null;
+    let titleEl = document.getElementById('mod-thread-title');
+    let statusEl = document.getElementById('mod-thread-status');
+    let msgsEl = document.getElementById('mod-thread-messages');
+    if(titleEl) {
+        titleEl.textContent = isOp
+            ? (th ? ('گفت‌وگو با ' + (th.name || SR_I18N.strings.anonymous)) : 'انتخاب مکالمه')
+            : 'گفت‌وگو با مدیران کلاس';
+    }
+    if(statusEl) {
+        if(isOp && th) {
+            let online = !!(serverConnection && serverConnection.users && serverConnection.users[th.threadId]);
+            statusEl.textContent = online ? 'آنلاین' : 'آفلاین';
+            statusEl.className = 'sr-badge ' + (online ? 'sr-badge-count' : 'sr-badge-locked');
+        } else {
+            statusEl.textContent = '🔒 خصوصی';
+            statusEl.className = 'sr-badge sr-badge-count';
+        }
+    }
+    if(!msgsEl) return;
+    msgsEl.replaceChildren();
+    let list = (th && th.messages) ? th.messages : [];
+    list.forEach(function(m) {
+        let div = document.createElement('div');
+        let mine = m.senderId === myId;
+        div.className = 'sr-mod-msg' + (mine ? ' is-mine' : '') + (m.isOp ? ' is-op' : '');
+        let meta = document.createElement('div');
+        meta.className = 'sr-mod-msg-meta';
+        let who = document.createElement('span');
+        if(mine) who.textContent = 'شما 🔒';
+        else if(m.isOp) who.textContent = (m.responderName || m.senderName || 'مدیر کلاس') + ' 🔒';
+        else who.textContent = m.senderName || SR_I18N.strings.anonymous;
+        let tm = document.createElement('span');
+        tm.className = 'tabular-nums';
+        tm.textContent = m.time ? formatTime(new Date(m.time)) : '';
+        meta.append(who, tm);
+        let body = document.createElement('div');
+        body.textContent = m.text || '';
+        div.append(meta, body);
+        msgsEl.appendChild(div);
+    });
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+}
+
+function findDesktopShare() {
+    if(!serverConnection) return null;
+    for(let id in serverConnection.up) {
+        let c = serverConnection.up[id];
+        if(c && c.label === 'screenshare' && c.id !== whiteboardStreamId && !(c.userdata && c.userdata.isWhiteboard))
+            return c;
+    }
+    return null;
 }
 
 function syncMediaToolbarState() {
@@ -956,10 +1209,9 @@ function syncMediaToolbarState() {
     if(wbIcon)
         wbIcon.setAttribute('href', hasVideo ? '/icons.svg#icon-video' : '/icons.svg#icon-video-off');
 
-    let share = findUpMedia('screenshare');
     let shareBtn = document.getElementById('sharebutton');
     if(shareBtn)
-        shareBtn.classList.toggle('is-active', !!(share && share.id !== whiteboardStreamId));
+        shareBtn.classList.toggle('is-active', !!findDesktopShare());
 }
 
 function syncRaiseHandButton() {
@@ -1128,8 +1380,8 @@ document.getElementById('webcambutton').onclick = async function(e) {
 
 document.getElementById('sharebutton').onclick = function(e) {
     e.preventDefault();
-    let existing = findUpMedia('screenshare');
-    if(existing && existing.id !== whiteboardStreamId) {
+    let existing = findDesktopShare();
+    if(existing) {
         existing.close();
         syncMediaToolbarState();
     } else {
@@ -3384,7 +3636,7 @@ function ensureSlidesSession() {
     return slidesSessionPromise;
 }
 
-function gotUser(id, kind) {
+function gotUser(id, kind, deletedUser) {
     switch(kind) {
     case 'add':
         scheduleUserListFlush(id, true);
@@ -3399,7 +3651,7 @@ function gotUser(id, kind) {
         }
         break;
     case 'delete': {
-        let leaving = serverConnection && serverConnection.users ? serverConnection.users[id] : null;
+        let leaving = (serverConnection && serverConnection.users && serverConnection.users[id]) || deletedUser || null;
         scheduleUserListFlush(id, true);
         if(SR_CORE.countAttendees(serverConnection.users) < 3)
             scheduleReconsiderParameters();
@@ -3407,6 +3659,8 @@ function gotUser(id, kind) {
            SR_CORE.countAttendees(serverConnection.users) <= 30) {
             displayMessage(`کاربر «${leaving.username || SR_I18N.strings.anonymous}» از اتاق خارج شد.`);
         }
+        if(activeChatTab === 'mods' && activeModThreadId === id)
+            renderModInbox();
         break;
     }
     case 'change':
@@ -3536,6 +3790,9 @@ async function gotJoined(kind, joinedGroup, perms, status, data, error, message)
         document.location.href = message;
         return;
     case 'leave':
+        groupData = {};
+        clearModInboxUI();
+        setPrivateTarget(null, '');
         closeSafariStream();
         this.close();
         setButtonsVisibility();
@@ -3571,7 +3828,7 @@ async function gotJoined(kind, joinedGroup, perms, status, data, error, message)
         }
 
         let prevLocked = !!groupStatus.locked;
-        let prevChatLocked = !!groupData.chatLocked;
+        let prevChatMode = getEffectiveChatMode();
         let prevQaLocked = !!groupData.qaLocked;
         let prevReactionsLocked = !!groupData.reactionsLocked;
         let prevPerms = lastPermissions.slice();
@@ -3587,11 +3844,14 @@ async function gotJoined(kind, joinedGroup, perms, status, data, error, message)
             if(!groupStatus.location && keepLocation)
                 groupStatus.location = keepLocation;
         }
-        // permissionsChangedAction omits data; preserve cached groupData unless provided
-        if(data !== undefined && data !== null)
-            groupData = data;
+        // Replace groupData completely whenever server includes a snapshot (even {} after clearing locks)
+        if(data && typeof data === 'object')
+            groupData = Object.assign({}, data);
 
         lastPermissions = (perms || []).slice();
+        if(lastPermissions.indexOf('op') < 0 && getEffectiveChatMode() === 'mods-only' && getAllowPrivateToOps()) {
+            activeChatTab = 'mods';
+        }
         setTitle((status && status.displayName) || capitalise(targetGroup));
         displayUsername();
         setButtonsVisibility();
@@ -3621,8 +3881,10 @@ async function gotJoined(kind, joinedGroup, perms, status, data, error, message)
             }
             if(diff.opGranted)
                 displaySuccess(SR_I18N.strings.opGrantedToast);
-            else if(diff.opRevoked)
+            else if(diff.opRevoked) {
+                clearModInboxUI();
                 displayWarning(SR_I18N.strings.opRevokedToast);
+            }
             if(diff.messageGranted)
                 displaySuccess(SR_I18N.strings.chatUnmutedToast);
             else if(diff.messageRevoked)
@@ -3631,8 +3893,15 @@ async function gotJoined(kind, joinedGroup, perms, status, data, error, message)
             if(!!groupStatus.locked !== prevLocked) {
                 displayWarning(groupStatus.locked ? SR_I18N.strings.roomLockedToast : SR_I18N.strings.roomUnlockedToast);
             }
-            if(!!groupData.chatLocked !== prevChatLocked) {
-                displayWarning(groupData.chatLocked ? SR_I18N.strings.chatLockedToast : SR_I18N.strings.chatUnlockedToast);
+            let curMode = getEffectiveChatMode();
+            if(curMode !== prevChatMode) {
+                const modeLabels = {
+                    'public': 'گفت‌وگوی کلاس به حالت «عمومی» تغییر یافت.',
+                    'mods-only': 'گفت‌وگوی کلاس به حالت «فقط پیام به مدیران» تغییر یافت.',
+                    'both': 'گفت‌وگوی کلاس به حالت «عمومی و خصوصی به مدیران» تغییر یافت.',
+                    'closed': SR_I18N.strings.chatLockedToast,
+                };
+                displayWarning(modeLabels[curMode] || SR_I18N.strings.chatUnlockedToast);
             }
             if(!!groupData.qaLocked !== prevQaLocked) {
                 displayWarning(groupData.qaLocked ? 'بخش پرسش و پاسخ توسط اپراتور بسته شد.' : 'بخش پرسش و پاسخ باز شد.');
@@ -3959,6 +4228,54 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                 pendingWbVecEvents.push(message);
             ensureWhiteboardLoaded();
         }
+        break;
+    }
+    case 'modmsg':
+    case 'modreply': {
+        if(!message || !message.threadId || !message.text)
+            return;
+        let isOpNow = lastPermissions.indexOf('op') >= 0;
+        let myId = (serverConnection && serverConnection.id) || '';
+        // Defense-in-depth: never render another user's private thread unless op
+        if(!isOpNow && message.threadId !== myId)
+            return;
+        let tid = String(message.threadId);
+        let th = modInboxThreads[tid];
+        if(!th) {
+            let uInfo = serverConnection && serverConnection.users ? serverConnection.users[tid] : null;
+            th = {
+                threadId: tid,
+                name: (kind === 'modmsg' ? message.senderName : (uInfo && uInfo.username)) || SR_I18N.strings.anonymous,
+                messages: [],
+                unread: 0,
+                updatedAt: 0,
+            };
+            modInboxThreads[tid] = th;
+        }
+        if(th.messages.some(m => message.id && m.id === message.id))
+            return;
+        th.messages.push({
+            id: message.id || '',
+            senderId: message.senderId || id || '',
+            senderName: message.senderName || username || '',
+            responderName: message.responderName || '',
+            isOp: !!message.isOp,
+            text: String(message.text),
+            time: message.time || new Date().toISOString(),
+        });
+        if(th.messages.length > 100)
+            th.messages.splice(0, th.messages.length - 100);
+        th.updatedAt = Date.now();
+        let isMine = message.senderId === myId;
+        let viewingThis = activeChatTab === 'mods' && (!isOpNow || activeModThreadId === tid);
+        if(!isMine && !viewingThis) {
+            th.unread++;
+            modInboxTotalUnread++;
+            updateModInboxBadge();
+            displayMessage('پیام خصوصی جدید دریافت شد.');
+        }
+        if(activeChatTab === 'mods')
+            syncChatWorkspaceUI();
         break;
     }
     case 'qa': {
@@ -5407,17 +5724,59 @@ function handleInput() {
     }
 
     try {
-        if(privateTargetId && serverConnection.users[privateTargetId]) {
-            let isOp = serverConnection.permissions.indexOf('op') >= 0;
+        let perms = (serverConnection && serverConnection.permissions) || lastPermissions || [];
+        let isOp = perms.indexOf('op') >= 0;
+        let canMessage = perms.indexOf('message') >= 0;
+
+        // Moderator replying inside selected private thread
+        if(activeChatTab === 'mods' && isOp) {
+            if(!activeModThreadId) {
+                input.value = data;
+                displayWarning('ابتدا یک مکالمه را از صندوق پیام‌های خصوصی انتخاب کنید.');
+                return;
+            }
+            if(!serverConnection.users || !serverConnection.users[activeModThreadId]) {
+                input.value = data;
+                displayWarning('کاربر مورد نظر دیگر در کلاس حضور ندارد؛ متن پیام شما حفظ شد.');
+                return;
+            }
+            serverConnection.userMessage('modreply', activeModThreadId, { threadId: activeModThreadId, text: trimmed });
+            return;
+        }
+
+        let targetInfo = privateTargetId && serverConnection.users ? serverConnection.users[privateTargetId] : null;
+        let targetIsOp = !!(targetInfo && Array.isArray(targetInfo.permissions) && targetInfo.permissions.indexOf('op') >= 0);
+        let decision = SR_CORE.resolveChatState({
+            chatMode: getEffectiveChatMode(),
+            allowPrivateToOps: getAllowPrivateToOps(),
+            chatLocked: !!(groupData && groupData.chatLocked),
+            isOp: isOp,
+            canMessage: canMessage,
+            wantModMsg: wantModMsg || (activeChatTab === 'mods' && !isOp),
+            privateTargetId: privateTargetId,
+            targetExists: !!targetInfo,
+            targetIsOp: targetIsOp,
+        });
+
+        if(decision.route === 'block') {
+            // Preserve draft text; NEVER silently fall back from private to public!
+            input.value = data;
+            displayWarning(decision.error || 'ارسال پیام ممکن نیست.');
+            return;
+        }
+        if(decision.route === 'modmsg') {
+            serverConnection.userMessage('modmsg', '', { text: trimmed });
+            return;
+        }
+        if(decision.route === 'direct' && privateTargetId) {
             serverConnection.chat('', privateTargetId, message);
             addToChatbox(null, serverConnection.id, privateTargetId, serverConnection.username,
                          new Date(), isOp, false, '', message);
-        } else {
-            if(privateTargetId)
-                setPrivateTarget(null, '');
-            serverConnection.chat(me ? 'me' : '', '', message);
+            return;
         }
+        serverConnection.chat(me ? 'me' : '', '', message);
     } catch(e) {
+        input.value = data;
         console.error(e);
         displayError(e);
     }
@@ -5819,8 +6178,60 @@ if(chatLockBtn) {
     chatLockBtn.addEventListener('click', function() {
         if(SR_SHELL) SR_SHELL.closeAllDropdowns();
         if(!serverConnection) return;
-        let next = !(groupData && groupData.chatLocked);
-        serverConnection.groupAction('setdata', { chatLocked: next ? true : null });
+        let nextClosed = getEffectiveChatMode() !== 'closed';
+        serverConnection.groupAction('setdata', {
+            chatMode: nextClosed ? 'closed' : 'public',
+            chatLocked: nextClosed ? true : null,
+        });
+    });
+}
+let chatModeSelect = /** @type {HTMLSelectElement|null} */(document.getElementById('chat-mode-select'));
+if(chatModeSelect) {
+    chatModeSelect.addEventListener('change', function() {
+        if(!serverConnection) return;
+        let nextMode = chatModeSelect.value;
+        serverConnection.groupAction('setdata', {
+            chatMode: nextMode,
+            chatLocked: nextMode === 'closed' ? true : null,
+        });
+    });
+}
+let chatAllowModChk = /** @type {HTMLInputElement|null} */(document.getElementById('chat-allow-modmsg-chk'));
+if(chatAllowModChk) {
+    chatAllowModChk.addEventListener('change', function() {
+        if(!serverConnection) return;
+        serverConnection.groupAction('setdata', { allowPrivateToOps: !!chatAllowModChk.checked });
+    });
+}
+let chatTabPubBtn = document.getElementById('chat-tab-public');
+if(chatTabPubBtn) chatTabPubBtn.addEventListener('click', function() { setActiveChatTab('public'); });
+let chatTabModsBtn = document.getElementById('chat-tab-mods');
+if(chatTabModsBtn) chatTabModsBtn.addEventListener('click', function() { setActiveChatTab('mods'); });
+let chatDestPubBtn = document.getElementById('chat-dest-public-btn');
+if(chatDestPubBtn) {
+    chatDestPubBtn.addEventListener('click', function() {
+        wantModMsg = false;
+        syncChatWorkspaceUI();
+    });
+}
+let chatDestModsBtn = document.getElementById('chat-dest-mods-btn');
+if(chatDestModsBtn) {
+    chatDestModsBtn.addEventListener('click', function() {
+        wantModMsg = true;
+        syncChatWorkspaceUI();
+    });
+}
+let modBackBtn = document.getElementById('mod-thread-back-btn');
+if(modBackBtn) {
+    modBackBtn.addEventListener('click', function() {
+        activeModThreadId = null;
+        syncChatWorkspaceUI();
+    });
+}
+let modSearchInp = document.getElementById('mod-inbox-search');
+if(modSearchInp) {
+    modSearchInp.addEventListener('input', function() {
+        renderModInbox();
     });
 }
 let qaLockBtn = document.getElementById('qa-lock-btn');
@@ -6845,6 +7256,7 @@ function initWhiteboardInstance() {
         onStartShare: async function(stream) {
             let c = newUpStream();
             c.label = 'screenshare';
+            c.userdata.isWhiteboard = true;
             whiteboardStreamId = c.id;
             await setUpStream(c, stream);
             let origClose = c.onclose;
