@@ -92,7 +92,7 @@
     --bg-elevated: #ffffff;
     --bg-hover: rgba(15, 23, 42, 0.06);
     --bg-active: rgba(13, 148, 136, 0.12);
-    --bg-stage: #0e1116;
+    --bg-stage: #e8eef4;
     --bg-header: rgba(255, 255, 255, 0.96);
     --bg-input: #f8fafc;
     --bg-backdrop: rgba(14, 17, 22, 0.5);
@@ -334,8 +334,12 @@ a:hover {
 }
 
 .btn-blue:hover:not(:disabled),
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled),
+a.btn-blue:hover,
+a.btn-primary:hover {
     background-color: var(--primary-hover);
+    color: #fff;
+    text-decoration: none;
 }
 
 .btn-success {
@@ -343,8 +347,11 @@ a:hover {
     color: #fff;
 }
 
-.btn-success:hover:not(:disabled) {
+.btn-success:hover:not(:disabled),
+a.btn-success:hover {
     background-color: var(--success-hover);
+    color: #fff;
+    text-decoration: none;
 }
 
 .btn-cancel,
@@ -354,8 +361,12 @@ a:hover {
 }
 
 .btn-cancel:hover:not(:disabled),
-.btn-danger:hover:not(:disabled) {
+.btn-danger:hover:not(:disabled),
+a.btn-cancel:hover,
+a.btn-danger:hover {
     background-color: var(--danger-hover);
+    color: #fff;
+    text-decoration: none;
 }
 
 .btn-warning {
@@ -363,8 +374,11 @@ a:hover {
     color: #0f172a;
 }
 
-.btn-warning:hover:not(:disabled) {
+.btn-warning:hover:not(:disabled),
+a.btn-warning:hover {
     background-color: var(--warning-hover);
+    color: #0f172a;
+    text-decoration: none;
 }
 
 .btn-default,
@@ -375,8 +389,47 @@ a:hover {
 }
 
 .btn-default:hover:not(:disabled),
-.btn-ghost:hover:not(:disabled) {
+.btn-ghost:hover:not(:disabled),
+a.btn-default:hover,
+a.btn-ghost:hover {
     background-color: var(--bg-hover);
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+a.btn,
+a.btn:hover {
+    text-decoration: none;
+}
+
+.sr-pw-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.sr-pw-wrap .form-control {
+    padding-inline-end: 2.5rem;
+}
+
+.sr-pw-toggle {
+    position: absolute;
+    inset-inline-end: 0.35rem;
+    width: 1.95rem;
+    height: 1.95rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.sr-pw-toggle:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
 }
 
 .btn-sm {

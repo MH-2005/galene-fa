@@ -452,6 +452,13 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			break
 		}
 		lineNo++
+		if lineNo > 501 {
+			res.Rows = append(res.Rows, BulkRowPreview{
+				Line: lineNo, Valid: false, Error: "تعداد ردیف‌ها از سقف مجاز (۵۰۰ کاربر) بیشتر است",
+			})
+			res.InvalidCount++
+			break
+		}
 		if err != nil {
 			res.Rows = append(res.Rows, BulkRowPreview{
 				Line: lineNo, Valid: false, Error: "قالب ردیف CSV نامعتبر است",
@@ -530,6 +537,11 @@ type BulkJSONRow struct {
 
 // BulkImportRows validates client-parsed JSON rows and commits them atomically.
 func (m *Manager) BulkImportRows(rows []BulkJSONRow, targetClasses []string) (BulkImportResult, error) {
+	// Safety cap to prevent DoS via excessive bcrypt hashing in a single request.
+	const maxBulkImportRows = 500
+	if len(rows) > maxBulkImportRows {
+		return BulkImportResult{}, errors.New("حداکثر ۵۰۰ کاربر در هر بار ورود گروهی مجاز است.")
+	}
 	touched := make(map[string]bool, len(targetClasses))
 	for _, slug := range targetClasses {
 		if err := ValidateSlug(slug); err != nil {
@@ -600,6 +612,9 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 	}
 
 	preview := m.ParseBulkCSV(rawCSV)
+	if len(preview.Rows) > 500 {
+		return BulkImportResult{}, errors.New("حداکثر ۵۰۰ کاربر در هر بار ورود گروهی مجاز است.")
+	}
 	return m.bulkImportFromPreview(preview, touched)
 }
 

@@ -96,6 +96,8 @@ type Settings struct {
 	GlobalMaxClients   int      `json:"globalMaxClients"`
 	SafePublisherLimit int      `json:"safePublisherLimit"`
 	PublicBaseURL      string   `json:"publicBaseURL,omitempty"`
+	ShowPublicRooms    bool     `json:"showPublicRooms"`
+	MaxConnsPerIP      int      `json:"maxConnsPerIP"`
 	Branding           Branding `json:"branding"`
 }
 
@@ -122,10 +124,11 @@ type Manager struct {
 	recordingsDir string
 	startedAt     time.Time
 
-	mu       sync.RWMutex
-	admin    *AdminRecord
-	settings Settings
-	users    map[string]UserRecord
+	mu        sync.RWMutex
+	admin     *AdminRecord
+	settings  Settings
+	users     map[string]UserRecord
+	classMeta map[string]time.Time
 
 	attFlushMu       sync.Mutex
 	attMu            sync.Mutex
@@ -168,9 +171,12 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		settings: Settings{
 			GlobalMaxClients:   defaultGlobalMaxClients,
 			SafePublisherLimit: defaultSafePublisherLimit(),
+			ShowPublicRooms:    false,
+			MaxConnsPerIP:      4,
 			Branding:           defaultBranding(),
 		},
 		users:            make(map[string]UserRecord),
+		classMeta:        make(map[string]time.Time),
 		attendanceActive: make(map[string]AttendanceRecord),
 		attStop:          make(chan struct{}),
 		attDone:          make(chan struct{}),
@@ -187,6 +193,9 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 	if err := m.loadUsers(); err != nil {
 		return nil, err
 	}
+	if err := m.loadClassMeta(); err != nil {
+		return nil, err
+	}
 	if err := m.loadAttendance(); err != nil {
 		return nil, err
 	}
@@ -198,6 +207,7 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 	}
 
 	group.SetGlobalMaxClients(m.settings.GlobalMaxClients)
+	group.SetMaxConnsPerIP(m.settings.MaxConnsPerIP)
 	m.startAttendanceFlusher()
 	return m, nil
 }
@@ -217,9 +227,17 @@ func (m *Manager) Settings() Settings {
 	return m.settings
 }
 
-func (m *Manager) adminPath() string    { return filepath.Join(m.dataDir, "admin.json") }
-func (m *Manager) settingsPath() string { return filepath.Join(m.dataDir, "settings.json") }
-func (m *Manager) usersPath() string    { return filepath.Join(m.dataDir, "users.json") }
+// ShowPublicRooms returns whether public rooms should be listed on the landing page.
+func (m *Manager) ShowPublicRooms() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.settings.ShowPublicRooms
+}
+
+func (m *Manager) adminPath() string     { return filepath.Join(m.dataDir, "admin.json") }
+func (m *Manager) settingsPath() string  { return filepath.Join(m.dataDir, "settings.json") }
+func (m *Manager) usersPath() string     { return filepath.Join(m.dataDir, "users.json") }
+func (m *Manager) classMetaPath() string { return filepath.Join(m.dataDir, "class_meta.json") }
 
 // ValidateSlug prevents path traversal and enforces clean URL room identifiers.
 func ValidateSlug(slug string) error {

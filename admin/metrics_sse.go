@@ -14,14 +14,15 @@ import (
 )
 
 type dashboardRoomSummary struct {
-	Slug        string `json:"slug"`
-	DisplayName string `json:"displayName"`
-	Online      int    `json:"online"`
-	MaxClients  int    `json:"maxClients"`
-	Publishers  int    `json:"publishers"`
-	Recording   bool   `json:"recording"`
-	Locked      bool   `json:"locked"`
-	JoinURL     string `json:"joinUrl"`
+	Slug        string    `json:"slug"`
+	DisplayName string    `json:"displayName"`
+	Online      int       `json:"online"`
+	MaxClients  int       `json:"maxClients"`
+	Publishers  int       `json:"publishers"`
+	Recording   bool      `json:"recording"`
+	Locked      bool      `json:"locked"`
+	JoinURL     string    `json:"joinUrl"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 func (m *Manager) dashboardSnapshot(r *http.Request) (map[string]any, string, error) {
@@ -46,8 +47,9 @@ func (m *Manager) dashboardSnapshot(r *http.Request) (map[string]any, string, er
 			Recording:   c.Recording,
 			Locked:      c.Locked,
 			JoinURL:     c.JoinURL,
+			CreatedAt:   c.CreatedAt,
 		})
-		fmt.Fprintf(&fp, "%s:%d:%d:%t:%t|", c.Slug, c.Online, c.Publishers, c.Recording, c.Locked)
+		fmt.Fprintf(&fp, "%s:%d:%d:%t:%t:%d|", c.Slug, c.Online, c.Publishers, c.Recording, c.Locked, c.CreatedAt.Unix())
 	}
 	totalClients := group.TotalClients()
 	globalMax := group.GlobalMaxClients()

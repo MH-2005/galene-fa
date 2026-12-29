@@ -62,22 +62,44 @@ func isWSNormalError(err error) bool {
 }
 
 type webClient struct {
-	group       *group.Group
-	addr        net.Addr
-	id          string
-	username    string
-	permissions []string
-	data        map[string]interface{}
-	requested   map[string][]string
-	done        chan struct{}
-	writeCh     chan interface{}
-	writerDone  chan struct{}
-	actions     *unbounded.Channel[any]
+	group        *group.Group
+	addr         net.Addr
+	id           string
+	username     string
+	permissions  []string
+	data         map[string]interface{}
+	requested    map[string][]string
+	done         chan struct{}
+	writeCh      chan interface{}
+	writerDone   chan struct{}
+	actions      *unbounded.Channel[any]
 
-	mu      sync.Mutex
-	down    map[string]*rtpDownConnection
-	up      map[string]*rtpUpConnection
-	upCount atomic.Int32
+	mu           sync.Mutex
+	tokenID      string
+	tokenExpires *time.Time
+	down         map[string]*rtpDownConnection
+	up           map[string]*rtpUpConnection
+	upCount      atomic.Int32
+}
+
+// KickExpiredTokenClients disconnects any client whose stateful invite token has expired.
+func KickExpiredTokenClients() {
+	now := time.Now()
+	group.Range(func(g *group.Group) bool {
+		for _, c := range g.GetClients(nil) {
+			wc, ok := c.(*webClient)
+			if !ok {
+				continue
+			}
+			wc.mu.Lock()
+			exp := wc.tokenExpires
+			wc.mu.Unlock()
+			if exp != nil && !exp.IsZero() && now.After(*exp) {
+				_ = wc.Kick("", nil, "اعتبار لینک دعوت شما به پایان رسید.")
+			}
+		}
+		return true
+	})
 }
 
 // UpStreamCount returns the active upstream count without locking RTP hot paths.
@@ -1496,6 +1518,28 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			})
 		}
 		c.group = g
+		if m.Token != "" {
+			// Enforce single active session per stateful invite token while letting page reloads take over smoothly.
+			for _, other := range g.GetClients(c) {
+				if owc, ok := other.(*webClient); ok {
+					owc.mu.Lock()
+					same := owc.tokenID != "" && owc.tokenID == m.Token
+					owc.mu.Unlock()
+					if same {
+						_ = owc.Kick("", nil, "این لینک دعوت در تب یا دستگاه دیگری باز شد.")
+					}
+				}
+			}
+			var exp *time.Time
+			if st, _, terr := token.Get(m.Token); terr == nil && st != nil && st.Expires != nil {
+				tCopy := *st.Expires
+				exp = &tCopy
+			}
+			c.mu.Lock()
+			c.tokenID = m.Token
+			c.tokenExpires = exp
+			c.mu.Unlock()
+		}
 		if redirect := g.Description().Redirect; redirect != "" {
 			// We normally redirect at the HTTP level, but the group
 			// description could have been edited in the meantime.
@@ -1530,7 +1574,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		if m.Id == "" {
 			return errEmptyId
 		}
-		if !slices.Contains(c.permissions, "present") {
+		if !slices.Contains(c.Permissions(), "present") {
 			if m.Replace != "" {
 				delUpConn(c, m.Replace, c.id, true)
 			}
@@ -1539,6 +1583,25 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				Id:   m.Id,
 			})
 			return c.error(group.UserError("not authorised"))
+		}
+		if m.Replace == "" && (m.Label == "camera" || m.Label == "screenshare") {
+			maxAllowed := 1
+			if m.Label == "screenshare" {
+				// Allow up to 2 screenshare tracks (desktop share + whiteboard video capture)
+				maxAllowed = 2
+			}
+			existing := 0
+			c.mu.Lock()
+			for _, u := range c.up {
+				if u != nil && u.label == m.Label {
+					existing++
+				}
+			}
+			c.mu.Unlock()
+			if existing >= maxAllowed {
+				c.write(clientMessage{Type: "abort", Id: m.Id})
+				return c.error(group.UserError("حداکثر تعداد استریم مجاز از این نوع فعال است."))
+			}
 		}
 		err := gotOffer(c, m.Id, m.Label, m.SDP, m.Replace)
 		if err != nil {
@@ -1635,11 +1698,28 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				if !slices.Contains(perms, "op") {
 					return c.error(group.UserError("not authorised"))
 				}
+			case "qa", "qa-vote":
+				if !slices.Contains(perms, "op") {
+					if locked, _ := g.Data()["qaLocked"].(bool); locked {
+						return c.error(group.UserError("بخش پرسش و پاسخ توسط اپراتور بسته شده است."))
+					}
+				}
+			case "reaction":
+				if !slices.Contains(perms, "op") {
+					if locked, _ := g.Data()["reactionsLocked"].(bool); locked {
+						return c.error(group.UserError("ارسال واکنش توسط اپراتور غیرفعال شده است."))
+					}
+				}
 			}
 		}
-		if m.Type == "chat" && m.Kind != "caption" && !slices.Contains(perms, "op") {
-			if locked, _ := g.Data()["chatLocked"].(bool); locked {
-				return c.error(group.UserError("chat is locked"))
+		if m.Type == "chat" && m.Kind != "caption" {
+			if sv, ok := m.Value.(string); ok && strings.TrimSpace(sv) == "" {
+				return nil
+			}
+			if !slices.Contains(perms, "op") {
+				if locked, _ := g.Data()["chatLocked"].(bool); locked {
+					return c.error(group.UserError("chat is locked"))
+				}
 			}
 		}
 

@@ -14,7 +14,10 @@ import (
 	"github.com/jech/galene/group"
 )
 
-const maxAdminBody = 2 * 1024 * 1024 // 2 MB (covers bulk CSV imports safely)
+const (
+	maxAdminBody      = 2 * 1024 * 1024 // 2 MB
+	maxBulkImportBody = 512 * 1024      // 512 KB cap for /admin/api/users/bulk-import
+)
 
 // Handler returns the HTTP handler mounted under /admin/.
 func (m *Manager) Handler() http.Handler {
@@ -39,7 +42,13 @@ func (m *Manager) BrandingHandler() http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		s := m.Settings()
-		writeJSON(w, http.StatusOK, s.Branding)
+		writeJSON(w, http.StatusOK, struct {
+			Branding
+			ShowPublicRooms bool `json:"showPublicRooms"`
+		}{
+			Branding:        s.Branding,
+			ShowPublicRooms: s.ShowPublicRooms,
+		})
 	})
 }
 
@@ -363,12 +372,19 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBulkImportBody)
 		var req struct {
-			CSV     string          `json:"csv"`
-			Rows    []BulkJSONRow   `json:"rows"`
-			Classes []string        `json:"classes"`
+			CSV     string        `json:"csv"`
+			Rows    []BulkJSONRow `json:"rows"`
+			Classes []string      `json:"classes"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var mberr *http.MaxBytesError
+			if errors.As(err, &mberr) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "حجم فایل ورود گروهی نباید بیشتر از ۵۱۲ کیلوبایت باشد.")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, "قالب درخواست نامعتبر است.")
 			return
 		}
 		var (
@@ -550,6 +566,10 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 		if req.SafePublisherLimit <= 0 {
 			req.SafePublisherLimit = defaultSafePublisherLimit()
 		}
+		if req.MaxConnsPerIP < 0 || req.MaxConnsPerIP > 1000 {
+			writeErr(w, http.StatusBadRequest, "سقف اتصال هم‌زمان برای هر IP باید بین ۰ (نامحدود) تا ۱۰۰۰ باشد.")
+			return
+		}
 		baseURL, err := ValidatePublicBaseURL(req.PublicBaseURL)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -590,6 +610,7 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Unlock()
 		group.SetGlobalMaxClients(req.GlobalMaxClients)
+		group.SetMaxConnsPerIP(req.MaxConnsPerIP)
 		writeJSON(w, http.StatusOK, req)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
@@ -649,6 +670,18 @@ func (m *Manager) handleClassItem(w http.ResponseWriter, r *http.Request, rest s
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]bool{"locked": req.Locked})
+			return
+
+		case "stop-recording":
+			if r.Method != http.MethodPost {
+				writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+				return
+			}
+			if err := m.StopClassRecording(slug); err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 
 		case "close":

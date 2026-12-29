@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +16,8 @@ import (
 
 const (
 	sessionCookieName = "galene_admin_session"
-	sessionTTL        = 8 * time.Hour
+	defaultSessionTTL = 2 * time.Hour
+	sessionIdleTTL    = 30 * time.Minute
 	maxSessions       = 64
 
 	rateWindow     = 60 * time.Second
@@ -23,11 +25,23 @@ const (
 	maxAttemptKeys = 4096
 )
 
+var sessionTTL = resolveSessionTTL()
+
+func resolveSessionTTL() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("GALENE_ADMIN_SESSION_TTL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d >= 10*time.Minute && d <= 24*time.Hour {
+			return d
+		}
+	}
+	return defaultSessionTTL
+}
+
 type session struct {
-	id        string
-	username  string
-	csrfToken string
-	expiresAt time.Time
+	id         string
+	username   string
+	csrfToken  string
+	expiresAt  time.Time
+	lastSeenAt time.Time
 }
 
 type attemptWindow struct {
@@ -165,10 +179,11 @@ func (m *Manager) createSession(username string) (*session, error) {
 	}
 	now := time.Now()
 	s := &session{
-		id:        id,
-		username:  username,
-		csrfToken: csrf,
-		expiresAt: now.Add(sessionTTL),
+		id:         id,
+		username:   username,
+		csrfToken:  csrf,
+		expiresAt:  now.Add(sessionTTL),
+		lastSeenAt: now,
 	}
 
 	m.authMu.Lock()
@@ -209,10 +224,11 @@ func (m *Manager) getSession(r *http.Request) *session {
 	if !ok {
 		return nil
 	}
-	if now.After(s.expiresAt) {
+	if now.After(s.expiresAt) || (!s.lastSeenAt.IsZero() && now.Sub(s.lastSeenAt) > sessionIdleTTL) {
 		delete(m.sessions, c.Value)
 		return nil
 	}
+	s.lastSeenAt = now
 	return s
 }
 

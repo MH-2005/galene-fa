@@ -3,12 +3,13 @@
 
 'use strict';
 
-const CACHE_NAME = 'fastroom-shell-v2';
+const CACHE_NAME = 'fastroom-shell-v3';
 const SHELL_ASSETS = [
     '/common.css',
     '/skyroom.css',
     '/mainpage.css',
     '/icons.svg',
+    '/favicon.svg',
     '/fonts/Vazirmatn-Variable.woff2',
     '/theme-init.js',
     '/i18n-fa.js',

@@ -55,6 +55,8 @@ let statsPollTimer = null;
 let prevStatsSnapshot = null;
 let desiredCamAudio = false;
 let desiredCamVideo = false;
+let localMediaBusy = false;
+let lastLocalRecBlobUrl = '';
 let activeAudioCtx = null;
 let hiddenTabPaused = false;
 let hiddenTabTimer = null;
@@ -488,13 +490,36 @@ function setConnected(connected) {
     }
 }
 
+function setLoginBusy(busy) {
+    let btn = /** @type {HTMLButtonElement|null} */(document.getElementById('connectbutton'));
+    if(!btn) return;
+    btn.disabled = !!busy;
+    btn.textContent = busy ? 'در حال ورود...' : 'ورود به اتاق';
+}
+
+function saveSessionToken(g, tok) {
+    try {
+        if(!g) return;
+        const key = 'fastroom.token.' + g;
+        if(tok) sessionStorage.setItem(key, tok);
+        else sessionStorage.removeItem(key);
+    } catch(e) { /* ignore */ }
+}
+
+function loadSessionToken(g) {
+    try {
+        if(!g) return null;
+        return sessionStorage.getItem('fastroom.token.' + g) || null;
+    } catch(e) { return null; }
+}
+
 /**
  * Called when we connect to the server.
+ * Keep the login overlay visible until the server explicitly confirms join().
  *
  * @this {ServerConnection}
  */
 async function gotConnected() {
-    setConnected(true);
     await join();
 }
 
@@ -676,6 +701,7 @@ function gotClose(code, reason) {
         cancelReconnect();
         wasJoined = false;
         lastJoinPassword = '';
+        setLoginBusy(false);
         setConnected(false);
     }
     if(code !== 1000) {
@@ -794,6 +820,8 @@ function setButtonsVisibility() {
     let canToken = permissions.indexOf('token') >= 0;
     let canMessage = permissions.indexOf('message') >= 0;
     let chatLocked = !!(groupData && groupData.chatLocked);
+    let qaLocked = !!(groupData && groupData.qaLocked);
+    let reactionsLocked = !!(groupData && groupData.reactionsLocked);
     let canSendChat = connected && canMessage && (!chatLocked || isOp);
 
     // Unified Skyroom toolbar hides legacy Enable/Disable buttons
@@ -808,11 +836,31 @@ function setButtonsVisibility() {
     setVisibility('mediabutton', !!connected && canPresent && canFile());
     setVisibility('recordbutton', !!connected && canRecord);
     setVisibility('local-rec-btn', !!connected && (isOp || canPresent) && typeof window.MediaRecorder === 'function');
-    setVisibility('reaction-btn', !!connected && canSendChat);
+    setVisibility('reaction-btn', !!connected && canSendChat && (!reactionsLocked || isOp));
     setVisibility('poll-btn', !!connected && (isOp || canPresent));
     setVisibility('qa-btn', !!connected);
     setVisibility('qa-clear-btn', !!connected && isOp);
     setVisibility('raisehandbutton', !!connected);
+
+    let qaForm = document.getElementById('qa-form');
+    let qaInput = /** @type {HTMLInputElement|null} */(document.getElementById('qa-input'));
+    let qaSubmit = /** @type {HTMLButtonElement|null} */(document.getElementById('qa-submit-btn'));
+    if(qaForm) qaForm.classList.toggle('is-locked', qaLocked && !isOp);
+    if(qaInput) {
+        qaInput.disabled = qaLocked && !isOp;
+        qaInput.placeholder = (qaLocked && !isOp) ? 'بخش پرسش و پاسخ بسته است.' : 'سوال خود را مطرح کنید...';
+    }
+    if(qaSubmit) qaSubmit.disabled = qaLocked && !isOp;
+
+    let qaLockLabel = document.getElementById('qa-lock-label');
+    if(qaLockLabel) qaLockLabel.textContent = qaLocked ? 'باز کردن پرسش و پاسخ' : 'بستن پرسش و پاسخ';
+    let qaLockIcon = document.getElementById('qa-lock-icon');
+    if(qaLockIcon) qaLockIcon.setAttribute('href', qaLocked ? '/icons.svg#icon-unlock' : '/icons.svg#icon-lock');
+
+    let reactLockLabel = document.getElementById('reactions-lock-label');
+    if(reactLockLabel) reactLockLabel.textContent = reactionsLocked ? 'فعال کردن واکنش‌ها' : 'غیرفعال کردن واکنش‌ها';
+    let reactLockIcon = document.getElementById('reactions-lock-icon');
+    if(reactLockIcon) reactLockIcon.setAttribute('href', reactionsLocked ? '/icons.svg#icon-unlock' : '/icons.svg#icon-lock');
 
     setVisibility('mediaoptions', canPresent);
     setVisibility('sendform', canPresent);
@@ -913,6 +961,8 @@ function syncRecordingIndicator() {
         ? SR_CORE.isRecordingActive(serverConnection.users)
         : false;
     setVisibility('recording-badge', recording);
+    setVisibility('close-room-rec-warning', recording);
+    setVisibility('close-room-stop-rec-btn', recording);
     let btn = document.getElementById('recordbutton');
     let icon = document.getElementById('record-icon');
     let label = document.getElementById('record-label');
@@ -1754,6 +1804,18 @@ function replaceCameraStream() {
  * @param {{ audioOnly?: boolean, forceAudio?: boolean, forceVideo?: boolean }} [opts]
  */
 async function addLocalMedia(localId, opts) {
+    if(localMediaBusy)
+        return;
+    if(!localId && findUpMedia('camera')) {
+        displayWarning('دوربین یا میکروفون هم‌اکنون فعال است.');
+        return;
+    }
+    localMediaBusy = true;
+    let muteBtnEl = /** @type {HTMLButtonElement|null} */(document.getElementById('mutebutton'));
+    let camBtnEl = /** @type {HTMLButtonElement|null} */(document.getElementById('webcambutton'));
+    if(muteBtnEl) muteBtnEl.disabled = true;
+    if(camBtnEl) camBtnEl.disabled = true;
+    try {
     let settings = getSettings();
     let options = opts || {};
 
@@ -1846,6 +1908,11 @@ async function addLocalMedia(localId, opts) {
         c.close();
     }
     setButtonsVisibility();
+    } finally {
+        localMediaBusy = false;
+        if(muteBtnEl) muteBtnEl.disabled = false;
+        if(camBtnEl) camBtnEl.disabled = false;
+    }
 }
 
 let safariScreenshareDone = false;
@@ -1918,6 +1985,10 @@ async function addFileMedia(file) {
             URL.revokeObjectURL(media.src);
             media.removeAttribute('src');
         }
+    };
+    video.onended = function() {
+        // Keep the media element open so the presenter can replay it without re-uploading.
+        displayMessage('پخش فایل به پایان رسید؛ می‌توانید دوباره آن را پخش کنید یا با دکمه بستن حذف نمایید.');
     };
     await setUpStream(c, stream);
 
@@ -2202,17 +2273,18 @@ async function setMedia(c, mirror, video) {
  * @param {HTMLElement} elt
  */
 function showHideMedia(c, elt) {
-    let display = c.up || getSettings().displayAll;
-    if(!display && c.stream) {
+    let hasVideo = false;
+    if(c.stream) {
         let tracks = c.stream.getTracks();
         for(let i = 0; i < tracks.length; i++) {
-            let t = tracks[i];
-            if(t.kind === 'video') {
-                display = true;
+            if(tracks[i].kind === 'video') {
+                hasVideo = true;
                 break;
             }
         }
     }
+    // Avoid showing an empty black webcam box for mic-only streams
+    let display = hasVideo || c.label === 'video';
     if(display)
         elt.classList.remove('peer-hidden');
     else
@@ -2261,13 +2333,20 @@ function addCustomControls(media, container, c, toponly) {
         controls.id = 'controls-' + c.localId;
 
         let volume = getVideoButton(controls, 'volume');
+        let hasAudio = !!(c.stream && c.stream.getAudioTracks && c.stream.getAudioTracks().length > 0);
 
-        if(c.up && c.label === 'camera') {
+        if(c.up || !hasAudio) {
             volume.remove();
         } else {
             setVolumeButton(media.muted,
                             getVideoButton(controls, "volume-mute"),
                             getVideoButton(controls, "volume-slider"));
+        }
+        let playBtn = getVideoButton(controls, 'video-play');
+        if(playBtn && c.label !== 'video') {
+            playBtn.classList.add('invisible');
+            media.addEventListener('pause', function() { playBtn.classList.remove('invisible'); });
+            media.addEventListener('play', function() { playBtn.classList.add('invisible'); });
         }
         container.appendChild(controls);
     }
@@ -2599,6 +2678,17 @@ function inviteMenu() {
     c.onclick = function(e) { d.close('cancel'); };
     let u = getInputElement('invite-username');
     u.value = '';
+    let roleSel = /** @type {HTMLSelectElement|null} */(document.getElementById('invite-role'));
+    if(roleSel) {
+        let perms = (serverConnection && serverConnection.permissions) || [];
+        let isOp = perms.indexOf('op') >= 0;
+        let canPresent = perms.indexOf('present') >= 0;
+        Array.from(roleSel.options).forEach(function(opt) {
+            if(opt.value === 'op') opt.disabled = !isOp;
+            else if(opt.value === 'present') opt.disabled = !(isOp || canPresent);
+        });
+        roleSel.value = isOp ? 'message' : (canPresent ? 'present' : 'message');
+    }
     let now = new Date();
     now.setMilliseconds(0);
     now.setSeconds(0);
@@ -2641,6 +2731,18 @@ document.getElementById('invite-dialog').onclose = function(e) {
         }
     }
     let template = {}
+    let roleSel = /** @type {HTMLSelectElement|null} */(document.getElementById('invite-role'));
+    let chosenRole = roleSel ? roleSel.value : 'message';
+    let permsMap = {
+        observe: ['observe'],
+        message: ['message'],
+        present: ['present', 'message'],
+        op: ['op', 'present', 'message'],
+    };
+    if(chosenRole === 'observe')
+        template.permissions = [];
+    else
+        template.permissions = permsMap[chosenRole] || ['message'];
     if(username)
         template.username = username;
     if(notBefore)
@@ -3206,11 +3308,17 @@ function gotUser(id, kind) {
             serverConnection.userMessage('wbvec', id, window['SkyroomWhiteboard'].getSnapshotPayload(), true);
         }
         break;
-    case 'delete':
+    case 'delete': {
+        let leaving = serverConnection && serverConnection.users ? serverConnection.users[id] : null;
         scheduleUserListFlush(id, true);
         if(SR_CORE.countAttendees(serverConnection.users) < 3)
             scheduleReconsiderParameters();
+        if(leaving && !SR_I18N.isSystemClient(leaving.permissions) && id !== serverConnection.id &&
+           SR_CORE.countAttendees(serverConnection.users) <= 30) {
+            displayMessage(`کاربر «${leaving.username || SR_I18N.strings.anonymous}» از اتاق خارج شد.`);
+        }
         break;
+    }
     case 'change':
         scheduleUserListFlush(id, true);
         break;
@@ -3305,6 +3413,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             if(tabs) tabs.classList.add('invisible');
         } else {
             lastJoinPassword = '';
+            saveSessionToken(group, null);
             token = null;
             let form = document.getElementById('loginform');
             if(form) form.removeAttribute('data-token-ready');
@@ -3321,14 +3430,17 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         }
         closeSafariStream();
         this.close();
+        setLoginBusy(false);
         setButtonsVisibility();
         return;
     }
     case 'redirect':
         fatalJoinError = true;
         lastJoinPassword = '';
+        saveSessionToken(group, null);
         closeSafariStream();
         this.close();
+        setLoginBusy(false);
         token = null;
         document.location.href = message;
         return;
@@ -3358,7 +3470,13 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         } else {
             let form = document.getElementById('loginform');
             if(form) form.removeAttribute('data-token-ready');
+            if(kind === 'join' && token)
+                saveSessionToken(group, token);
             token = null;
+            if(kind === 'join') {
+                setLoginBusy(false);
+                setConnected(true);
+            }
         }
 
         let prevLocked = !!groupStatus.locked;
@@ -3812,11 +3930,20 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                 closeActivePollUI();
             return;
         }
+        if(message.action === 'reveal') {
+            if(activePoll && activePoll.id === message.id) {
+                activePoll.revealed = true;
+                scheduleRenderPoll();
+            }
+            return;
+        }
         if(message.id && message.question && Array.isArray(message.options) && message.options.length >= 2) {
             activePoll = {
                 id: String(message.id),
                 question: String(message.question).slice(0, 160),
                 options: message.options.slice(0, 4).map(o => String(o).slice(0, 80)),
+                hideResults: !!message.hideResults,
+                revealed: !message.hideResults,
                 votes: {},
                 myVote: null,
             };
@@ -4495,6 +4622,7 @@ commands.leave = {
         manualDisconnect = true;
         wasJoined = false;
         lastJoinPassword = '';
+        saveSessionToken(group, null);
         cancelReconnect();
         releasePushToTalk();
         serverConnection.close();
@@ -5109,7 +5237,7 @@ function handleInput() {
 
     let message, me;
 
-    if(data === '')
+    if(data.trim() === '')
         return;
 
     if(data[0] === '/') {
@@ -5128,7 +5256,9 @@ function handleInput() {
             }
 
             if(cmd === 'me') {
-                message = rest;
+                if(!rest.trim())
+                    return;
+                message = rest.trim();
                 me = true;
             } else {
                 let c = commands[cmd];
@@ -5285,6 +5415,8 @@ document.getElementById('loginform').onsubmit = async function(e) {
     if(form.getAttribute('data-token-ready') !== 'true')
         setVisibility('passwordform', true);
 
+    setLoginBusy(true);
+
     if(getInputElement('presentboth').checked)
         presentRequested = 'both';
     else if(getInputElement('presentmike').checked)
@@ -5385,6 +5517,7 @@ document.getElementById('disconnectbutton').onclick = function(e) {
     wasJoined = false;
     lastJoinPassword = '';
     lastJoinUsername = '';
+    saveSessionToken(group, null);
     isReconnectAttempt = false;
     cancelReconnect();
     if(serverConnection)
@@ -5576,6 +5709,39 @@ if(chatLockBtn) {
         serverConnection.groupAction('setdata', { chatLocked: next ? true : null });
     });
 }
+let qaLockBtn = document.getElementById('qa-lock-btn');
+if(qaLockBtn) {
+    qaLockBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        let next = !(groupData && groupData.qaLocked);
+        serverConnection.groupAction('setdata', { qaLocked: next ? true : null });
+    });
+}
+let reactLockBtn = document.getElementById('reactions-lock-btn');
+if(reactLockBtn) {
+    reactLockBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        let next = !(groupData && groupData.reactionsLocked);
+        serverConnection.groupAction('setdata', { reactionsLocked: next ? true : null });
+    });
+}
+let loginForgotBtn = document.getElementById('login-forgot-btn');
+if(loginForgotBtn) {
+    loginForgotBtn.addEventListener('click', function() {
+        let hint = document.getElementById('login-forgot-hint');
+        if(hint) hint.classList.toggle('invisible');
+    });
+}
+let closeRoomStopRecBtn = document.getElementById('close-room-stop-rec-btn');
+if(closeRoomStopRecBtn) {
+    closeRoomStopRecBtn.addEventListener('click', function() {
+        if(!serverConnection) return;
+        serverConnection.groupAction('unrecord');
+        displaySuccess('درخواست توقف و ذخیره ضبط ارسال شد.');
+    });
+}
 let chatMuteAllBtn = document.getElementById('chat-muteall-btn');
 if(chatMuteAllBtn) {
     chatMuteAllBtn.addEventListener('click', function() {
@@ -5608,6 +5774,9 @@ if(endAllBtn) {
     endAllBtn.addEventListener('click', function() {
         if(SR_SHELL) SR_SHELL.closeModal('close-room-modal');
         if(!serverConnection) return;
+        if(SR_CORE && SR_CORE.isRecordingActive(serverConnection.users)) {
+            serverConnection.groupAction('unrecord');
+        }
         serverConnection.groupAction('lock', 'جلسه توسط اپراتور به پایان رسید');
         for(let id in serverConnection.users) {
             if(id === serverConnection.id) continue;
@@ -5782,6 +5951,7 @@ if(backLoginBtn) {
         wasJoined = false;
         lastJoinPassword = '';
         lastJoinUsername = '';
+        saveSessionToken(group, null);
         isReconnectAttempt = false;
         cancelReconnect();
         setConnected(false);
@@ -5931,8 +6101,13 @@ function renderPollCard() {
     let closeBtn = document.getElementById('poll-card-close');
     if(qEl) qEl.textContent = activePoll.question;
     let perms = (serverConnection && serverConnection.permissions) || [];
+    let isMod = perms.indexOf('op') >= 0 || perms.indexOf('present') >= 0;
     if(closeBtn)
-        closeBtn.classList.toggle('invisible', perms.indexOf('op') < 0 && perms.indexOf('present') < 0);
+        closeBtn.classList.toggle('invisible', !isMod);
+    let canSeeResults = isMod || activePoll.revealed !== false;
+    let revealBtn = document.getElementById('poll-card-reveal');
+    if(revealBtn)
+        revealBtn.classList.toggle('invisible', !(isMod && activePoll.revealed === false));
     let counts = activePoll.options.map(() => 0);
     let total = 0;
     for(let uid in activePoll.votes) {
@@ -5953,7 +6128,9 @@ function renderPollCard() {
             let pct = total > 0 ? Math.round((counts[idx] / total) * 100) : 0;
             let stat = document.createElement('span');
             stat.className = 'tabular-nums';
-            stat.textContent = `${SR_I18N.toPersianDigits(counts[idx])} (${SR_I18N.toPersianDigits(pct)}%)`;
+            stat.textContent = canSeeResults
+                ? `${SR_I18N.toPersianDigits(counts[idx])} (${SR_I18N.toPersianDigits(pct)}%)`
+                : (activePoll.myVote === idx ? 'ثبت شد' : '');
             b.appendChild(sp);
             b.appendChild(stat);
             b.addEventListener('click', function() {
@@ -5989,9 +6166,21 @@ if(pollBtn && pollModal) {
                 .filter(Boolean);
             if(!q || opts.length < 2) return;
             let pid = 'p-' + Date.now();
-            serverConnection.userMessage('poll', '', { id: pid, question: q, options: opts });
+            let hideEl = /** @type {HTMLInputElement|null} */(document.getElementById('poll-hide-results'));
+            let hideResults = !!(hideEl && hideEl.checked);
+            serverConnection.userMessage('poll', '', { id: pid, question: q, options: opts, hideResults: hideResults });
             pollModal.classList.add('invisible');
             pollForm.reset();
+        });
+    }
+    let pollRevealBtn = document.getElementById('poll-card-reveal');
+    if(pollRevealBtn) {
+        pollRevealBtn.addEventListener('click', function() {
+            if(activePoll && serverConnection && serverConnection.socket) {
+                activePoll.revealed = true;
+                serverConnection.userMessage('poll', '', { action: 'reveal', id: activePoll.id });
+                renderPollCard();
+            }
         });
     }
     let pollCloseBtn = document.getElementById('poll-card-close');
@@ -6017,6 +6206,7 @@ function stopLocalRecording() {
     }
     if(btn) btn.classList.remove('is-active');
     if(lbl) lbl.textContent = 'ضبط محلی';
+    setVisibility('local-rec-badge', false);
 }
 function startLocalRecording() {
     if(typeof window.MediaRecorder !== 'function') {
@@ -6035,6 +6225,8 @@ function startLocalRecording() {
         }
         if(!audioCtx) {
             audioCtx = new AudioCtx();
+            if(audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function')
+                audioCtx.resume().catch(function() { /* ignore */ });
             mixedAudioDest = audioCtx.createMediaStreamDestination();
         }
         try {
@@ -6164,15 +6356,29 @@ function startLocalRecording() {
         }
         localRecChunks = [];
         if(blob && blob.size > 0) {
+            if(lastLocalRecBlobUrl) {
+                try { URL.revokeObjectURL(lastLocalRecBlobUrl); } catch(e) { /* ignore */ }
+            }
             let url = URL.createObjectURL(blob);
+            lastLocalRecBlobUrl = url;
+            let bar = document.getElementById('local-rec-download-bar');
+            let dlLink = /** @type {HTMLAnchorElement|null} */(document.getElementById('local-rec-download-link'));
+            let dlText = document.getElementById('local-rec-download-text');
+            if(dlLink) {
+                dlLink.href = url;
+                dlLink.download = localRecOpfsName;
+            }
+            if(dlText) dlText.textContent = `فایل ضبط محلی (${SR_I18N.formatBytesFa(blob.size)}) آماده است:`;
+            if(bar) bar.classList.remove('invisible');
             let a = document.createElement('a');
             a.href = url;
             a.download = localRecOpfsName;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            displaySuccess('فایل ضبط محلی روی سیستم شما ذخیره شد.');
+            displaySuccess(`فایل ضبط محلی در پوشه Downloads ذخیره شد (${localRecOpfsName}). اگر دانلود شروع نشد از دکمه پایین صفحه استفاده کنید.`);
+        } else {
+            displayWarning('فایل ضبط محلی خالی بود؛ مطمئن شوید میکروفون، دوربین یا اشتراک صفحه فعال بوده است.');
         }
         if(localRecAudioCtx) {
             try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
@@ -6198,7 +6404,18 @@ function startLocalRecording() {
     let lbl = document.getElementById('local-rec-label');
     if(btn) btn.classList.add('is-active');
     if(lbl) lbl.textContent = 'توقف ضبط محلی';
-    displaySuccess('ضبط محلی در مرورگر آغاز شد (بدون مصرف منابع سرور).');
+    setVisibility('local-rec-badge', true);
+    displaySuccess('ضبط محلی آغاز شد (نشانگر «ضبط محلی» در بالای صفحه نمایش داده می‌شود).');
+}
+let localRecDlClose = document.getElementById('local-rec-download-close');
+if(localRecDlClose) {
+    localRecDlClose.addEventListener('click', function() {
+        setVisibility('local-rec-download-bar', false);
+        if(lastLocalRecBlobUrl) {
+            try { URL.revokeObjectURL(lastLocalRecBlobUrl); } catch(e) { /* ignore */ }
+            lastLocalRecBlobUrl = '';
+        }
+    });
 }
 let localRecBtn = document.getElementById('local-rec-btn');
 if(localRecBtn) {
@@ -6525,6 +6742,7 @@ async function serverConnect() {
         await serverConnection.connect(url);
     } catch(e) {
         console.error(e);
+        setLoginBusy(false);
         displayError('اتصال به سرور برقرار نشد.');
     }
 }
@@ -6570,8 +6788,13 @@ async function start() {
         updateSettings({simulcast: 'off'});
     reflectSettings();
 
-    if(parms.has('token'))
+    if(parms.has('token')) {
         token = parms.get('token');
+        saveSessionToken(group, token);
+    } else {
+        // Restore room-scoped invite token from sessionStorage on refresh so role is preserved.
+        token = loadSessionToken(group);
+    }
 
     if(token) {
         await serverConnect();

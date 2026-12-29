@@ -6,6 +6,8 @@
     <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="ScreenOrientation" content="autoRotate:disabled">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+    <link rel="icon" type="image/png" href="/icons/icon-192.png"/>
     <link rel="stylesheet" href="/common.css"/>
     <link rel="stylesheet" href="/skyroom.css"/>
     <link rel="stylesheet" href="/third-party/toastify/toastify.css"/>
@@ -104,6 +106,11 @@
             <span id="recording-badge" class="sr-badge sr-badge-recording invisible" title="جلسه در حال ضبط است">
               <span class="sr-rec-dot" aria-hidden="true"></span>
               <span>در حال ضبط</span>
+            </span>
+
+            <span id="local-rec-badge" class="sr-badge sr-badge-recording invisible" title="در حال ضبط محلی روی مرورگر">
+              <span class="sr-rec-dot" aria-hidden="true"></span>
+              <span>ضبط محلی</span>
             </span>
 
             <span id="locked-badge" class="sr-badge sr-badge-locked invisible" title="ورود کاربران جدید قفل است">
@@ -243,7 +250,7 @@
           <button id="fullscreen-stage-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="تمام‌صفحه" aria-label="تمام‌صفحه">
             <svg class="icon" aria-hidden="true"><use id="fullscreen-stage-icon" href="/icons.svg#icon-maximize"></use></svg>
           </button>
-          <button id="header-theme-btn" type="button" class="sr-tool-btn sr-tool-btn-icon sr-hide-mobile" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
+          <button id="header-theme-btn" type="button" class="sr-tool-btn sr-tool-btn-icon" title="تغییر پوسته تیره/روشن" aria-label="تغییر پوسته">
             <svg class="icon" aria-hidden="true"><use id="header-theme-icon" href="/icons.svg#icon-sun"></use></svg>
           </button>
         </div>
@@ -311,6 +318,14 @@
                     <button id="chat-lock-btn" type="button" class="sr-dropdown-item" role="menuitem">
                       <svg class="icon icon-sm" aria-hidden="true"><use id="chat-lock-icon" href="/icons.svg#icon-lock"></use></svg>
                       <span id="chat-lock-label">قفل کردن ارسال پیام</span>
+                    </button>
+                    <button id="qa-lock-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                      <svg class="icon icon-sm" aria-hidden="true"><use id="qa-lock-icon" href="/icons.svg#icon-lock"></use></svg>
+                      <span id="qa-lock-label">بستن پرسش و پاسخ</span>
+                    </button>
+                    <button id="reactions-lock-btn" type="button" class="sr-dropdown-item" role="menuitem">
+                      <svg class="icon icon-sm" aria-hidden="true"><use id="reactions-lock-icon" href="/icons.svg#icon-lock"></use></svg>
+                      <span id="reactions-lock-label">غیرفعال کردن واکنش‌ها</span>
                     </button>
                     <div class="sr-dropdown-sep"></div>
                     <button id="chat-muteall-btn" type="button" class="sr-dropdown-item" role="menuitem">
@@ -391,6 +406,16 @@
               </div>
               <div id="poll-card-options" class="sr-poll-options"></div>
               <div id="poll-card-meta" class="sr-poll-meta tabular-nums"></div>
+              <button id="poll-card-reveal" type="button" class="btn btn-sm btn-primary invisible">نمایش نتایج نهایی</button>
+            </div>
+
+            <!-- Local Recording Download Helper Bar -->
+            <div id="local-rec-download-bar" class="sr-local-rec-bar invisible" role="status">
+              <span id="local-rec-download-text">ضبط محلی آماده ذخیره است:</span>
+              <a id="local-rec-download-link" class="btn btn-sm btn-success" download>دانلود فایل</a>
+              <button id="local-rec-download-close" type="button" class="sr-tool-btn sr-tool-btn-icon" aria-label="بستن">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-x"></use></svg>
+              </button>
             </div>
 
             <!-- Live Captions -->
@@ -534,7 +559,12 @@
             <input id="guest-name" type="text" class="form-control bidi" placeholder="مثلاً: علی رضایی" autocomplete="name" maxlength="64" autofocus/>
             <div id="guest-password-wrap" class="sr-field invisible">
               <label for="guest-password">رمز عبور عمومی کلاس</label>
-              <input id="guest-password" type="password" class="form-control" placeholder="رمز ورود میهمان" autocomplete="current-password"/>
+              <div class="sr-pw-wrap">
+                <input id="guest-password" type="password" class="form-control" placeholder="رمز ورود میهمان" autocomplete="current-password"/>
+                <button type="button" class="sr-pw-toggle" data-pw-toggle="guest-password" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                </button>
+              </div>
             </div>
             <p class="sr-login-hint">به‌عنوان کاربر عادی (شنونده و بیننده) وارد جلسه می‌شوید و نام شما برای ورود مجدد ذخیره می‌شود.</p>
           </div>
@@ -547,7 +577,14 @@
             </div>
             <div id="passwordform" class="sr-field">
               <label for="password">رمز عبور</label>
-              <input id="password" type="password" name="password" autocomplete="current-password" class="form-control" placeholder="رمز عبور"/>
+              <div class="sr-pw-wrap">
+                <input id="password" type="password" name="password" autocomplete="current-password" class="form-control" placeholder="رمز عبور"/>
+                <button type="button" class="sr-pw-toggle" data-pw-toggle="password" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                </button>
+              </div>
+              <button id="login-forgot-btn" type="button" class="btn btn-sm btn-ghost">رمز عبور را فراموش کرده‌اید؟</button>
+              <p id="login-forgot-hint" class="sr-login-hint invisible">برای بازیابی یا تنظیم مجدد رمز عبور حساب خود با مدیر سامانه تماس بگیرید.</p>
             </div>
             <div class="sr-present-radios">
               <span class="sr-login-hint">هنگام ورود به اتاق:</span>
@@ -773,6 +810,14 @@
           </button>
         </div>
         <div class="sr-modal-body">
+          <div id="close-room-rec-warning" class="sr-chat-lock-banner invisible">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-record"></use></svg>
+            <span>ضبط جلسه فعال است! برای ذخیره کامل ویدیو پیش از پایان جلسه، ابتدا ضبط را متوقف کنید.</span>
+          </div>
+          <button id="close-room-stop-rec-btn" type="button" class="btn btn-danger invisible">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-stop-square"></use></svg>
+            <span>توقف ضبط و ذخیره فایل</span>
+          </button>
           <p class="sr-login-hint">یکی از گزینه‌های زیر را برای پایان دادن یا محدود کردن دسترسی اتاق انتخاب کنید:</p>
           <button id="close-room-lock-only-btn" type="button" class="btn btn-warning">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-lock"></use></svg>
@@ -796,6 +841,15 @@
         <div class="sr-field">
           <label for="invite-username">نام کاربری (اختیاری):</label>
           <input id="invite-username" type="text" class="form-control bidi"/>
+        </div>
+        <div class="sr-field">
+          <label for="invite-role">نقش دعوت‌شده:</label>
+          <select id="invite-role" class="select">
+            <option value="message">کاربر عادی (با چت)</option>
+            <option value="observe">شنونده (بدون چت)</option>
+            <option value="present">ارائه‌دهنده</option>
+            <option value="op">اپراتور</option>
+          </select>
         </div>
         <div class="sr-field">
           <label for="invite-not-before">قابل استفاده از تاریخ:</label>
@@ -842,6 +896,10 @@
             <label for="poll-opt-4">گزینه ۴ (اختیاری):</label>
             <input id="poll-opt-4" type="text" class="form-control bidi" maxlength="80"/>
           </div>
+          <label class="sr-radio-row">
+            <input id="poll-hide-results" type="checkbox"/>
+            <span>مخفی بودن نتایج تا پایان نظرسنجی</span>
+          </label>
           <div class="sr-modal-footer">
             <button id="poll-modal-cancel" type="button" class="btn btn-ghost">انصراف</button>
             <button type="submit" class="btn btn-primary">شروع نظرسنجی</button>

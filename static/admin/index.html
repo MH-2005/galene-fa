@@ -5,6 +5,8 @@
     <meta charset="utf-8">
     <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+    <link rel="icon" type="image/png" href="/icons/icon-192.png"/>
     <link rel="stylesheet" href="/common.css"/>
     <link rel="stylesheet" href="/admin/admin.css"/>
     <script src="/theme-init.js"></script>
@@ -36,7 +38,12 @@
           </div>
           <div class="adm-field">
             <label for="auth-password">رمز عبور</label>
-            <input id="auth-password" type="password" class="form-control" autocomplete="current-password" placeholder="رمز عبور" required/>
+            <div class="sr-pw-wrap">
+              <input id="auth-password" type="password" class="form-control" autocomplete="current-password" placeholder="رمز عبور" required/>
+              <button type="button" class="sr-pw-toggle" data-pw-toggle="auth-password" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+              </button>
+            </div>
           </div>
           <div id="auth-confirm-wrap" class="adm-field invisible">
             <label for="auth-password-confirm">تکرار رمز عبور</label>
@@ -44,6 +51,8 @@
           </div>
           <p id="auth-error" class="adm-error invisible" role="alert"></p>
           <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-large">ورود به پنل</button>
+          <button id="auth-forgot-btn" type="button" class="btn btn-sm btn-ghost">رمز عبور مدیرکل را فراموش کرده‌اید؟</button>
+          <p id="auth-forgot-hint" class="adm-card-hint invisible">برای بازنشانی رمز مدیرکل، فایل <code>data/admin.json</code> را روی سرور حذف و سرویس را ریستارت کنید تا راه‌اندازی اولیه نمایش داده شود.</p>
         </form>
       </section>
     </div>
@@ -168,6 +177,7 @@
                   <tr>
                     <th>نام کلاس</th>
                     <th>شناسه</th>
+                    <th>زمان ایجاد</th>
                     <th>آنلاین / سقف</th>
                     <th>ارائه‌دهنده</th>
                     <th>وضعیت</th>
@@ -198,6 +208,7 @@
                   <tr>
                     <th>عنوان کلاس</th>
                     <th>شناسه (Slug)</th>
+                    <th>زمان ایجاد</th>
                     <th>حالت ورود</th>
                     <th>ظرفیت / آنلاین</th>
                     <th>امکانات</th>
@@ -269,10 +280,14 @@
           <div class="adm-toolbar">
             <h2>گزارش حضور و غیاب</h2>
             <div class="adm-toolbar-actions">
-              <a id="att-export-btn" href="/admin/api/attendance/export.csv" class="btn btn-primary" download="attendance.csv">
+              <a id="att-export-btn" href="/admin/api/attendance/export.csv" class="btn btn-ghost" download="attendance.csv">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
-                <span>خروجی CSV / اکسل</span>
+                <span>خروجی CSV</span>
               </a>
+              <button id="att-export-xls-btn" type="button" class="btn btn-primary">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+                <span>خروجی اکسل (.xls)</span>
+              </button>
               <button id="att-print-btn" type="button" class="btn btn-ghost">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-file"></use></svg>
                 <span>چاپ گزارش</span>
@@ -373,6 +388,15 @@
                   <input id="set-base-url" type="text" class="form-control bidi" placeholder="https://meet.example.com"/>
                   <span class="adm-card-hint">در صورت وارد کردن، باید با <code>http://</code> یا <code>https://</code> شروع شود.</span>
                 </div>
+                <div class="adm-field">
+                  <label for="set-max-per-ip">سقف اتصال هم‌زمان برای هر IP غیراپراتور (۰ = نامحدود)</label>
+                  <input id="set-max-per-ip" type="number" min="0" max="1000" class="form-control tabular-nums" value="4"/>
+                  <span class="adm-card-hint">برای جلوگیری از باز کردن تب‌های متعدد از یک سیستم. در شبکه‌های NAT دانشگاهی عدد بزرگ‌تر یا ۰ تنظیم کنید.</span>
+                </div>
+                <label class="adm-check">
+                  <input id="set-show-public" type="checkbox"/>
+                  <span>نمایش فهرست اتاق‌های عمومی فعال در صفحه اصلی</span>
+                </label>
                 <hr/>
                 <h2>برندینگ اختصاصی (White-Label)</h2>
                 <div class="adm-field">
@@ -408,15 +432,30 @@
               <form id="pw-form" class="adm-form">
                 <div class="adm-field">
                   <label for="pw-current">رمز عبور فعلی</label>
-                  <input id="pw-current" type="password" class="form-control" autocomplete="current-password" required/>
+                  <div class="sr-pw-wrap">
+                    <input id="pw-current" type="password" class="form-control" autocomplete="current-password" required/>
+                    <button type="button" class="sr-pw-toggle" data-pw-toggle="pw-current" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="adm-field">
                   <label for="pw-new">رمز عبور جدید (حداقل ۸ کاراکتر)</label>
-                  <input id="pw-new" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                  <div class="sr-pw-wrap">
+                    <input id="pw-new" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                    <button type="button" class="sr-pw-toggle" data-pw-toggle="pw-new" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="adm-field">
                   <label for="pw-new-confirm">تکرار رمز عبور جدید</label>
-                  <input id="pw-new-confirm" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                  <div class="sr-pw-wrap">
+                    <input id="pw-new-confirm" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                    <button type="button" class="sr-pw-toggle" data-pw-toggle="pw-new-confirm" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                    </button>
+                  </div>
                 </div>
                 <button type="submit" class="btn btn-warning">به‌روزرسانی رمز عبور مدیر کل</button>
               </form>
@@ -495,7 +534,7 @@
           <div class="adm-checks-row">
             <label class="adm-check"><input id="cls-recording" type="checkbox" checked/><span>اجازه ضبط جلسه</span></label>
             <label class="adm-check"><input id="cls-guest-chat" type="checkbox" checked/><span>امکان چت میهمان‌ها</span></label>
-            <label class="adm-check"><input id="cls-public" type="checkbox" checked/><span>نمایش در صفحه اصلی</span></label>
+            <label class="adm-check"><input id="cls-public" type="checkbox"/><span>نمایش در صفحه اصلی</span></label>
           </div>
 
           <fieldset class="adm-fieldset">
@@ -538,7 +577,13 @@
           <div class="adm-two-col">
             <div class="adm-field">
               <label for="usr-password">رمز عبور <small id="usr-pw-hint" class="adm-muted">(حداقل ۴ کاراکتر)</small></label>
-              <input id="usr-password" type="password" class="form-control" autocomplete="new-password"/>
+              <div class="sr-pw-wrap">
+                <input id="usr-password" type="password" class="form-control" autocomplete="new-password"/>
+                <button type="button" class="sr-pw-toggle" data-pw-toggle="usr-password" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                </button>
+              </div>
+              <button id="usr-gen-pw-btn" type="button" class="btn btn-sm btn-ghost">ساخت رمز تصادفی (بازنشانی)</button>
             </div>
             <div class="adm-field">
               <label for="usr-role">نقش پیش‌فرض</label>

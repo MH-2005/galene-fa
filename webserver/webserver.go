@@ -42,8 +42,83 @@ var AdminHandler http.Handler
 // BrandingHandler serves public /branding.json for White-Label settings.
 var BrandingHandler http.Handler
 
+// ShowPublicRooms reports whether /public-groups.json should list active rooms.
+var ShowPublicRooms func() bool
+
 // MetricsHandler serves Prometheus-compatible /metrics when configured.
 var MetricsHandler http.Handler
+
+type ipRateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	entries map[string]*ipRateWindow
+}
+
+func newIPRateLimiter(limit int, window time.Duration) *ipRateLimiter {
+	return &ipRateLimiter{limit: limit, window: window, entries: make(map[string]*ipRateWindow)}
+}
+
+func (l *ipRateLimiter) allow(ip string) (bool, int) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.entries) >= 4096 {
+		for k, v := range l.entries {
+			if now.After(v.resetAt) {
+				delete(l.entries, k)
+			}
+		}
+		if len(l.entries) >= 4096 {
+			return false, int(l.window.Seconds())
+		}
+	}
+	w, ok := l.entries[ip]
+	if !ok || now.After(w.resetAt) {
+		l.entries[ip] = &ipRateWindow{count: 1, resetAt: now.Add(l.window)}
+		return true, 0
+	}
+	if w.count >= l.limit {
+		secs := int(time.Until(w.resetAt).Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		return false, secs
+	}
+	w.count++
+	return true, 0
+}
+
+func reqClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if isLoopbackPeer(r) {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if ip := net.ParseIP(realIP); ip != nil {
+				return ip.String()
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if ip := net.ParseIP(first); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return host
+}
+
+var (
+	statusRateLimiter = newIPRateLimiter(30, time.Minute)
+	wsRateLimiter     = newIPRateLimiter(20, time.Minute)
+)
 
 func Serve(address string, dataDir string) error {
 	var err error
@@ -592,6 +667,11 @@ func baseURL(r *http.Request) (*url.URL, error) {
 }
 
 func groupStatusHandler(w http.ResponseWriter, r *http.Request) {
+	if ok, retry := statusRateLimiter.allow(reqClientIP(r)); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retry))
+		http.Error(w, "تعداد درخواست‌ها زیاد است. لطفاً کمی صبر کنید.", http.StatusTooManyRequests)
+		return
+	}
 	pth, kind, rest := splitPath(r.URL.Path)
 	if kind != ".status" || rest != "" {
 		internalError(w, "groupStatusHandler: this shouldn't happen")
@@ -627,16 +707,22 @@ func groupStatusHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func publicHandler(w http.ResponseWriter, r *http.Request) {
-	base, err := baseURL(r)
-	if err != nil {
-		log.Printf("couldn't determine group base: %v", err)
-		httpError(w, err)
-		return
-	}
 	w.Header().Set("content-type", "application/json")
 	w.Header().Set("cache-control", "no-cache")
 
 	if r.Method == "HEAD" {
+		return
+	}
+
+	if ShowPublicRooms != nil && !ShowPublicRooms() {
+		_, _ = w.Write([]byte("[]\n"))
+		return
+	}
+
+	base, err := baseURL(r)
+	if err != nil {
+		log.Printf("couldn't determine group base: %v", err)
+		httpError(w, err)
 		return
 	}
 
@@ -740,6 +826,11 @@ var wsUpgrader = websocket.Upgrader{
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
+	if ok, retry := wsRateLimiter.allow(reqClientIP(r)); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retry))
+		http.Error(w, "تعداد درخواست‌های اتصال زیاد است. لطفاً کمی صبر کنید.", http.StatusTooManyRequests)
+		return
+	}
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("Websocket upgrade: %v", err)
@@ -747,10 +838,9 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var addr net.Addr
-	tcpaddr, err := net.ResolveTCPAddr("tcp", r.RemoteAddr)
-	if err != nil {
-		log.Printf("ResolveTCPAddr: %v", err)
-	} else {
+	if ip := net.ParseIP(reqClientIP(r)); ip != nil {
+		addr = &net.TCPAddr{IP: ip}
+	} else if tcpaddr, err := net.ResolveTCPAddr("tcp", r.RemoteAddr); err == nil {
 		addr = tcpaddr
 	}
 

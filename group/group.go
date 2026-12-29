@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -32,6 +33,25 @@ var udpMux ice.UDPMux
 
 var totalClients atomic.Int64
 var globalMaxClients atomic.Int64
+var maxConnsPerIP atomic.Int64
+
+func init() {
+	maxConnsPerIP.Store(4)
+}
+
+// SetMaxConnsPerIP configures the max simultaneous non-op connections per client IP.
+// Values <= 0 disable the limit.
+func SetMaxConnsPerIP(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	maxConnsPerIP.Store(int64(limit))
+}
+
+// MaxConnsPerIP returns the current per-IP concurrent connection cap.
+func MaxConnsPerIP() int {
+	return int(maxConnsPerIP.Load())
+}
 
 // SetGlobalMaxClients configures the server-wide concurrent non-op client cap.
 // Values <= 0 disable the global cap. Safe to call concurrently (lock-free).
@@ -205,6 +225,19 @@ func (g *Group) ClientCount() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.clients)
+}
+
+// HumanClientCount returns the count of non-system (human) clients in the group.
+func (g *Group) HumanClientCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	count := 0
+	for _, c := range g.clients {
+		if !slices.Contains(c.Permissions(), "system") {
+			count++
+		}
+	}
+	return count
 }
 
 func (g *Group) mayExpire() bool {
@@ -709,6 +742,25 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 			g.description.MaxClients > 0 {
 			if len(g.clients) >= g.description.MaxClients {
 				return nil, UserError("too many users")
+			}
+		}
+
+		if !isOp {
+			if ipLimit := maxConnsPerIP.Load(); ipLimit > 0 && c.Addr() != nil {
+				cHost := clientAddrHost(c.Addr())
+				if cHost != "" {
+					ipCount := int64(0)
+					for _, existing := range clients {
+						if existing.Addr() != nil && !slices.Contains(existing.Permissions(), "op") && !slices.Contains(existing.Permissions(), "system") {
+							if clientAddrHost(existing.Addr()) == cHost {
+								ipCount++
+							}
+						}
+					}
+					if ipCount >= ipLimit {
+						return nil, UserError("تعداد تب‌ها یا اتصالات هم‌زمان از آدرس IP شما به سقف مجاز رسیده است.")
+					}
+				}
 			}
 		}
 
@@ -1245,9 +1297,26 @@ func (g *Group) Status(authentified bool, base *url.URL) Status {
 	return d
 }
 
+func clientAddrHost(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	if ta, ok := addr.(*net.TCPAddr); ok && ta.IP != nil {
+		return ta.IP.String()
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
+}
+
 func GetPublic(base *url.URL) []Status {
 	gs := make([]Status, 0)
 	Range(func(g *Group) bool {
+		if locked, _ := g.Locked(); locked {
+			return true
+		}
 		if g.Description().Public {
 			gs = append(gs, g.Status(false, base))
 		}

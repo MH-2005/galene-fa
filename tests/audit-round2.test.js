@@ -59,7 +59,7 @@ test('audit2: galene.js critical/high/medium fixes stay intact', () => {
     assert.match(js, /media\.removeAttribute\('src'\)/);
     assert.match(js, /encodeURIComponent\(sg\.name\)/);
     assert.match(js, /delete st\.userdata\.requested\.low/);
-    assert.match(js, /manualDisconnect = true;[\s\S]{0,160}serverConnection\.close\(\)/);
+    assert.match(js, /manualDisconnect = true;[\s\S]{0,240}serverConnection\.close\(\)/);
     assert.match(js, /setTimeout\(\(\) => URL\.revokeObjectURL\(url\),\s*1000\)/);
     assert.match(js, /if\(!cameraTest\)\s*return;/);
     assert.match(js, /if\(!details\.open\)\s*\{\s*await cameraTest\.stopStream\(\)/);

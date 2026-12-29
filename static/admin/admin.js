@@ -429,6 +429,11 @@
             tdSlug.textContent = rm.slug;
             tr.appendChild(tdSlug);
 
+            const tdCreated = document.createElement('td');
+            tdCreated.className = 'tabular-nums adm-muted';
+            tdCreated.textContent = formatDateTimeFa(rm.createdAt);
+            tr.appendChild(tdCreated);
+
             const tdOnline = document.createElement('td');
             tdOnline.className = 'tabular-nums';
             const capTxt = rm.maxClients > 0 ? i18n.toPersianDigits(rm.maxClients) : 'نامحدود';
@@ -465,6 +470,25 @@
             acts.appendChild(makeBtn('دعوت', 'btn-ghost', 'icon-link', function() {
                 openInviteModal(rm.slug, rm.displayName || rm.slug);
             }));
+            acts.appendChild(makeBtn('ویرایش', 'btn-ghost', 'icon-pen', async function() {
+                let cls = (STATE.classes || []).find(function(c) { return c.slug === rm.slug; });
+                if (!cls || !STATE.allUsers || STATE.allUsers.length === 0) {
+                    await Promise.all([loadClasses(), loadAllUsers()]);
+                    cls = (STATE.classes || []).find(function(c) { return c.slug === rm.slug; });
+                }
+                if (cls) openClassModal(cls);
+                else showToast('اطلاعات کلاس یافت نشد.', 'error');
+            }));
+            if (rm.recording) {
+                acts.appendChild(makeBtn('توقف ضبط', 'btn-danger', 'icon-stop-square', async function() {
+                    if (!window.confirm('ضبط فعال این کلاس متوقف و روی دیسک ذخیره شود؟')) return;
+                    try {
+                        await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/stop-recording');
+                        showToast('ضبط متوقف و ذخیره شد.', 'success');
+                        refreshDashboard();
+                    } catch (e) { showToast(e.message, 'error'); }
+                }));
+            }
             acts.appendChild(makeBtn(rm.locked ? 'باز کردن' : 'قفل', 'btn-ghost', rm.locked ? 'icon-unlock' : 'icon-lock', async function() {
                 try {
                     await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/lock', { locked: !rm.locked });
@@ -473,7 +497,10 @@
                 } catch (e) { showToast(e.message, 'error'); }
             }));
             acts.appendChild(makeBtn('تخلیه/بستن', 'btn-danger', 'icon-power', async function() {
-                if (!window.confirm('کلاس قفل و تمام کاربران غیر‌اپراتور خارج شوند؟')) return;
+                const msg = rm.recording
+                    ? 'ضبط فعال متوقف و ذخیره می‌شود، کلاس قفل و کاربران غیر‌اپراتور خارج شوند؟'
+                    : 'کلاس قفل و تمام کاربران غیر‌اپراتور خارج شوند؟';
+                if (!window.confirm(msg)) return;
                 try {
                     await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/close', { includeOps: false });
                     showToast('کلاس قفل و تخلیه شد.', 'success');
@@ -527,6 +554,11 @@
             tdSlug.className = 'adm-mono';
             tdSlug.textContent = cls.slug;
             tr.appendChild(tdSlug);
+
+            const tdCreated = document.createElement('td');
+            tdCreated.className = 'tabular-nums adm-muted';
+            tdCreated.textContent = formatDateTimeFa(cls.createdAt);
+            tr.appendChild(tdCreated);
 
             const tdMode = document.createElement('td');
             const meta = ACCESS_LABELS[cls.accessMode] || ACCESS_LABELS.open;
@@ -611,7 +643,7 @@
         $('cls-max').value = cls ? String(cls.maxClients || 0) : '100';
         $('cls-recording').checked = cls ? !!cls.allowRecording : true;
         $('cls-guest-chat').checked = cls ? !!cls.guestChat : true;
-        $('cls-public').checked = cls ? !!cls.public : true;
+        $('cls-public').checked = cls ? !!cls.public : false;
         $('cls-guest-pw').value = '';
 
         const mode = cls ? cls.accessMode : 'open';
@@ -1089,6 +1121,8 @@
             $('set-global-max').value = String(typeof s.globalMaxClients === 'number' ? s.globalMaxClients : 0);
             $('set-pub-limit').value = String(s.safePublisherLimit || 4);
             $('set-base-url').value = s.publicBaseURL || '';
+            if ($('set-max-per-ip')) $('set-max-per-ip').value = String(typeof s.maxConnsPerIP === 'number' ? s.maxConnsPerIP : 4);
+            if ($('set-show-public')) $('set-show-public').checked = !!s.showPublicRooms;
             const b = s.branding || {};
             if ($('brand-name')) $('brand-name').value = b.brandName || 'فَست‌روم';
             if ($('brand-home-title')) $('brand-home-title').value = b.homeTitle || 'فَست‌روم';
@@ -1161,8 +1195,8 @@
             renderClassMembersPicker($('cls-member-search').value);
         });
         const ROOM_PRESETS = {
-            class: { max: 100, access: 'open', chat: true, recording: true, pub: true },
-            webinar: { max: 500, access: 'open', chat: false, recording: true, pub: true },
+            class: { max: 100, access: 'open', chat: true, recording: true, pub: false },
+            webinar: { max: 500, access: 'open', chat: false, recording: true, pub: false },
             meeting: { max: 20, access: 'private', chat: true, recording: false, pub: false },
         };
         document.querySelectorAll('[data-room-preset]').forEach(function(btn) {
@@ -1227,6 +1261,26 @@
         $('users-role-filter').addEventListener('change', loadUsers);
         $('users-class-filter').addEventListener('change', loadUsers);
 
+        if ($('auth-forgot-btn')) {
+            $('auth-forgot-btn').addEventListener('click', function() {
+                const h = $('auth-forgot-hint');
+                if (h) h.classList.toggle('invisible');
+            });
+        }
+        if ($('usr-gen-pw-btn')) {
+            $('usr-gen-pw-btn').addEventListener('click', function() {
+                const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+                const bytes = new Uint8Array(12);
+                window.crypto.getRandomValues(bytes);
+                let out = '';
+                for (let i = 0; i < bytes.length; i++)
+                    out += alphabet[bytes[i] % alphabet.length];
+                const inp = $('usr-password');
+                inp.value = out;
+                inp.type = 'text';
+                showToast('رمز تصادفی ساخته شد؛ پس از ذخیره، آن را برای کاربر ارسال کنید.', 'info');
+            });
+        }
         $('new-user-btn').addEventListener('click', function() { openUserModal(null); });
         $('user-modal-close').addEventListener('click', function() { $('user-modal').classList.add('invisible'); });
         $('user-modal-cancel').addEventListener('click', function() { $('user-modal').classList.add('invisible'); });
@@ -1444,7 +1498,7 @@
                     r.active ? 'آنلاین' : 'خارج‌شده',
                 ].map(csvCell).join(','));
             });
-            const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+            const blob = new Blob(['\uFEFFsep=,\r\n' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
@@ -1453,6 +1507,58 @@
             a.click();
             document.body.removeChild(a);
             setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        }
+        function escapeHtmlCell(v) {
+            return String(v == null ? '' : v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+        function exportAttendanceXLSClient(rows) {
+            const header = ['کلاس', 'نام کاربر', 'نقش', 'زمان ورود', 'زمان خروج', 'مدت حضور (دقیقه)', 'وضعیت'];
+            let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" lang="fa" dir="rtl"><head><meta charset="utf-8"><style>table{border-collapse:collapse;direction:rtl;font-family:Vazirmatn,Tahoma,sans-serif;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right;}th{background:#0f766e;color:#ffffff;font-weight:bold;}</style></head><body><table><thead><tr>';
+            header.forEach(function(h) { html += '<th>' + escapeHtmlCell(h) + '</th>'; });
+            html += '</tr></thead><tbody>';
+            (rows || []).forEach(function(r) {
+                const roleLabel = (ROLE_LABELS[r.role] || {}).text || r.role || '';
+                const mins = Math.round(((r.durationSec || 0) / 60) * 10) / 10;
+                const cells = [
+                    r.group,
+                    r.username,
+                    roleLabel,
+                    formatDateTimeFa(r.joinedAt),
+                    r.active ? '' : formatDateTimeFa(r.leftAt),
+                    mins,
+                    r.active ? 'آنلاین' : 'خارج‌شده',
+                ];
+                html += '<tr>';
+                cells.forEach(function(c) { html += '<td>' + escapeHtmlCell(c) + '</td>'; });
+                html += '</tr>';
+            });
+            html += '</tbody></table></body></html>';
+            const blob = new Blob(['\uFEFF' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'attendance.xls';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        }
+        if ($('att-export-xls-btn')) {
+            $('att-export-xls-btn').addEventListener('click', async function() {
+                try {
+                    const g = $('att-group-filter') ? $('att-group-filter').value : '';
+                    const q = $('att-search') ? $('att-search').value.trim() : '';
+                    const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+                    STATE.attendanceRows = rows;
+                    exportAttendanceXLSClient(rows);
+                } catch (err) {
+                    if (err.status !== 401) showToast(err.message, 'error');
+                }
+            });
         }
         $('att-export-btn').addEventListener('click', async function(ev) {
             ev.preventDefault();
@@ -1537,10 +1643,18 @@
                     showToast('حد هشدار استریم‌های هم‌زمان نامعتبر است (حداقل ۱).', 'error');
                     return;
                 }
+                const ipRaw = $('set-max-per-ip') ? $('set-max-per-ip').value.trim() : '4';
+                const parsedIP = parseInt(ipRaw, 10);
+                if (ipRaw === '' || isNaN(parsedIP) || parsedIP < 0 || parsedIP > 1000) {
+                    showToast('سقف اتصال برای هر IP نامعتبر است.', 'error');
+                    return;
+                }
                 const saved = await api('PUT', '/admin/api/settings', {
                     globalMaxClients: parsedMax,
                     safePublisherLimit: parsedPub,
                     publicBaseURL: $('set-base-url').value.trim(),
+                    maxConnsPerIP: parsedIP,
+                    showPublicRooms: !!($('set-show-public') && $('set-show-public').checked),
                     branding: {
                         brandName: $('brand-name').value.trim(),
                         homeTitle: $('brand-home-title').value.trim(),

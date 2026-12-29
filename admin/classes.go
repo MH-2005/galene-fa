@@ -33,6 +33,7 @@ type ClassDTO struct {
 	Recording        bool              `json:"recording"`
 	Locked           bool              `json:"locked"`
 	JoinURL          string            `json:"joinUrl"`
+	CreatedAt        time.Time         `json:"createdAt"`
 }
 
 type classWriteReq struct {
@@ -232,7 +233,9 @@ func (m *Manager) ListClasses(r *http.Request) ([]ClassDTO, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, buildClassDTO(slug, raw, m.users, base))
+		dto := buildClassDTO(slug, raw, m.users, base)
+		dto.CreatedAt = m.classCreatedAtLocked(slug)
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -394,9 +397,13 @@ func (m *Manager) SaveClass(slug string, req classWriteReq, createOnly bool, r *
 	err := m.upsertClassLocked(slug, req, createOnly)
 	var dto ClassDTO
 	if err == nil {
+		if createOnly {
+			m.recordClassCreatedLocked(slug, time.Now())
+		}
 		raw, rErr := m.readRawGroupLocked(slug)
 		if rErr == nil {
 			dto = buildClassDTO(slug, raw, m.users, m.baseURLLocked(r))
+			dto.CreatedAt = m.classCreatedAtLocked(slug)
 		}
 	}
 	m.mu.Unlock()
@@ -469,7 +476,9 @@ func (m *Manager) DuplicateClass(srcSlug, dstSlug string, includeMembers bool, r
 			return ClassDTO{}, err
 		}
 	}
+	m.recordClassCreatedLocked(dstSlug, time.Now())
 	dto := buildClassDTO(dstSlug, clone, m.users, m.baseURLLocked(r))
+	dto.CreatedAt = m.classCreatedAtLocked(dstSlug)
 	m.mu.Unlock()
 
 	_, _ = group.Add(dstSlug, nil)
@@ -482,18 +491,28 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 		return err
 	}
 	if g := group.Get(slug); g != nil {
+		humans := g.HumanClientCount()
+		if humans > 0 && !force {
+			return errors.New("در حال حاضر کاربرانی داخل این کلاس حضور دارند")
+		}
 		if g.ClientCount() > 0 {
-			if !force {
-				return errors.New("در حال حاضر کاربرانی داخل این کلاس حضور دارند")
-			}
 			g.SetLocked(true, "این کلاس توسط مدیر حذف شد")
-			// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick
+			// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick.
+			// Stop human clients first, then RECORDING so WebM headers/trailers finalize cleanly.
+			var sysClients []group.Client
 			for _, c := range g.GetClients(nil) {
+				if slices.Contains(c.Permissions(), "system") {
+					sysClients = append(sysClients, c)
+					continue
+				}
 				_ = c.Kick("", nil, "این کلاس توسط مدیر حذف شد")
 			}
-			deadline := time.Now().Add(500 * time.Millisecond)
+			for _, sc := range sysClients {
+				_ = sc.Kick("", nil, "توقف ضبط برای حذف کلاس")
+			}
+			deadline := time.Now().Add(3 * time.Second)
 			for g.ClientCount() > 0 && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
+				time.Sleep(15 * time.Millisecond)
 			}
 		}
 	}
@@ -534,8 +553,45 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 		}
 		return err
 	}
+	m.deleteClassMetaLocked(slug)
 	group.Delete(slug)
 	m.mu.Unlock()
+	return nil
+}
+
+// StopClassRecording explicitly stops the server-side RECORDING client and waits
+// briefly for the WebM writer to flush cleanly to disk.
+func (m *Manager) StopClassRecording(slug string) error {
+	if err := ValidateSlug(slug); err != nil {
+		return err
+	}
+	g := group.Get(slug)
+	if g == nil {
+		return nil
+	}
+	var stopped bool
+	for _, c := range g.GetClients(nil) {
+		if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+			_ = c.Kick("", nil, "توقف ضبط توسط مدیر")
+			stopped = true
+		}
+	}
+	if stopped {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			still := false
+			for _, c := range g.GetClients(nil) {
+				if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+					still = true
+					break
+				}
+			}
+			if !still {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
 	return nil
 }
 
@@ -574,15 +630,39 @@ func (m *Manager) CloseClass(slug string, includeOps bool, message string) error
 	}
 	g.SetLocked(true, message)
 	// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick
+	var sysClients []group.Client
 	for _, c := range g.GetClients(nil) {
 		perms := c.Permissions()
 		if slices.Contains(perms, "system") {
+			if c.Username() == "RECORDING" {
+				sysClients = append(sysClients, c)
+			}
 			continue
 		}
 		if !includeOps && slices.Contains(perms, "op") {
 			continue
 		}
 		_ = c.Kick("", nil, message)
+	}
+	// Stop active recording when ending the session so files finalize and do not keep recording an empty room.
+	if includeOps || g.HumanClientCount() == 0 {
+		for _, sc := range sysClients {
+			_ = sc.Kick("", nil, "توقف ضبط با اتمام جلسه")
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			still := false
+			for _, c := range g.GetClients(nil) {
+				if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+					still = true
+					break
+				}
+			}
+			if !still {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
 	}
 	return nil
 }
