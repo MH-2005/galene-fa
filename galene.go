@@ -153,6 +153,7 @@ func main() {
 		log.Fatalf("Admin init: %v", err)
 	}
 	adminMgr.SetRecordingsDir(diskwriter.Directory)
+	diskwriter.OnFileClosed = adminMgr.HandleRecordingClosed
 	defer adminMgr.Close()
 	webserver.AdminHandler = adminMgr.Handler()
 	webserver.BrandingHandler = adminMgr.BrandingHandler()

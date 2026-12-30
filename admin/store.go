@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,6 +100,8 @@ type Settings struct {
 	ShowPublicRooms        bool     `json:"showPublicRooms"`
 	MaxConnsPerIP          int      `json:"maxConnsPerIP"`
 	AutoDownshiftThreshold int      `json:"autoDownshiftThreshold"`
+	AutoConvertMP4         bool     `json:"autoConvertMP4"`
+	DeleteSourceAfterMP4   bool     `json:"deleteSourceAfterMP4"`
 	Branding               Branding `json:"branding"`
 }
 
@@ -150,6 +153,14 @@ type Manager struct {
 	lastTotal uint64
 	lastIdle  uint64
 	hasCPU    bool
+
+	mp4Mu        sync.Mutex
+	mp4States    map[string]mp4JobState
+	mp4Queue     chan mp4Job
+	mp4Ctx       context.Context
+	mp4Cancel    context.CancelFunc
+	mp4Done      chan struct{}
+	mp4CloseOnce sync.Once
 }
 
 // New initializes the Admin Manager, loading data/*.json and optionally
@@ -184,6 +195,9 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		attDone:          make(chan struct{}),
 		sessions:         make(map[string]*session),
 		attempts:         make(map[string]*attemptWindow),
+		mp4States:        make(map[string]mp4JobState),
+		mp4Queue:         make(chan mp4Job, mp4QueueSize),
+		mp4Done:          make(chan struct{}),
 	}
 
 	if err := m.loadAdmin(); err != nil {
@@ -211,11 +225,18 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 	group.SetGlobalMaxClients(m.settings.GlobalMaxClients)
 	group.SetMaxConnsPerIP(m.settings.MaxConnsPerIP)
 	m.startAttendanceFlusher()
+	m.startMP4Worker()
 	return m, nil
 }
 
 // Close stops background workers and flushes pending attendance records to disk.
 func (m *Manager) Close() {
+	m.mp4CloseOnce.Do(func() {
+		if m.mp4Cancel != nil {
+			m.mp4Cancel()
+			<-m.mp4Done
+		}
+	})
 	m.attCloseOnce.Do(func() {
 		close(m.attStop)
 		<-m.attDone

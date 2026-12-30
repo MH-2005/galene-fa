@@ -89,6 +89,10 @@ func (b *bufferedFileWriteCloser) WriteAt(p []byte, off int64) (int, error) {
 
 var Directory string
 
+// OnFileClosed is invoked asynchronously after a recorded media file is
+// flushed and closed on disk.
+var OnFileClosed func(groupName, filename string)
+
 type Client struct {
 	group *group.Group
 	id    string
@@ -287,11 +291,14 @@ func (conn *diskConn) close() []*diskTrack {
 	conn.originLocal = time.Time{}
 	conn.originRemote = 0
 
+	closedFilename := conn.filename
+	hadWriter := false
 	tracks := make([]*diskTrack, 0, len(conn.tracks))
 	for _, t := range conn.tracks {
 		// Never open a new file while flushing buffered frames during close.
 		t.writeBuffered(true, false)
 		if t.writer != nil {
+			hadWriter = true
 			if err := t.writer.Close(); err != nil {
 				log.Printf("diskwriter close: %v", err)
 			}
@@ -302,6 +309,9 @@ func (conn *diskConn) close() []*diskTrack {
 	}
 	conn.file = nil
 	conn.filename = ""
+	if hadWriter && closedFilename != "" && OnFileClosed != nil {
+		go OnFileClosed(conn.client.group.Name(), closedFilename)
+	}
 	return tracks
 }
 

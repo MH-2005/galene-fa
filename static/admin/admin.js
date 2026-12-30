@@ -28,6 +28,7 @@
         attendanceRows: [],
         eventSource: null,
         pollTimer: null,
+        recPollTimer: null,
     };
 
     const ROLE_LABELS = {
@@ -302,6 +303,7 @@
             else if (tab === 'attendance') { populateClassDropdowns(); loadAttendance(); }
             else if (tab === 'recordings') { populateClassDropdowns(); loadRecordings(); }
             else if (tab === 'settings') loadSettings();
+            if (tab !== 'recordings') stopRecordingsPoll();
         }
     }
 
@@ -350,6 +352,23 @@
             clearInterval(STATE.pollTimer);
             STATE.pollTimer = null;
         }
+        stopRecordingsPoll();
+    }
+
+    function stopRecordingsPoll() {
+        if (STATE.recPollTimer !== null) {
+            clearTimeout(STATE.recPollTimer);
+            STATE.recPollTimer = null;
+        }
+    }
+
+    function scheduleRecordingsPoll() {
+        stopRecordingsPoll();
+        STATE.recPollTimer = window.setTimeout(function() {
+            STATE.recPollTimer = null;
+            if (!document.hidden && STATE.authenticated && STATE.activeTab === 'recordings')
+                loadRecordings();
+        }, 3000);
     }
 
     async function loadAll() {
@@ -1125,12 +1144,16 @@
         try {
             const sum = await api('GET', '/admin/api/recordings?group=' + encodeURIComponent(g));
             const items = (sum && sum.items) || [];
+            const mp4Available = !!(sum && sum.mp4Available);
+            if ($('rec-mp4-missing'))
+                $('rec-mp4-missing').classList.toggle('invisible', mp4Available);
             $('rec-total-files').textContent = i18n.toPersianDigits((sum && sum.totalFiles) || 0) + ' فایل';
             $('rec-total-size').textContent = formatBytesFa((sum && sum.totalBytes) || 0);
             const tbody = $('rec-tbody');
             tbody.replaceChildren();
             $('rec-empty').classList.toggle('invisible', items.length > 0);
             const frag = document.createDocumentFragment();
+            let hasActiveConvert = false;
             items.forEach(function(it) {
                 const tr = document.createElement('tr');
                 const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = it.group;
@@ -1150,6 +1173,37 @@
                 dl.appendChild(makeIcon('icon-download'));
                 const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
                 acts.appendChild(dl);
+                const isConvertible = /\.(webm|mkv)$/i.test(it.filename);
+                if (isConvertible) {
+                    if (it.mp4Status === 'queued' || it.mp4Status === 'converting') {
+                        hasActiveConvert = true;
+                        acts.appendChild(makePill(it.mp4Status === 'converting' ? 'در حال تبدیل...' : 'در صف MP4', 'is-amber'));
+                    } else if (it.mp4Status === 'done') {
+                        acts.appendChild(makePill('MP4 آماده', 'is-green'));
+                    } else {
+                        if (it.mp4Status === 'failed') {
+                            const failPill = makePill('خطای MP4', 'is-red');
+                            if (it.mp4Error) failPill.title = it.mp4Error;
+                            acts.appendChild(failPill);
+                        }
+                        const mp4Btn = makeBtn(it.mp4Status === 'failed' ? 'تلاش مجدد MP4' : 'تبدیل به MP4', 'btn-ghost', 'icon-refresh', async function() {
+                            mp4Btn.disabled = true;
+                            try {
+                                await api('POST', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename) + '/convert-mp4');
+                                showToast('فایل در صف تبدیل به MP4 قرار گرفت.', 'success');
+                                loadRecordings();
+                            } catch (e) {
+                                showToast(e.message, 'error');
+                                mp4Btn.disabled = !mp4Available;
+                            }
+                        });
+                        if (!mp4Available) {
+                            mp4Btn.disabled = true;
+                            mp4Btn.title = 'ابزار ffmpeg روی سرور نصب نیست';
+                        }
+                        acts.appendChild(mp4Btn);
+                    }
+                }
                 if (sum && sum.s3Enabled) {
                     const s3Btn = makeBtn('انتقال به S3', 'btn-ghost', 'icon-upload', async function() {
                         if (!window.confirm('فایل «' + it.filename + '» به فضای S3/MinIO آپلود شود؟')) return;
@@ -1168,19 +1222,26 @@
                     });
                     acts.appendChild(s3Btn);
                 }
-                acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
+                const delBtn = makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
                     if (!window.confirm('فایل ضبط «' + it.filename + '» حذف شود؟')) return;
                     try {
                         await api('DELETE', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename));
                         showToast('فایل ضبط حذف شد.', 'success');
                         loadRecordings();
                     } catch (e) { showToast(e.message, 'error'); }
-                }));
+                });
+                if (it.mp4Status === 'queued' || it.mp4Status === 'converting')
+                    delBtn.disabled = true;
+                acts.appendChild(delBtn);
                 c5.appendChild(acts);
                 tr.append(c1, c2, c3, c4, c5);
                 frag.appendChild(tr);
             });
             tbody.appendChild(frag);
+            if (hasActiveConvert)
+                scheduleRecordingsPoll();
+            else
+                stopRecordingsPoll();
         } catch (err) {
             if (err.status !== 401) showToast(err.message, 'error');
         }
@@ -1256,6 +1317,8 @@
             if ($('set-max-per-ip')) $('set-max-per-ip').value = String(typeof s.maxConnsPerIP === 'number' ? s.maxConnsPerIP : 4);
             if ($('set-auto-downshift')) $('set-auto-downshift').value = String(typeof s.autoDownshiftThreshold === 'number' ? s.autoDownshiftThreshold : 50);
             if ($('set-show-public')) $('set-show-public').checked = !!s.showPublicRooms;
+            if ($('set-auto-convert-mp4')) $('set-auto-convert-mp4').checked = !!s.autoConvertMP4;
+            if ($('set-delete-after-mp4')) $('set-delete-after-mp4').checked = !!s.deleteSourceAfterMP4;
             const b = s.branding || {};
             if ($('brand-name')) $('brand-name').value = b.brandName || 'فَست‌روم';
             if ($('brand-home-title')) $('brand-home-title').value = b.homeTitle || 'فَست‌روم';
@@ -1818,6 +1881,8 @@
                     maxConnsPerIP: parsedIP,
                     autoDownshiftThreshold: parsedDS,
                     showPublicRooms: !!($('set-show-public') && $('set-show-public').checked),
+                    autoConvertMP4: !!($('set-auto-convert-mp4') && $('set-auto-convert-mp4').checked),
+                    deleteSourceAfterMP4: !!($('set-delete-after-mp4') && $('set-delete-after-mp4').checked),
                     branding: {
                         brandName: $('brand-name').value.trim(),
                         homeTitle: $('brand-home-title').value.trim(),

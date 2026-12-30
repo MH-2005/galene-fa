@@ -6813,9 +6813,24 @@ function startLocalRecording() {
         return;
     }
     let stream = new MediaStream(tracks);
-    let mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-        ? 'video/webm;codecs=vp8,opus'
-        : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '');
+    const hasVideo = !!primaryVideo;
+    const hasAudio = !!mixedAudioDest || tracks.some(t => t.kind === 'audio');
+    const candidates = hasVideo
+        ? (hasAudio
+            ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp8,opus']
+            : ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/webm;codecs=vp8'])
+        : ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'];
+    let mimeType = '';
+    if(typeof MediaRecorder.isTypeSupported === 'function') {
+        for(let i = 0; i < candidates.length; i++) {
+            if(MediaRecorder.isTypeSupported(candidates[i])) {
+                mimeType = candidates[i];
+                break;
+            }
+        }
+    }
+    const ext = mimeType.startsWith('video/mp4') || mimeType.startsWith('audio/mp4') ? 'mp4' : 'webm';
+    const fallbackMime = ext === 'mp4' ? (hasVideo ? 'video/mp4' : 'audio/mp4') : (hasVideo ? 'video/webm' : 'audio/webm');
     let rec;
     try {
         rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
@@ -6824,7 +6839,7 @@ function startLocalRecording() {
         displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
         return;
     }
-    const sessionName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+    const sessionName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
     let sessionChunks = [];
     let sessionOpfsDir = null;
     let sessionOpfsWritable = null;
@@ -6914,13 +6929,13 @@ function startLocalRecording() {
                 const fh = await sessionOpfsDir.getFileHandle(sessionName);
                 blob = await fh.getFile();
             } catch(e) {
-                blob = sessionChunks.length > 0 ? new Blob(sessionChunks, { type: rec.mimeType || 'video/webm' }) : null;
+                blob = sessionChunks.length > 0 ? new Blob(sessionChunks, { type: rec.mimeType || fallbackMime }) : null;
             }
             try { await sessionOpfsDir.removeEntry(sessionName); } catch(e) { /* ignore */ }
             sessionOpfsWritable = null;
             sessionOpfsDir = null;
         } else {
-            blob = new Blob(sessionChunks, { type: rec.mimeType || 'video/webm' });
+            blob = new Blob(sessionChunks, { type: rec.mimeType || fallbackMime });
         }
         sessionChunks = [];
         if(blob && blob.size > 0) {

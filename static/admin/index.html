@@ -176,6 +176,7 @@
                 <span>کلاس جدید</span>
               </button>
             </div>
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
@@ -207,6 +208,7 @@
           </div>
 
           <section class="adm-card">
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
@@ -262,6 +264,7 @@
               </select>
             </div>
 
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
@@ -394,6 +397,7 @@
                 <option value="">همه کلاس‌ها</option>
               </select>
             </div>
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
@@ -446,6 +450,14 @@
                 <label class="adm-check">
                   <input id="set-show-public" type="checkbox"/>
                   <span>نمایش فهرست اتاق‌های عمومی فعال در صفحه اصلی</span>
+                </label>
+                <label class="adm-check">
+                  <input id="set-auto-convert-mp4" type="checkbox"/>
+                  <span>تبدیل خودکار فایل‌های ضبط‌شده به MP4 پس از توقف ضبط (سازگار با ویندوز، مک و آیفون)</span>
+                </label>
+                <label class="adm-check">
+                  <input id="set-delete-after-mp4" type="checkbox"/>
+                  <span>حذف خودکار فایل اصلی WebM/MKV پس از تبدیل موفق به MP4 (صرفه‌جویی در دیسک)</span>
                 </label>
                 <hr/>
                 <h2>برندینگ اختصاصی (White-Label)</h2>
@@ -806,6 +818,6 @@
 
     <script src="/i18n-fa.js" defer></script>
     <script src="/skyroom-core.js" defer></script>
-    <script src="/admin/admin.js" defer></script>
+    <script src="/admin/admin.js?v=20261231" defer></script>
   </body>
 </html>

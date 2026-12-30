@@ -55,3 +55,21 @@ test('startLocalRecording isolates per-session OPFS state from subsequent record
     assert.doesNotMatch(onstopBody, /localRecOpfsWritable/, 'onstop must not read mutable global localRecOpfsWritable');
     assert.doesNotMatch(onstopBody, /localRecChunks/, 'onstop must not read mutable global localRecChunks');
 });
+
+test('local recording prefers universal H.264/AAC MP4 before WebM fallback', () => {
+    const js = fs.readFileSync(path.join(root, 'static/galene.js'), 'utf8');
+    assert.match(js, /video\/mp4;codecs=avc1/, 'should prefer H.264/AAC MP4 when supported');
+    assert.match(js, /audio\/mp4;codecs=mp4a\.40\.2/, 'should prefer AAC MP4 for audio-only recording');
+    assert.match(js, /const ext = mimeType\.startsWith\(['"]video\/mp4['"]\) \|\| mimeType\.startsWith\(['"]audio\/mp4['"]\) \? 'mp4' : 'webm'/,
+        'should derive download extension from selected mimeType');
+});
+
+test('admin panel exposes MP4 conversion controls and auto-convert settings', () => {
+    const html = fs.readFileSync(path.join(root, 'static/admin/index.html'), 'utf8');
+    const js = fs.readFileSync(path.join(root, 'static/admin/admin.js'), 'utf8');
+    assert.match(html, /id="set-auto-convert-mp4"/, 'missing autoConvertMP4 toggle');
+    assert.match(html, /id="set-delete-after-mp4"/, 'missing deleteSourceAfterMP4 toggle');
+    assert.match(js, /\/convert-mp4/, 'missing convert-mp4 endpoint call in admin.js');
+    assert.match(js, /autoConvertMP4/, 'admin.js must load/save autoConvertMP4');
+    assert.match(js, /deleteSourceAfterMP4/, 'admin.js must load/save deleteSourceAfterMP4');
+});

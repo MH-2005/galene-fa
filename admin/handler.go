@@ -547,6 +547,24 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, rest string) {
 	parts := strings.Split(rest, "/")
+	if len(parts) == 3 && parts[2] == "convert-mp4" {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		delSrc := m.Settings().DeleteSourceAfterMP4
+		mp4Name, err := m.EnqueueMP4Conversion(parts[0], parts[1], delSrc)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":          true,
+			"status":      "queued",
+			"mp4Filename": mp4Name,
+		})
+		return
+	}
 	if len(parts) == 3 && parts[2] == "offload" {
 		if r.Method != http.MethodPost {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
@@ -933,6 +951,8 @@ func (m *Manager) handleUserItem(w http.ResponseWriter, r *http.Request, usernam
 
 func writeDomainErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrMP4Unavailable):
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrConflict):
