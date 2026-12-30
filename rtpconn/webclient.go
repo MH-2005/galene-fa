@@ -1,6 +1,7 @@
 package rtpconn
 
 import (
+	"bytes"
 	crand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -61,22 +62,81 @@ func isWSNormalError(err error) bool {
 }
 
 type webClient struct {
-	group       *group.Group
-	addr        net.Addr
-	id          string
-	username    string
-	permissions []string
-	data        map[string]interface{}
-	requested   map[string][]string
-	done        chan struct{}
-	writeCh     chan interface{}
-	writerDone  chan struct{}
-	actions     *unbounded.Channel[any]
+	group        *group.Group
+	addr         net.Addr
+	id           string
+	username     string
+	permissions  []string
+	data         map[string]interface{}
+	requested    map[string][]string
+	done         chan struct{}
+	writeCh      chan interface{}
+	writerDone   chan struct{}
+	actions      *unbounded.Channel[any]
 
-	mu      sync.Mutex
-	down    map[string]*rtpDownConnection
-	up      map[string]*rtpUpConnection
-	upCount atomic.Int32
+	mu           sync.Mutex
+	tokenID      string
+	tokenExpires *time.Time
+	down         map[string]*rtpDownConnection
+	up           map[string]*rtpUpConnection
+	upCount      atomic.Int32
+}
+
+type activePollMeta struct {
+	id          string
+	ownerId     string
+	hideResults bool
+}
+
+var (
+	activePollsMu sync.Mutex
+	activePolls   = make(map[string]activePollMeta)
+)
+
+func setActivePoll(groupName string, meta activePollMeta) {
+	activePollsMu.Lock()
+	activePolls[groupName] = meta
+	activePollsMu.Unlock()
+}
+
+func getActivePoll(groupName string) (activePollMeta, bool) {
+	activePollsMu.Lock()
+	meta, ok := activePolls[groupName]
+	activePollsMu.Unlock()
+	return meta, ok
+}
+
+func clearActivePoll(groupName string) {
+	activePollsMu.Lock()
+	delete(activePolls, groupName)
+	activePollsMu.Unlock()
+}
+
+// TokenID returns the stateful invite token associated with this connection, if any.
+func (c *webClient) TokenID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tokenID
+}
+
+// KickExpiredTokenClients disconnects any client whose stateful invite token has expired.
+func KickExpiredTokenClients() {
+	now := time.Now()
+	group.Range(func(g *group.Group) bool {
+		for _, c := range g.GetClients(nil) {
+			wc, ok := c.(*webClient)
+			if !ok {
+				continue
+			}
+			wc.mu.Lock()
+			exp := wc.tokenExpires
+			wc.mu.Unlock()
+			if exp != nil && !exp.IsZero() && now.After(*exp) {
+				_ = wc.Kick("", nil, "اعتبار لینک دعوت شما به پایان رسید.")
+			}
+		}
+		return true
+	})
 }
 
 // UpStreamCount returns the active upstream count without locking RTP hot paths.
@@ -100,16 +160,24 @@ func (c *webClient) Username() string {
 	return c.username
 }
 
+var recordMu sync.Mutex
+
 func (c *webClient) Init(username string, perms []string) {
+	c.mu.Lock()
 	c.username = username
-	c.permissions = perms
+	c.permissions = slices.Clone(perms)
+	c.mu.Unlock()
 }
 
 func (c *webClient) Permissions() []string {
-	return c.permissions
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.permissions)
 }
 
 func (c *webClient) Data() map[string]interface{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return maps.Clone(c.data)
 }
 
@@ -134,6 +202,8 @@ type clientMessage struct {
 	Token            string                   `json:"token,omitempty"`
 	Privileged       bool                     `json:"privileged,omitempty"`
 	Permissions      []string                 `json:"permissions,omitempty"`
+	SlidesToken      string                   `json:"slidesToken,omitempty"`
+	SlidesViewToken  string                   `json:"slidesViewToken,omitempty"`
 	Status           *group.Status            `json:"status,omitempty"`
 	Data             map[string]interface{}   `json:"data,omitempty"`
 	Group            string                   `json:"group,omitempty"`
@@ -257,17 +327,12 @@ func delUpConn(c *webClient, id string, userId string, push bool) error {
 }
 
 func getDownConn(c *webClient, id string) *rtpDownConnection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.down == nil {
 		return nil
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	conn := c.down[id]
-	if conn == nil {
-		return nil
-	}
-	return conn
+	return c.down[id]
 }
 
 func getConn(c *webClient, id string) iceConnection {
@@ -1189,17 +1254,30 @@ func handleAction(c *webClient, a any) error {
 			if g != nil {
 				s := g.Status(true, nil)
 				status = &s
-				data = g.Data()
+				data = g.ResolvedData()
 			}
 		}
-		perms := append([]string(nil), c.permissions...)
+		perms := c.Permissions()
 		username := c.username
+		var slidesTok, slidesViewTok string
+		if a.group != "" {
+			slidesViewTok = group.IssueSlidesViewToken(a.group, c.id)
+			if slices.Contains(perms, "present") || slices.Contains(perms, "op") {
+				slidesTok = group.IssueSlidesToken(a.group, c.id)
+			} else {
+				group.RevokeSlidesUploadToken(c.id)
+			}
+		} else {
+			group.RevokeSlidesToken(c.id)
+		}
 		err := c.write(clientMessage{
 			Type:             "joined",
 			Kind:             a.kind,
 			Group:            a.group,
 			Username:         &username,
 			Permissions:      perms,
+			SlidesToken:      slidesTok,
+			SlidesViewToken:  slidesViewTok,
 			Status:           status,
 			Data:             data,
 			RTCConfiguration: ice.ICEConfiguration(),
@@ -1230,6 +1308,7 @@ func handleAction(c *webClient, a any) error {
 			}
 		}
 	case changePermissionsAction:
+		c.mu.Lock()
 		switch a.kind {
 		case "op":
 			addnew(&c.permissions, "op")
@@ -1249,27 +1328,39 @@ func handleAction(c *webClient, a any) error {
 		case "unshutup":
 			addnew(&c.permissions, "message")
 		default:
+			c.mu.Unlock()
 			return group.UserError("unknown permission")
 		}
+		c.mu.Unlock()
 		c.action(permissionsChangedAction{})
 	case permissionsChangedAction:
 		g := c.Group()
 		if g == nil {
 			return errors.New("Permissions changed in no group")
 		}
-		perms := append([]string(nil), c.permissions...)
+		perms := c.Permissions()
 		status := g.Status(true, nil)
 		username := c.username
+		var slidesTok string
+		slidesViewTok := group.IssueSlidesViewToken(g.Name(), c.id)
+		if slices.Contains(perms, "present") || slices.Contains(perms, "op") {
+			slidesTok = group.IssueSlidesToken(g.Name(), c.id)
+		} else {
+			group.RevokeSlidesUploadToken(c.id)
+		}
 		c.write(clientMessage{
 			Type:             "joined",
 			Kind:             "change",
 			Group:            g.Name(),
 			Username:         &username,
 			Permissions:      perms,
+			SlidesToken:      slidesTok,
+			SlidesViewToken:  slidesViewTok,
 			Status:           &status,
+			Data:             g.ResolvedData(),
 			RTCConfiguration: ice.ICEConfiguration(),
 		})
-		if !slices.Contains(c.permissions, "present") {
+		if !slices.Contains(perms, "present") {
 			up := getUpConns(c)
 			for _, u := range up {
 				err := delUpConn(
@@ -1340,11 +1431,19 @@ func leaveGroup(c *webClient) {
 		}
 	}
 
+	gName := c.group.Name()
+	gRef := c.group
 	group.DelClient(c)
+	if gRef.ClientCount() == 0 {
+		clearActivePoll(gName)
+		clearModInbox(gName)
+	}
+	c.mu.Lock()
 	c.permissions = nil
 	c.data = nil
 	c.requested = make(map[string][]string)
 	c.group = nil
+	c.mu.Unlock()
 }
 
 func closeDownConn(c *webClient, id string, message string) error {
@@ -1421,7 +1520,21 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				"cannot join multiple groups",
 			)
 		}
-		c.data = m.Data
+		c.mu.Lock()
+		c.data = maps.Clone(m.Data)
+		if m.Token != "" {
+			c.tokenID = m.Token
+			if st, _, terr := token.Get(m.Token); terr == nil && st != nil && st.Expires != nil {
+				tCopy := *st.Expires
+				c.tokenExpires = &tCopy
+			} else {
+				c.tokenExpires = nil
+			}
+		} else {
+			c.tokenID = ""
+			c.tokenExpires = nil
+		}
+		c.mu.Unlock()
 		g, err := group.AddClient(m.Group, c,
 			group.ClientCredentials{
 				Username: m.Username,
@@ -1430,6 +1543,10 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			},
 		)
 		if err != nil {
+			c.mu.Lock()
+			c.tokenID = ""
+			c.tokenExpires = nil
+			c.mu.Unlock()
 			var e, s string
 			var autherr *group.NotAuthorisedError
 			if errors.Is(err, group.ErrUsernameRequired) {
@@ -1460,10 +1577,17 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				Value:    s,
 			})
 		}
+		c.group = g
 		if redirect := g.Description().Redirect; redirect != "" {
 			// We normally redirect at the HTTP level, but the group
 			// description could have been edited in the meantime.
 			username := c.username
+			group.DelClient(c)
+			c.mu.Lock()
+			c.tokenID = ""
+			c.tokenExpires = nil
+			c.mu.Unlock()
+			c.group = nil
 			return c.write(clientMessage{
 				Type:     "joined",
 				Kind:     "redirect",
@@ -1472,7 +1596,6 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				Value:    redirect,
 			})
 		}
-		c.group = g
 	case "request":
 		requested, err := parseRequested(m.Request)
 		if err != nil {
@@ -1482,7 +1605,8 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 	case "requestStream":
 		down := getDownConn(c, m.Id)
 		if down == nil {
-			return ErrUnknownId
+			// Stream may have closed while the client request was in flight; do not kill the WebSocket.
+			return nil
 		}
 		requested, err := toStringArray(m.Request)
 		if err != nil {
@@ -1493,7 +1617,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		if m.Id == "" {
 			return errEmptyId
 		}
-		if !slices.Contains(c.permissions, "present") {
+		if !slices.Contains(c.Permissions(), "present") {
 			if m.Replace != "" {
 				delUpConn(c, m.Replace, c.id, true)
 			}
@@ -1502,6 +1626,25 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				Id:   m.Id,
 			})
 			return c.error(group.UserError("not authorised"))
+		}
+		if m.Replace == "" && (m.Label == "camera" || m.Label == "screenshare") {
+			maxAllowed := 1
+			if m.Label == "screenshare" {
+				// Allow up to 2 screenshare tracks (desktop share + whiteboard video capture)
+				maxAllowed = 2
+			}
+			existing := 0
+			c.mu.Lock()
+			for _, u := range c.up {
+				if u != nil && u.label == m.Label {
+					existing++
+				}
+			}
+			c.mu.Unlock()
+			if existing >= maxAllowed {
+				c.write(clientMessage{Type: "abort", Id: m.Id})
+				return c.error(group.UserError("حداکثر تعداد استریم مجاز از این نوع فعال است."))
+			}
 		}
 		err := gotOffer(c, m.Id, m.Label, m.SDP, m.Replace)
 		if err != nil {
@@ -1580,16 +1723,214 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			return c.error(group.UserError("join a group first"))
 		}
 
+		perms := c.Permissions()
 		required := "message"
 		if m.Type == "chat" && m.Kind == "caption" {
 			required = "caption"
 		}
-		if !slices.Contains(c.permissions, required) {
+		if !slices.Contains(perms, required) {
 			return c.error(group.UserError("not authorised"))
 		}
-		if m.Type == "chat" && m.Kind != "caption" && !slices.Contains(c.permissions, "op") {
-			if locked, _ := g.Data()["chatLocked"].(bool); locked {
-				return c.error(group.UserError("chat is locked"))
+		if m.Type == "usermessage" {
+			switch m.Kind {
+			case "modmsg":
+				if !slices.Contains(perms, "op") && !g.AllowPrivateToOps() {
+					return c.error(group.UserError("ارسال پیام خصوصی به مدیران در این کلاس غیرفعال است."))
+				}
+				vm, ok := m.Value.(map[string]any)
+				if !ok {
+					return c.error(group.UserError("قالب پیام خصوصی نامعتبر است."))
+				}
+				rawText, _ := vm["text"].(string)
+				text := strings.TrimSpace(rawText)
+				if text == "" {
+					return nil
+				}
+				if len([]rune(text)) > maxModMsgRunes {
+					return c.error(group.UserError("متن پیام خصوصی بیش از حد طولانی است."))
+				}
+				ops := g.GetOps()
+				if len(ops) == 0 {
+					return c.error(group.UserError("در حال حاضر مدیری در کلاس آنلاین نیست. پیام شما ارسال نشد."))
+				}
+				buf := make([]byte, 8)
+				_, _ = crand.Read(buf)
+				msgID := base64.RawURLEncoding.EncodeToString(buf)
+				nowStr := time.Now().Format(time.RFC3339)
+				opIDs := make([]string, 0, len(ops))
+				for _, oc := range ops {
+					opIDs = append(opIDs, oc.Id())
+				}
+				senderName := c.username
+				rec := modMessageRecord{
+					ID:         msgID,
+					ThreadID:   c.id,
+					SenderID:   c.id,
+					SenderName: senderName,
+					IsOp:       slices.Contains(perms, "op"),
+					Text:       text,
+					Time:       nowStr,
+				}
+				appendModMessage(g.Name(), c.id, verifiedOwnerKey(c), rec, opIDs)
+				out := clientMessage{
+					Type:       "usermessage",
+					Id:         msgID,
+					Source:     c.id,
+					Username:   &senderName,
+					Privileged: rec.IsOp,
+					Time:       nowStr,
+					Kind:       "modmsg",
+					Value:      rec,
+				}
+				// Deliver ONLY to online operators (op) and echo back to sender; never broadcast!
+				seen := make(map[string]bool, len(ops)+1)
+				for _, oc := range ops {
+					if owc, ok := oc.(*webClient); ok && !seen[owc.id] {
+						seen[owc.id] = true
+						owc.write(out)
+					}
+				}
+				if !seen[c.id] {
+					c.write(out)
+				}
+				return nil
+
+			case "modreply":
+				if !slices.Contains(perms, "op") {
+					return c.error(group.UserError("فقط مدیران کلاس می‌توانند به صندوق پیام پاسخ دهند."))
+				}
+				vm, ok := m.Value.(map[string]any)
+				if !ok {
+					return c.error(group.UserError("قالب پاسخ مدیر نامعتبر است."))
+				}
+				threadID := strings.TrimSpace(m.Dest)
+				if threadID == "" {
+					if tv, ok := vm["threadId"].(string); ok {
+						threadID = strings.TrimSpace(tv)
+					}
+				}
+				rawText, _ := vm["text"].(string)
+				text := strings.TrimSpace(rawText)
+				if threadID == "" || text == "" {
+					return nil
+				}
+				if len([]rune(text)) > maxModMsgRunes {
+					return c.error(group.UserError("متن پاسخ بیش از حد طولانی است."))
+				}
+				target := g.GetClient(threadID)
+				if target == nil {
+					return c.error(group.UserError("کاربر مورد نظر در کلاس حضور ندارد."))
+				}
+				ops := g.GetOps()
+				opIDs := make([]string, 0, len(ops))
+				for _, oc := range ops {
+					opIDs = append(opIDs, oc.Id())
+				}
+				buf := make([]byte, 8)
+				_, _ = crand.Read(buf)
+				msgID := base64.RawURLEncoding.EncodeToString(buf)
+				nowStr := time.Now().Format(time.RFC3339)
+				responder := c.username
+				rec := modMessageRecord{
+					ID:            msgID,
+					ThreadID:      threadID,
+					SenderID:      c.id,
+					SenderName:    responder,
+					ResponderName: responder,
+					IsOp:          true,
+					Text:          text,
+					Time:          nowStr,
+				}
+				appendModMessage(g.Name(), threadID, "", rec, opIDs)
+				out := clientMessage{
+					Type:       "usermessage",
+					Id:         msgID,
+					Source:     c.id,
+					Dest:       threadID,
+					Username:   &responder,
+					Privileged: true,
+					Time:       nowStr,
+					Kind:       "modreply",
+					Value:      rec,
+				}
+				// Deliver ONLY to target attendee and online operators (shared moderator thread)
+				seen := make(map[string]bool, len(ops)+1)
+				if twc, ok := target.(*webClient); ok {
+					seen[twc.id] = true
+					twc.write(out)
+				}
+				for _, oc := range ops {
+					if owc, ok := oc.(*webClient); ok && !seen[owc.id] {
+						seen[owc.id] = true
+						owc.write(out)
+					}
+				}
+				return nil
+
+			case "wbvec", "poll", "qa-answer":
+				if !slices.Contains(perms, "present") && !slices.Contains(perms, "op") {
+					return c.error(group.UserError("not authorised"))
+				}
+				if m.Kind == "poll" {
+					if pm, ok := m.Value.(map[string]any); ok {
+						action, _ := pm["action"].(string)
+						pid, _ := pm["id"].(string)
+						switch action {
+						case "close":
+							clearActivePoll(g.Name())
+						case "reveal":
+							if cur, exists := getActivePoll(g.Name()); exists && (pid == "" || cur.id == pid) {
+								cur.hideResults = false
+								setActivePoll(g.Name(), cur)
+							}
+						default:
+							if pid != "" {
+								hr, _ := pm["hideResults"].(bool)
+								setActivePoll(g.Name(), activePollMeta{
+									id:          pid,
+									ownerId:     c.id,
+									hideResults: hr,
+								})
+							}
+						}
+					}
+				}
+			case "qa-clear":
+				if !slices.Contains(perms, "op") {
+					return c.error(group.UserError("not authorised"))
+				}
+			case "qa", "qa-vote":
+				if !slices.Contains(perms, "op") {
+					if locked, _ := g.Data()["qaLocked"].(bool); locked {
+						return c.error(group.UserError("بخش پرسش و پاسخ توسط اپراتور بسته شده است."))
+					}
+				}
+			case "reaction":
+				if !slices.Contains(perms, "op") {
+					if locked, _ := g.Data()["reactionsLocked"].(bool); locked {
+						return c.error(group.UserError("ارسال واکنش توسط اپراتور غیرفعال شده است."))
+					}
+				}
+			}
+		}
+		if m.Type == "chat" && m.Kind != "caption" {
+			if sv, ok := m.Value.(string); ok && strings.TrimSpace(sv) == "" {
+				return nil
+			}
+			if !slices.Contains(perms, "op") {
+				mode := g.EffectiveChatMode()
+				switch mode {
+				case "closed":
+					return c.error(group.UserError("chat is locked"))
+				case "mods-only":
+					if m.Dest == "" {
+						return c.error(group.UserError("در حالت «فقط پیام به مدیران»، امکان ارسال پیام عمومی وجود ندارد."))
+					}
+					target := g.GetClient(m.Dest)
+					if target == nil || !slices.Contains(target.Permissions(), "op") {
+						return c.error(group.UserError("در حالت «فقط پیام به مدیران»، فقط ارسال پیام به مدیران مجاز است."))
+					}
+				}
 			}
 		}
 
@@ -1615,7 +1956,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			Source:     m.Source,
 			Dest:       m.Dest,
 			Username:   m.Username,
-			Privileged: slices.Contains(c.permissions, "op"),
+			Privileged: slices.Contains(perms, "op"),
 			Time:       now.Format(time.RFC3339),
 			Kind:       m.Kind,
 			NoEcho:     m.NoEcho,
@@ -1626,7 +1967,24 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			if m.NoEcho {
 				except = c
 			}
-			err := broadcast(g.GetClients(except), mm)
+			targets := g.GetClients(except)
+			if m.Type == "usermessage" && m.Kind == "poll-vote" {
+				if meta, ok := getActivePoll(g.Name()); ok && meta.hideResults {
+					vm, _ := m.Value.(map[string]any)
+					vpid, _ := vm["pollId"].(string)
+					if vpid == meta.id {
+						filtered := make([]group.Client, 0, len(targets))
+						for _, tc := range targets {
+							tp := tc.Permissions()
+							if slices.Contains(tp, "op") || slices.Contains(tp, "present") || tc.Id() == meta.ownerId {
+								filtered = append(filtered, tc)
+							}
+						}
+						targets = filtered
+					}
+				}
+			}
+			err := broadcast(targets, mm)
 			if err != nil {
 				log.Printf("broadcast(chat): %v", err)
 			}
@@ -1691,17 +2049,19 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			}
 			g.SetLocked(m.Kind == "lock", message)
 		case "record":
-			if !slices.Contains(c.permissions, "record") {
+			if !slices.Contains(c.Permissions(), "record") {
 				return c.error(group.UserError("not authorised"))
 			}
+			recordMu.Lock()
 			for _, cc := range g.GetClients(c) {
-				_, ok := cc.(*diskwriter.Client)
-				if ok {
+				if _, ok := cc.(*diskwriter.Client); ok {
+					recordMu.Unlock()
 					return c.error(group.UserError("already recording"))
 				}
 			}
 			disk, err := diskwriter.New(g)
 			if err != nil {
+				recordMu.Unlock()
 				return c.error(err)
 			}
 			_, err = group.AddClient(g.Name(), disk,
@@ -1709,13 +2069,14 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 					System: true,
 				},
 			)
+			recordMu.Unlock()
 			if err != nil {
 				disk.Close()
 				return c.error(err)
 			}
 			requestConns(disk, c.group, "")
 		case "unrecord":
-			if !slices.Contains(c.permissions, "record") {
+			if !slices.Contains(c.Permissions(), "record") {
 				return c.error(group.UserError("not authorised"))
 			}
 			for _, cc := range g.GetClients(c) {
@@ -1852,6 +2213,9 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			if err != nil {
 				return terror("error", err.Error())
 			}
+			if old.Group != c.group.Name() {
+				return terror("not-authorised", "not authorised")
+			}
 			t := old.Clone()
 			if tok.Expires != nil {
 				t.Expires = tok.Expires
@@ -1974,6 +2338,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 					"Bad value in setdata",
 				))
 			}
+			c.mu.Lock()
 			if c.data == nil {
 				c.data = make(map[string]interface{})
 			}
@@ -1986,8 +2351,9 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			}
 			id := c.Id()
 			user := c.Username()
-			perms := c.Permissions()
-			data = c.Data()
+			perms := slices.Clone(c.permissions)
+			data = maps.Clone(c.data)
+			c.mu.Unlock()
 			go func(clients []group.Client) {
 				for _, cc := range clients {
 					cc.PushClient(
@@ -2174,7 +2540,7 @@ func clientWriter(conn *websocket.Conn, ch <-chan interface{}, done chan<- struc
 }
 
 func (c *webClient) Warn(oponly bool, message string) error {
-	if oponly && !slices.Contains(c.permissions, "op") {
+	if oponly && !slices.Contains(c.Permissions(), "op") {
 		return nil
 	}
 
@@ -2202,8 +2568,32 @@ func (c *webClient) write(m clientMessage) error {
 	}
 }
 
+var broadcastBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func marshalBroadcastMessage(m clientMessage) ([]byte, error) {
+	buf := broadcastBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer broadcastBufPool.Put(buf)
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
+		return nil, err
+	}
+	raw := buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out, nil
+}
+
 func broadcast(cs []group.Client, m clientMessage) error {
-	b, err := json.Marshal(m)
+	b, err := marshalBroadcastMessage(m)
 	if err != nil {
 		return err
 	}
@@ -2215,6 +2605,15 @@ func broadcast(cs []group.Client, m clientMessage) error {
 		select {
 		case cc.writeCh <- b:
 		case <-cc.writerDone:
+		default:
+			t := time.NewTimer(250 * time.Millisecond)
+			select {
+			case cc.writeCh <- b:
+			case <-cc.writerDone:
+			case <-t.C:
+				log.Printf("broadcast: dropping stalled client %s", cc.id)
+			}
+			t.Stop()
 		}
 	}
 	return nil

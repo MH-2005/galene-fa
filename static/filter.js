@@ -66,6 +66,8 @@ function Filter(stream, definition) {
     this.captureStream = this.canvas.captureStream(0);
     /** @type {boolean} */
     this.busy = false;
+    /** @type {boolean} */
+    this.stopped = false;
 }
 
 Filter.prototype.start = async function() {
@@ -84,11 +86,19 @@ Filter.prototype.start = async function() {
         if(t.kind !== 'video')
             this.outputStream.addTrack(t);
     });
+    this.stopped = false;
     this.video.srcObject = this.inputStream;
     this.video.muted = true;
     this.video.play();
     if(this.definition.init)
         await this.definition.init.call(this);
+    if(this.stopped) {
+        this.captureStream.getTracks().forEach(t => t.stop());
+        this.video.srcObject = null;
+        if(this.definition.cleanup)
+            await this.definition.cleanup.call(this);
+        return;
+    }
     this.timer = setInterval(() => this.draw(), 1000 / this.frameRate);
 }
 
@@ -130,6 +140,8 @@ Filter.prototype.draw = async function() {
         } catch(e) {
             console.error(e);
         }
+        if(this.stopped)
+            return;
         if(ok && !this.fixedFramerate) {
             /** @ts-ignore */
             this.captureStream.getTracks()[0].requestFrame();
@@ -141,11 +153,13 @@ Filter.prototype.draw = async function() {
 };
 
 Filter.prototype.stop = async function() {
-    if(!this.timer)
-        return;
-    this.captureStream.getTracks()[0].stop();
-    clearInterval(this.timer);
-    this.timer = null;
+    this.stopped = true;
+    this.captureStream.getTracks().forEach(t => t.stop());
+    this.video.srcObject = null;
+    if(this.timer) {
+        clearInterval(this.timer);
+        this.timer = null;
+    }
     if(this.definition.cleanup)
         await this.definition.cleanup.call(this);
 };
@@ -264,117 +278,6 @@ let filters = {
             ctx.scale(-1, -1);
             ctx.drawImage(src, -src.videoWidth, -src.videoHeight);
             ctx.resetTransform();
-            return true;
-        },
-    },
-    'background-blur': {
-        description: 'Background blur',
-        predicate: async function() {
-            let r = await fetch('/third-party/tasks-vision/vision_bundle.mjs', {
-                method: 'HEAD',
-            });
-            if(!r.ok) {
-                if(r.status !== 404)
-                    console.warn(
-                        `Fetch vision_bundle.mjs: ${r.status} ${r.statusText}`,
-                    );
-                return false;
-            }
-            return true;
-        },
-        init: async function() {
-            if(!(this instanceof Filter))
-                throw new Error('Bad type for this');
-            if(this.userdata.worker)
-                throw new Error("Worker already running (this shouldn't happen)")
-            this.userdata.worker = new Worker('/background-blur-worker.js');
-            await workerSendReceive(this.userdata.worker, {
-                model: '/third-party/tasks-vision/models/selfie_segmenter.tflite',
-            });
-        },
-        cleanup: async function() {
-            if(this.userdata.worker.onmessage) {
-                this.userdata.worker.onmessage(null);
-            }
-            this.userdata.worker.terminate();
-            this.userdata.worker = null;
-        },
-        draw: async function(src, ctx) {
-            let bitmap = await createImageBitmap(src);
-            try {
-                let result = await workerSendReceive(this.userdata.worker, {
-                    bitmap: bitmap,
-                    timestamp: performance.now(),
-                }, [bitmap]);
-
-                if(!result)
-                    return false;
-
-                let mask = result.mask;
-                bitmap = result.bitmap;
-
-                if(ctx.canvas.width !== src.videoWidth ||
-                   ctx.canvas.height !== src.videoHeight) {
-                    ctx.canvas.width = src.videoWidth;
-                    ctx.canvas.height = src.videoHeight;
-                }
-
-                // set the alpha mask, background is opaque
-                ctx.globalCompositeOperation = 'copy';
-                ctx.drawImage(mask, 0, 0);
-
-                // rather than blurring the original image, we first mask
-                // the background then blur, this avoids a halo effect
-                ctx.globalCompositeOperation = 'source-in';
-                ctx.drawImage(result.bitmap, 0, 0);
-		if('filter' in ctx) {
-                    ctx.globalCompositeOperation = 'copy';
-                    ctx.filter = `blur(${src.videoWidth / 48}px)`;
-                    ctx.drawImage(ctx.canvas, 0, 0);
-                    ctx.filter = 'none';
-		} else {
-		    // Safari bug 198416, context.filter is not supported.
-
-                    // Work around typescript inferring ctx as none
-                    ctx = /**@type{CanvasRenderingContext2D}*/(ctx);
-
-		    let scale = 24;
-		    let swidth = src.videoWidth / scale;
-		    let sheight = src.videoHeight / scale;
-		    if(!('canvas' in this.userdata))
-			this.userdata.canvas = document.createElement('canvas');
-                    /** @type {HTMLCanvasElement} */
-		    let c2 = this.userdata.canvas;
-		    if(c2.width !== swidth)
-			c2.width = swidth;
-		    if(c2.height !== sheight)
-			c2.height = sheight;
-		    let ctx2 = c2.getContext('2d');
-		    // scale down the background
-		    ctx2.globalCompositeOperation = 'copy';
-		    ctx2.drawImage(ctx.canvas,
-				   0, 0, src.videoWidth, src.videoHeight,
-				   0, 0, swidth, sheight,
-				  );
-		    // scale back up, composite atop the original background
-		    ctx.globalCompositeOperation = 'source-atop';
-		    ctx.drawImage(ctx2.canvas,
-				  0, 0,
-				  src.videoWidth / scale,
-				  src.videoHeight / scale,
-				  0, 0, src.videoWidth, src.videoHeight,
-				 );
-		}
-
-		// now draw the foreground
-                ctx.globalCompositeOperation = 'destination-atop';
-                ctx.drawImage(result.bitmap, 0, 0);
-                ctx.globalCompositeOperation = 'source-over';
-
-                mask.close();
-            } finally {
-                bitmap.close();
-            }
             return true;
         },
     },

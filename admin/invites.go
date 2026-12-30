@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -98,10 +99,21 @@ func (m *Manager) CreateInvite(req inviteCreateReq, r *http.Request) (InviteDTO,
 		return InviteDTO{}, errors.New("مدت اعتبار لینک دعوت نمی‌تواند بیشتر از ۷۲۰ ساعت (۳۰ روز) باشد")
 	}
 
+	desc, err := group.GetDescription(slug)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return InviteDTO{}, ErrNotFound
+		}
+		return InviteDTO{}, err
+	}
+
 	var usernamePtr *string
 	if u := strings.TrimSpace(req.Username); u != "" {
 		if err := ValidateUsername(u); err != nil {
 			return InviteDTO{}, err
+		}
+		if _, exists := desc.Users[u]; exists {
+			return InviteDTO{}, errors.New("این نام کاربری در کلاس وجود دارد")
 		}
 		if g := group.Get(slug); g != nil && g.UserExists(u) {
 			return InviteDTO{}, errors.New("این نام کاربری در کلاس وجود دارد")
@@ -124,7 +136,6 @@ func (m *Manager) CreateInvite(req inviteCreateReq, r *http.Request) (InviteDTO,
 	m.mu.RUnlock()
 
 	perms := mustPermissions(role)
-	desc, _ := group.GetDescription(slug)
 	st := &token.Stateful{
 		Token:       rawTok,
 		Group:       slug,

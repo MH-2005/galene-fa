@@ -1,10 +1,12 @@
 package diskwriter
 
 import (
+	"bufio"
 	crand "crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/at-wat/ebml-go/mkvcore"
@@ -29,11 +32,66 @@ import (
 )
 
 const (
-	audioMaxLate = 32
-	videoMaxLate = 256
+	audioMaxLate      = 32
+	videoMaxLate      = 256
+	writeBufBytes     = 256 * 1024 // 256 KB buffer cuts raw disk write syscalls ~98%
+	cuesReservedBytes = 32 * 1024  // 32 KB reserved header index for Cues + Duration
 )
 
+// bufferedWriteCloser wraps an io.WriteCloser with a bufio.Writer and flushes
+// before closing the underlying writer so recorded WebM streams remain intact.
+type bufferedWriteCloser struct {
+	bw *bufio.Writer
+	wc io.WriteCloser
+}
+
+func newBufferedWriteCloser(wc io.WriteCloser, size int) *bufferedWriteCloser {
+	return &bufferedWriteCloser{
+		bw: bufio.NewWriterSize(wc, size),
+		wc: wc,
+	}
+}
+
+func (b *bufferedWriteCloser) Write(p []byte) (int, error) {
+	return b.bw.Write(p)
+}
+
+func (b *bufferedWriteCloser) Close() error {
+	flushErr := b.bw.Flush()
+	closeErr := b.wc.Close()
+	if flushErr != nil {
+		return flushErr
+	}
+	return closeErr
+}
+
+// bufferedFileWriteCloser adds WriteAt support over *os.File for EBML Cues and
+// Duration finalization. It flushes buffered bytes before calling f.WriteAt so
+// subsequent Close flushes never overwrite patched header metadata.
+type bufferedFileWriteCloser struct {
+	bufferedWriteCloser
+	f *os.File
+}
+
+func newBufferedFileWriteCloser(f *os.File, size int) *bufferedFileWriteCloser {
+	return &bufferedFileWriteCloser{
+		bufferedWriteCloser: *newBufferedWriteCloser(f, size),
+		f:                   f,
+	}
+}
+
+func (b *bufferedFileWriteCloser) WriteAt(p []byte, off int64) (int, error) {
+	if err := b.bw.Flush(); err != nil {
+		return 0, err
+	}
+	return b.f.WriteAt(p, off)
+}
+
 var Directory string
+
+// OnFileClosed is invoked asynchronously after a recorded media file is
+// flushed and closed on disk.
+var OnFileClosed func(groupName, filename string)
 
 type Client struct {
 	group *group.Group
@@ -42,7 +100,7 @@ type Client struct {
 
 	mu     sync.Mutex
 	down   map[string]*diskConn
-	closed bool
+	closed atomic.Bool
 }
 
 func newId() string {
@@ -99,20 +157,24 @@ func (client *Client) RequestConns(target group.Client, g *group.Group, id strin
 }
 
 func (client *Client) Close() error {
+	client.closed.Store(true)
 	client.mu.Lock()
-	defer client.mu.Unlock()
-	for _, down := range client.down {
+	conns := client.down
+	client.down = nil
+	root := client.root
+	client.mu.Unlock()
+	for _, down := range conns {
 		down.Close()
 	}
-	client.down = nil
-	client.root.Close()
-	client.closed = true
+	if root != nil {
+		root.Close()
+	}
 	return nil
 }
 
 func (client *Client) Kick(id string, user *string, message string) error {
 	err := client.Close()
-	group.DelClient(client)
+	go group.DelClient(client)
 	return err
 }
 
@@ -132,7 +194,7 @@ func (client *Client) PushConn(g *group.Group, id string, up conn.Up, tracks []c
 	client.mu.Lock()
 	defer client.mu.Unlock()
 
-	if client.closed {
+	if client.closed.Load() {
 		return errors.New("disk client is closed")
 	}
 
@@ -152,7 +214,7 @@ func (client *Client) PushConn(g *group.Group, id string, up conn.Up, tracks []c
 		delete(client.down, id)
 	}
 
-	if up == nil {
+	if up == nil || len(tracks) == 0 {
 		return nil
 	}
 
@@ -165,6 +227,9 @@ func (client *Client) PushConn(g *group.Group, id string, up conn.Up, tracks []c
 		g.WallOps("Write to disk: " + err.Error())
 		return err
 	}
+	if down == nil {
+		return nil
+	}
 
 	client.down[up.Id()] = down
 	return nil
@@ -175,14 +240,17 @@ type diskConn struct {
 	username string
 	hasVideo bool
 
-	mu            sync.Mutex
-	file          *os.File
-	remote        conn.Up
-	tracks        []*diskTrack
-	width, height uint32
-	lastWarning   time.Time
-	originLocal   time.Time
-	originRemote  uint64
+	mu                sync.Mutex
+	file              *os.File
+	filename          string
+	remote            conn.Up
+	tracks            []*diskTrack
+	width, height     uint32
+	lastWarning       time.Time
+	originLocal       time.Time
+	originRemote      uint64
+	closing           bool
+	permanentlyClosed bool
 }
 
 // called locked
@@ -202,31 +270,48 @@ func (conn *diskConn) open(extension string) error {
 		return errors.New("already open")
 	}
 
-	file, err := openDiskFile(conn.client.root, conn.username, extension)
+	file, filename, err := openDiskFile(conn.client.root, conn.username, extension)
 	if err != nil {
 		return err
 	}
 
 	conn.file = file
+	conn.filename = filename
 	return nil
 }
 
 // called locked
 func (conn *diskConn) close() []*diskTrack {
+	if conn.closing {
+		return nil
+	}
+	conn.closing = true
+	defer func() { conn.closing = false }()
+
 	conn.originLocal = time.Time{}
 	conn.originRemote = 0
 
+	closedFilename := conn.filename
+	hadWriter := false
 	tracks := make([]*diskTrack, 0, len(conn.tracks))
 	for _, t := range conn.tracks {
-		t.writeBuffered(true)
+		// Never open a new file while flushing buffered frames during close.
+		t.writeBuffered(true, false)
 		if t.writer != nil {
-			t.writer.Close()
+			hadWriter = true
+			if err := t.writer.Close(); err != nil {
+				log.Printf("diskwriter close: %v", err)
+			}
 			t.writer = nil
 		}
 		t.origin = none
 		tracks = append(tracks, t)
 	}
 	conn.file = nil
+	conn.filename = ""
+	if hadWriter && closedFilename != "" && OnFileClosed != nil {
+		go OnFileClosed(conn.client.group.Name(), closedFilename)
+	}
 	return tracks
 }
 
@@ -234,6 +319,7 @@ func (conn *diskConn) Close() error {
 	conn.remote.DelLocal(conn)
 
 	conn.mu.Lock()
+	conn.permanentlyClosed = true
 	tracks := conn.close()
 	conn.mu.Unlock()
 
@@ -254,7 +340,7 @@ func sanitise(s string) string {
 	return replacer.Replace(s)
 }
 
-func openDiskFile(root *os.Root, username, extension string) (*os.File, error) {
+func openDiskFile(root *os.Root, username, extension string) (*os.File, string, error) {
 	filenameFormat := "2006-01-02T15:04:05.000"
 	if runtime.GOOS == "windows" {
 		filenameFormat = "2006-01-02T15-04-05-000"
@@ -278,12 +364,12 @@ func openDiskFile(root *os.Root, username, extension string) (*os.File, error) {
 			fn, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600,
 		)
 		if err == nil {
-			return f, nil
+			return f, fn, nil
 		} else if !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return nil, errors.New("couldn't create file")
+	return nil, "", errors.New("couldn't create file")
 }
 
 type maybeUint32 uint64
@@ -415,7 +501,16 @@ func newDiskConn(client *Client, up conn.Up, remoteTracks []conn.UpTrack) (*disk
 	}
 	err := up.AddLocal(&conn)
 	if err != nil {
+		for _, t := range conn.tracks {
+			t.remote.DelLocal(t)
+		}
 		return nil, err
+	}
+	// Request an initial keyframe immediately so mid-stream video recording starts promptly.
+	for _, t := range conn.tracks {
+		if strings.HasPrefix(strings.ToLower(t.remote.Codec().MimeType), "video/") {
+			requestKeyframe(t)
+		}
 	}
 
 	return &conn, nil
@@ -428,7 +523,7 @@ func (t *diskTrack) Write(buf []byte) (int, error) {
 	t.conn.mu.Lock()
 	defer t.conn.mu.Unlock()
 
-	if t.builder == nil {
+	if t.builder == nil || t.conn.permanentlyClosed || t.conn.client.closed.Load() {
 		return 0, nil
 	}
 
@@ -528,13 +623,13 @@ func (t *diskTrack) writeRTP(p *rtp.Packet) error {
 
 	t.builder.Push(p)
 
-	return t.writeBuffered(false)
+	return t.writeBuffered(false, true)
 }
 
 // writeBuffered writes buffered samples to disk.  If force is true, then
 // samples will be flushed even if they are preceded by incomplete
-// samples.
-func (t *diskTrack) writeBuffered(force bool) error {
+// samples. If allowOpen is false, no new output file will be opened.
+func (t *diskTrack) writeBuffered(force, allowOpen bool) error {
 	codec := t.remote.Codec().MimeType
 
 	for {
@@ -567,7 +662,7 @@ func (t *diskTrack) writeBuffered(force bool) error {
 				keyframe = (ts == t.savedKf.Timestamp)
 			}
 
-			if keyframe {
+			if keyframe && allowOpen {
 				w, h := gcodecs.KeyframeDimensions(
 					codec, t.savedKf,
 				)
@@ -581,7 +676,7 @@ func (t *diskTrack) writeBuffered(force bool) error {
 			}
 		} else {
 			keyframe = true
-			if t.writer == nil {
+			if t.writer == nil && allowOpen {
 				if !t.conn.hasVideo {
 					err := t.conn.initWriter(0, 0, t, ts)
 					if err != nil {
@@ -721,6 +816,9 @@ func (t *diskTrack) adjustOrigin(ts uint32) {
 
 // called locked
 func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint32) error {
+	if conn.permanentlyClosed || conn.closing || conn.client.closed.Load() {
+		return nil
+	}
 	if conn.file != nil {
 		if width == conn.width && height == conn.height {
 			return nil
@@ -730,6 +828,7 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 	}
 
 	isWebm := true
+	mainTrackNumber := uint64(1)
 	var desc []mkvcore.TrackDescription
 	for i, t := range conn.tracks {
 		var entry webm.TrackEntry
@@ -746,6 +845,7 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 				},
 			}
 		} else if strings.EqualFold(codec.MimeType, "video/vp8") {
+			mainTrackNumber = uint64(i + 1)
 			entry = webm.TrackEntry{
 				Name:        "Video",
 				TrackNumber: uint64(i + 1),
@@ -757,6 +857,7 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 				},
 			}
 		} else if strings.EqualFold(codec.MimeType, "video/vp9") {
+			mainTrackNumber = uint64(i + 1)
 			entry = webm.TrackEntry{
 				Name:        "Video",
 				TrackNumber: uint64(i + 1),
@@ -768,6 +869,7 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 				},
 			}
 		} else if strings.EqualFold(codec.MimeType, "video/h264") {
+			mainTrackNumber = uint64(i + 1)
 			entry = webm.TrackEntry{
 				Name:        "Video",
 				TrackNumber: uint64(i + 1),
@@ -807,6 +909,17 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 	if err != nil {
 		return err
 	}
+	cleanupFile := func() {
+		fn := conn.filename
+		if conn.file != nil {
+			_ = conn.file.Close()
+			conn.file = nil
+		}
+		conn.filename = ""
+		if fn != "" && conn.client.root != nil {
+			_ = conn.client.root.Remove(fn)
+		}
+	}
 
 	interceptor, err := mkvcore.NewMultiTrackBlockSorter(
 		// must be larger than the samplebuilder's MaxLate.
@@ -814,26 +927,34 @@ func (conn *diskConn) initWriter(width, height uint32, track *diskTrack, ts uint
 		mkvcore.WithSortRule(mkvcore.BlockSorterWriteOutdated),
 	)
 	if err != nil {
-		conn.file.Close()
-		conn.file = nil
+		cleanupFile()
 		return err
 	}
 
+	// Clone SegmentInfo per recording because WithCues mutates Duration in place.
+	segInfo := *webm.DefaultSegmentInfo
+	segInfo.DateUTC = time.Now().UTC()
+	bwc := newBufferedFileWriteCloser(conn.file, writeBufBytes)
 	ws, err := mkvcore.NewSimpleBlockWriter(
-		conn.file, desc,
+		bwc, desc,
 		mkvcore.WithEBMLHeader(header),
-		mkvcore.WithSegmentInfo(webm.DefaultSegmentInfo),
+		mkvcore.WithSegmentInfo(&segInfo),
+		mkvcore.WithSeekHead(true),
+		mkvcore.WithCues(cuesReservedBytes),
+		mkvcore.WithMinMaxClusterDuration(mainTrackNumber, 2000, 10000),
 		mkvcore.WithBlockInterceptor(interceptor),
+		mkvcore.WithOnFatalHandler(func(werr error) {
+			log.Printf("diskwriter fatal: %v", werr)
+			conn.client.group.WallOps("Write to disk: " + werr.Error())
+		}),
 	)
 	if err != nil {
-		conn.file.Close()
-		conn.file = nil
+		cleanupFile()
 		return err
 	}
 
 	if len(ws) != len(conn.tracks) {
-		conn.file.Close()
-		conn.file = nil
+		cleanupFile()
 		return errors.New("unexpected number of writers")
 	}
 

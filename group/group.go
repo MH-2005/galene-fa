@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -32,6 +33,25 @@ var udpMux ice.UDPMux
 
 var totalClients atomic.Int64
 var globalMaxClients atomic.Int64
+var maxConnsPerIP atomic.Int64
+
+func init() {
+	maxConnsPerIP.Store(4)
+}
+
+// SetMaxConnsPerIP configures the max simultaneous non-op connections per client IP.
+// Values <= 0 disable the limit.
+func SetMaxConnsPerIP(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	maxConnsPerIP.Store(int64(limit))
+}
+
+// MaxConnsPerIP returns the current per-IP concurrent connection cap.
+func MaxConnsPerIP() int {
+	return int(maxConnsPerIP.Load())
+}
 
 // SetGlobalMaxClients configures the server-wide concurrent non-op client cap.
 // Values <= 0 disable the global cap. Safe to call concurrently (lock-free).
@@ -128,6 +148,13 @@ const (
 	MaxBitrate = 1024 * 1024 * 1024
 )
 
+// TokenCarrier is an optional interface implemented by clients associated
+// with a stateful invite token so AddClient can atomically replace prior
+// sessions for the same token without tripping maxConnsPerIP.
+type TokenCarrier interface {
+	TokenID() string
+}
+
 type Group struct {
 	name string
 
@@ -169,6 +196,90 @@ func (g *Group) SetLocked(locked bool, message string) {
 	}
 }
 
+// ValidChatMode normalizes and validates a chat mode identifier.
+func ValidChatMode(mode string) (string, bool) {
+	switch mode {
+	case "public", "mods-only", "both", "closed":
+		return mode, true
+	default:
+		return "public", false
+	}
+}
+
+// EffectiveChatMode returns the active chat mode for the group:
+// session override in g.data["chatMode"] -> legacy g.data["chatLocked"] ->
+// class default in g.description.ChatMode -> "public".
+func (g *Group) EffectiveChatMode() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.effectiveChatModeUnlocked()
+}
+
+func (g *Group) effectiveChatModeUnlocked() string {
+	if g.data != nil {
+		if m, ok := g.data["chatMode"].(string); ok {
+			if valid, ok2 := ValidChatMode(m); ok2 {
+				return valid
+			}
+		}
+		if locked, ok := g.data["chatLocked"].(bool); ok && locked {
+			return "closed"
+		}
+	}
+	if g.description != nil && g.description.ChatMode != "" {
+		if valid, ok := ValidChatMode(g.description.ChatMode); ok {
+			return valid
+		}
+	}
+	return "public"
+}
+
+// AllowPrivateToOps reports whether non-operators may send private messages to moderators.
+func (g *Group) AllowPrivateToOps() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.allowPrivateToOpsUnlocked()
+}
+
+func (g *Group) allowPrivateToOpsUnlocked() bool {
+	if g.data != nil {
+		if v, ok := g.data["allowPrivateToOps"].(bool); ok {
+			return v
+		}
+	}
+	if g.description != nil && g.description.AllowPrivateToOps != nil {
+		return *g.description.AllowPrivateToOps
+	}
+	return true
+}
+
+// ResolvedData returns a non-empty snapshot of g.data enriched with effective
+// chatMode and allowPrivateToOps so JSON omitempty never drops cleared locks.
+func (g *Group) ResolvedData() map[string]interface{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := maps.Clone(g.data)
+	if out == nil {
+		out = make(map[string]interface{}, 2)
+	}
+	out["chatMode"] = g.effectiveChatModeUnlocked()
+	out["allowPrivateToOps"] = g.allowPrivateToOpsUnlocked()
+	return out
+}
+
+// GetOps returns all currently connected clients holding the "op" permission.
+func (g *Group) GetOps() []Client {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var ops []Client
+	for _, c := range g.clients {
+		if slices.Contains(c.Permissions(), "op") {
+			ops = append(ops, c)
+		}
+	}
+	return ops
+}
+
 func (g *Group) Data() map[string]interface{} {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -185,6 +296,31 @@ func (g *Group) UpdateData(d map[string]interface{}) {
 			delete(g.data, k)
 		} else {
 			g.data[k] = v
+		}
+	}
+	// Keep legacy chatLocked synchronized with chatMode changes
+	if rawMode, hasMode := d["chatMode"]; hasMode {
+		if ms, ok := rawMode.(string); ok {
+			if valid, ok2 := ValidChatMode(ms); ok2 {
+				g.data["chatMode"] = valid
+				if valid == "closed" {
+					g.data["chatLocked"] = true
+				} else {
+					delete(g.data, "chatLocked")
+				}
+			} else {
+				delete(g.data, "chatMode")
+			}
+		} else if rawMode == nil {
+			delete(g.data, "chatMode")
+		}
+	} else if rawLock, hasLock := d["chatLocked"]; hasLock {
+		if locked, ok := rawLock.(bool); ok && locked {
+			g.data["chatMode"] = "closed"
+		} else if rawLock == nil || !locked {
+			if cur, _ := g.data["chatMode"].(string); cur == "closed" {
+				g.data["chatMode"] = "public"
+			}
 		}
 	}
 	clients := g.getClientsUnlocked(nil)
@@ -205,6 +341,19 @@ func (g *Group) ClientCount() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.clients)
+}
+
+// HumanClientCount returns the count of non-system (human) clients in the group.
+func (g *Group) HumanClientCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	count := 0
+	for _, c := range g.clients {
+		if !slices.Contains(c.Permissions(), "system") {
+			count++
+		}
+	}
+	return count
 }
 
 func (g *Group) mayExpire() bool {
@@ -349,7 +498,7 @@ func codecsFromName(name string) ([]webrtc.RTPCodecParameters, error) {
 		codecs = []webrtc.RTPCodecCapability{
 			{
 				"audio/opus", 48000, 2,
-				"minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1",
+				"minptime=10;useinbandfec=1;usedtx=1;stereo=1;sprop-stereo=1",
 				AudioRTCPFeedback,
 			},
 		}
@@ -463,11 +612,15 @@ func APIFromNames(names []string) (*webrtc.API, error) {
 }
 
 func Add(name string, desc *Description) (*Group, error) {
-	g, notify, err := add(name, desc)
+	g, notify, lockNotify, kickList, err := add(name, desc)
+	if err != nil {
+		return g, err
+	}
 	for _, c := range notify {
 		c.Joined(g.Name(), "change")
 	}
-	return g, err
+	dispatchAutoLockKick(g.Name(), lockNotify, kickList)
+	return g, nil
 }
 
 func validGroupName(name string) bool {
@@ -488,9 +641,9 @@ func validGroupName(name string) bool {
 	return s == "/"+name
 }
 
-func add(name string, desc *Description) (*Group, []Client, error) {
+func add(name string, desc *Description) (*Group, []Client, []Client, []Client, error) {
 	if !validGroupName(name) {
-		return nil, nil, UserError("illegal group name")
+		return nil, nil, nil, nil, UserError("illegal group name")
 	}
 
 	groups.mu.Lock()
@@ -507,7 +660,7 @@ func add(name string, desc *Description) (*Group, []Client, error) {
 		if desc == nil {
 			desc, err = readDescription(name, true)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 
@@ -536,19 +689,22 @@ func add(name string, desc *Description) (*Group, []Client, error) {
 				log.Printf("Reading group %v: %v", name, err)
 			}
 			deleteUnlocked(g)
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		g.description = desc
 		notify = true
 	}
 
-	autoLockKick(g)
+	var lockNotify, kickList []Client
+	if len(g.clients) > 0 {
+		lockNotify, kickList = collectAutoLockKickUnlocked(g)
+	}
 
 	var clients []Client
 	if notify {
 		clients = g.getClientsUnlocked(nil)
 	}
-	return g, clients, nil
+	return g, clients, lockNotify, kickList, nil
 }
 
 func Range(f func(g *Group) bool) {
@@ -633,11 +789,33 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	}()
 
 	clients := g.getClientsUnlocked(nil)
 
 	isSystem := slices.Contains(c.Permissions(), "system")
+	incomingTok := ""
+	if tc, ok := c.(TokenCarrier); ok {
+		incomingTok = tc.TokenID()
+	}
+	var sameTokenClients []Client
+	if incomingTok != "" {
+		for _, existing := range clients {
+			if etc, ok := existing.(TokenCarrier); ok && etc.TokenID() == incomingTok {
+				sameTokenClients = append(sameTokenClients, existing)
+			}
+		}
+	}
+	sameTokenSet := make(map[string]bool, len(sameTokenClients))
+	for _, old := range sameTokenClients {
+		sameTokenSet[old.Id()] = true
+	}
+
 	reserved := false
 	committed := false
 	defer func() {
@@ -702,8 +880,30 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 		if !isOp &&
 			g.description.MaxClients > 0 {
-			if len(g.clients) >= g.description.MaxClients {
+			if len(g.clients)-len(sameTokenClients) >= g.description.MaxClients {
 				return nil, UserError("too many users")
+			}
+		}
+
+		if !isOp {
+			if ipLimit := maxConnsPerIP.Load(); ipLimit > 0 && c.Addr() != nil {
+				cHost := clientAddrHost(c.Addr())
+				if cHost != "" {
+					ipCount := int64(0)
+					for _, existing := range clients {
+						if sameTokenSet[existing.Id()] {
+							continue
+						}
+						if existing.Addr() != nil && !slices.Contains(existing.Permissions(), "op") && !slices.Contains(existing.Permissions(), "system") {
+							if clientAddrHost(existing.Addr()) == cHost {
+								ipCount++
+							}
+						}
+					}
+					if ipCount >= ipLimit {
+						return nil, UserError("تعداد تب‌ها یا اتصالات هم‌زمان از آدرس IP شما به سقف مجاز رسیده است.")
+					}
+				}
 			}
 		}
 
@@ -711,7 +911,7 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 			if limit := globalMaxClients.Load(); limit > 0 {
 				for {
 					cur := totalClients.Load()
-					if cur >= limit {
+					if cur-int64(len(sameTokenClients)) >= limit {
 						return nil, UserError("ظرفیت کل سرور تکمیل است. لطفاً کمی بعد دوباره تلاش کنید.")
 					}
 					if totalClients.CompareAndSwap(cur, cur+1) {
@@ -741,9 +941,6 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 
 	u := c.Username()
 	p := c.Permissions()
-	if !isSystem && OnClientEvent != nil {
-		OnClientEvent("join", g.Name(), id, u, p)
-	}
 	s := c.Data()
 	c.PushClient(g.Name(), "add", c.Id(), u, p, s)
 	for _, cc := range clients {
@@ -751,6 +948,19 @@ func AddClient(group string, c Client, creds ClientCredentials) (*Group, error) 
 		uu := cc.Username()
 		c.PushClient(g.Name(), "add", cc.Id(), uu, pp, cc.Data())
 		cc.PushClient(g.Name(), "add", id, u, p, s)
+	}
+	gName := g.Name()
+	g.mu.Unlock()
+	locked = false
+
+	// Kick superseded same-token sessions outside g.mu to avoid lock cycles with DelClient.
+	for _, old := range sameTokenClients {
+		_ = old.Kick("", nil, "این لینک دعوت در تب یا دستگاه دیگری باز شد.")
+	}
+
+	// Fire attendance callback outside g.mu to avoid blocking concurrent joins
+	if !isSystem && OnClientEvent != nil {
+		OnClientEvent("join", gName, id, u, p)
 	}
 
 	return g, nil
@@ -775,39 +985,47 @@ func ClientCredentialsAuthorised(group string, creds ClientCredentials) bool {
 	return true
 }
 
-// called locked
-func autoLockKick(g *Group) {
+// collectAutoLockKickUnlocked inspects autolock/autokick rules while g.mu is held
+// and returns immutable client snapshots to notify/kick after releasing locks.
+func collectAutoLockKickUnlocked(g *Group) (notify []Client, kick []Client) {
+	if g.description == nil {
+		return nil, nil
+	}
 	if !(g.description.Autolock && g.locked == nil) &&
 		!g.description.Autokick {
-		return
+		return nil, nil
 	}
 
 	clients := g.getClientsUnlocked(nil)
 	for _, c := range clients {
 		if slices.Contains(c.Permissions(), "op") {
-			return
+			return nil, nil
 		}
 	}
 	if g.description.Autolock && g.locked == nil {
 		m := "this group is locked"
 		g.locked = &m
-		for _, c := range clients {
-			c.Joined(g.Name(), "change")
-		}
+		notify = append([]Client(nil), clients...)
 	}
-
 	if g.description.Autokick {
-		// we cannot call kickall, since it requires the group to
-		// be unlocked.  And calling it asynchronously might
-		// spuriously kick out an operator.
-		go func(clients []Client) {
-			for _, c := range clients {
+		kick = append([]Client(nil), clients...)
+	}
+	return notify, kick
+}
+
+func dispatchAutoLockKick(groupName string, notify, kick []Client) {
+	for _, c := range notify {
+		c.Joined(groupName, "change")
+	}
+	if len(kick) > 0 {
+		go func(list []Client) {
+			for _, c := range list {
 				c.Kick(
 					"", nil,
 					"there are no operators in this group",
 				)
 			}
-		}(g.getClientsUnlocked(nil))
+		}(kick)
 	}
 }
 
@@ -828,9 +1046,11 @@ func DelClient(c Client) {
 	}
 	g.timestamp = time.Now()
 	clients := g.getClientsUnlocked(nil)
+	lockNotify, kickList := collectAutoLockKickUnlocked(g)
 	g.mu.Unlock()
 
 	c.Joined(g.Name(), "leave")
+	RevokeSlidesToken(c.Id())
 	if !slices.Contains(c.Permissions(), "system") && OnClientEvent != nil {
 		OnClientEvent("leave", g.Name(), c.Id(), c.Username(), c.Permissions())
 	}
@@ -839,7 +1059,7 @@ func DelClient(c Client) {
 			g.Name(), "delete", c.Id(), c.Username(), nil, nil,
 		)
 	}
-	autoLockKick(g)
+	dispatchAutoLockKick(g.Name(), lockNotify, kickList)
 }
 
 func (g *Group) GetClients(except Client) []Client {
@@ -885,10 +1105,9 @@ func (g *Group) Range(f func(c Client) bool) {
 }
 
 func kickall(g *Group, message string) {
-	g.Range(func(c Client) bool {
+	for _, c := range g.GetClients(nil) {
 		c.Kick("", nil, message)
-		return true
-	})
+	}
 }
 
 func Shutdown(message string) {
@@ -997,6 +1216,7 @@ func (conf Configuration) Zero() bool {
 
 var configuration struct {
 	mu            sync.Mutex
+	filePath      string
 	configuration *Configuration
 }
 
@@ -1020,8 +1240,11 @@ func GetConfiguration() (*Configuration, error) {
 		return nil, err
 	}
 
-	if configuration.configuration.modTime.Equal(fi.ModTime()) &&
-		configuration.configuration.fileSize == fi.Size() {
+	// Cache only when path, size, and mtime match outside the 2s racy-clean window
+	if configuration.filePath == filename &&
+		configuration.configuration.modTime.Equal(fi.ModTime()) &&
+		configuration.configuration.fileSize == fi.Size() &&
+		time.Since(fi.ModTime()) > 2*time.Second {
 		return configuration.configuration, nil
 	}
 
@@ -1042,6 +1265,9 @@ func GetConfiguration() (*Configuration, error) {
 		log.Printf("%v: field \"admin\" is obsolete, ignored", filename)
 		conf.Admin = nil
 	}
+	conf.modTime = fi.ModTime()
+	conf.fileSize = fi.Size()
+	configuration.filePath = filename
 	configuration.configuration = &conf
 	return configuration.configuration, nil
 }
@@ -1228,9 +1454,26 @@ func (g *Group) Status(authentified bool, base *url.URL) Status {
 	return d
 }
 
+func clientAddrHost(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	if ta, ok := addr.(*net.TCPAddr); ok && ta.IP != nil {
+		return ta.IP.String()
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
+}
+
 func GetPublic(base *url.URL) []Status {
 	gs := make([]Status, 0)
 	Range(func(g *Group) bool {
+		if locked, _ := g.Locked(); locked {
+			return true
+		}
 		if g.Description().Public {
 			gs = append(gs, g.Status(false, base))
 		}

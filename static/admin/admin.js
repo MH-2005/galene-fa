@@ -17,13 +17,18 @@
         csrfToken: '',
         activeTab: 'dashboard',
         classes: [],
+        classesLoaded: false,
         users: [],
         allUsers: [],
         editingClassSlug: null,
         editingUsername: null,
+        editingUserClasses: {},
         inviteClassSlug: null,
         classModalMembers: {},
+        attendanceRows: [],
+        eventSource: null,
         pollTimer: null,
+        recPollTimer: null,
     };
 
     const ROLE_LABELS = {
@@ -122,6 +127,49 @@
         return data;
     }
 
+    async function downloadAuthenticated(url, fallbackName) {
+        try {
+            const resp = await fetch(url, { credentials: 'same-origin' });
+            if (resp.status === 401) {
+                STATE.authenticated = false;
+                STATE.csrfToken = '';
+                stopPolling();
+                renderAuthView();
+                showToast('نشست شما منقضی شده است. لطفاً دوباره وارد شوید.', 'error');
+                return;
+            }
+            if (!resp.ok) {
+                let errMsg = 'خطای دانلود (' + resp.status + ')';
+                try {
+                    const data = await resp.json();
+                    if (data && data.error) errMsg = data.error;
+                } catch (e) { /* non-JSON error */ }
+                showToast(errMsg, 'error');
+                return;
+            }
+            const blob = await resp.blob();
+            let filename = fallbackName || 'download';
+            const cd = resp.headers.get('Content-Disposition') || '';
+            const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+            const asciiMatch = /filename="?([^";]+)"?/i.exec(cd);
+            if (utfMatch && utfMatch[1]) {
+                try { filename = decodeURIComponent(utfMatch[1]); } catch (e) { /* keep fallback */ }
+            } else if (asciiMatch && asciiMatch[1]) {
+                filename = asciiMatch[1];
+            }
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = objUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(objUrl); }, 1000);
+        } catch (err) {
+            showToast(err.message || 'خطا در دانلود فایل', 'error');
+        }
+    }
+
     async function copyText(text, successMsg) {
         try {
             await navigator.clipboard.writeText(text);
@@ -144,7 +192,7 @@
         const cur = document.documentElement.getAttribute('data-theme') || 'dark';
         const next = cur === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', next);
-        try { window.localStorage.setItem('skyroom.theme', next); } catch (e) { /* ignore */ }
+        try { window.localStorage.setItem('fastroom.theme', next); } catch (e) { /* ignore */ }
         syncThemeIcons();
     }
 
@@ -160,9 +208,38 @@
     // ------------------------------------------------------------------
     // Auth & Setup Views
     // ------------------------------------------------------------------
+    function showBootstrapError(msg) {
+        $('auth-view').classList.remove('invisible');
+        $('admin-app').classList.add('invisible');
+        $('auth-form').classList.add('invisible');
+        $('auth-title').textContent = 'عدم امکان اتصال به سرور مدیریت';
+        $('auth-subtitle').textContent = 'لطفاً وضعیت سرویس را بررسی کرده و دوباره تلاش کنید.';
+        const errEl = $('auth-error');
+        errEl.textContent = msg || 'خطا در دریافت وضعیت پنل مدیریت';
+        errEl.classList.remove('invisible');
+        let retry = $('auth-retry-btn');
+        if (!retry) {
+            retry = document.createElement('button');
+            retry.id = 'auth-retry-btn';
+            retry.type = 'button';
+            retry.className = 'btn btn-primary btn-large';
+            retry.textContent = 'تلاش مجدد';
+            retry.addEventListener('click', function() {
+                retry.classList.add('invisible');
+                $('auth-form').classList.remove('invisible');
+                bootstrap();
+            });
+            $('auth-form').parentElement.appendChild(retry);
+        }
+        retry.classList.remove('invisible');
+    }
+
     function renderAuthView() {
         $('auth-view').classList.remove('invisible');
         $('admin-app').classList.add('invisible');
+        $('auth-form').classList.remove('invisible');
+        const retry = $('auth-retry-btn');
+        if (retry) retry.classList.add('invisible');
         const setupMode = !STATE.initialized;
         $('auth-title').textContent = setupMode ? 'راه‌اندازی اولیه حساب مدیر کل' : 'ورود به پنل مدیریت';
         $('auth-subtitle').textContent = setupMode
@@ -196,8 +273,7 @@
             else
                 renderAuthView();
         } catch (err) {
-            showToast(err.message, 'error');
-            renderAuthView();
+            showBootstrapError(err.message);
         }
     }
 
@@ -217,17 +293,50 @@
             if (pane) pane.classList.toggle('invisible', !active);
         });
         if (STATE.authenticated) {
-            if (tab === 'dashboard') refreshDashboard();
+            if (tab === 'dashboard') {
+                refreshDashboard();
+                if (!STATE.eventSource && STATE.pollTimer === null)
+                    startPolling();
+            }
             else if (tab === 'classes') { loadClasses(); loadAllUsers(); }
             else if (tab === 'users') { loadClasses(); loadUsers(); }
             else if (tab === 'attendance') { populateClassDropdowns(); loadAttendance(); }
             else if (tab === 'recordings') { populateClassDropdowns(); loadRecordings(); }
             else if (tab === 'settings') loadSettings();
+            if (tab !== 'recordings') stopRecordingsPoll();
         }
     }
 
     function startPolling() {
         stopPolling();
+        if (typeof window.EventSource === 'function' && STATE.authenticated && !document.hidden) {
+            try {
+                const es = new EventSource('/admin/api/events', { withCredentials: true });
+                es.onmessage = function(ev) {
+                    if (!STATE.authenticated || STATE.activeTab !== 'dashboard') return;
+                    try {
+                        const d = JSON.parse(ev.data);
+                        applyDashboardData(d);
+                    } catch (e) { /* ignore malformed frame */ }
+                };
+                es.onerror = function() {
+                    if (STATE.eventSource === es) {
+                        es.close();
+                        STATE.eventSource = null;
+                    }
+                    startFallbackPolling();
+                };
+                STATE.eventSource = es;
+                return;
+            } catch (e) {
+                // fallback to polling below
+            }
+        }
+        startFallbackPolling();
+    }
+
+    function startFallbackPolling() {
+        if (STATE.pollTimer !== null) return;
         STATE.pollTimer = window.setInterval(function() {
             if (!document.hidden && STATE.authenticated && STATE.activeTab === 'dashboard')
                 refreshDashboard();
@@ -235,10 +344,31 @@
     }
 
     function stopPolling() {
+        if (STATE.eventSource) {
+            try { STATE.eventSource.close(); } catch (e) { /* ignore */ }
+            STATE.eventSource = null;
+        }
         if (STATE.pollTimer !== null) {
             clearInterval(STATE.pollTimer);
             STATE.pollTimer = null;
         }
+        stopRecordingsPoll();
+    }
+
+    function stopRecordingsPoll() {
+        if (STATE.recPollTimer !== null) {
+            clearTimeout(STATE.recPollTimer);
+            STATE.recPollTimer = null;
+        }
+    }
+
+    function scheduleRecordingsPoll() {
+        stopRecordingsPoll();
+        STATE.recPollTimer = window.setTimeout(function() {
+            STATE.recPollTimer = null;
+            if (!document.hidden && STATE.authenticated && STATE.activeTab === 'recordings')
+                loadRecordings();
+        }, 3000);
     }
 
     async function loadAll() {
@@ -254,41 +384,46 @@
     // ------------------------------------------------------------------
     // Dashboard
     // ------------------------------------------------------------------
+    function applyDashboardData(d) {
+        if (!d) return;
+        const total = d.totalClients || 0;
+        const cap = typeof d.globalMaxClients === 'number' ? d.globalMaxClients : 0;
+        const pct = cap > 0 ? Math.min(100, Math.round((total / cap) * 100)) : 0;
+
+        $('cap-total-text').textContent = cap > 0
+            ? i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap)
+            : i18n.toPersianDigits(total) + ' / نامحدود';
+        $('cap-pct-badge').textContent = cap > 0 ? i18n.toPersianDigits(pct) + '%' : '∞';
+        const bar = $('cap-gauge-bar');
+        bar.style.width = pct + '%';
+        bar.classList.remove('is-ok', 'is-warn', 'is-full');
+        bar.classList.add(pct >= 90 ? 'is-full' : (pct >= 70 ? 'is-warn' : 'is-ok'));
+
+        $('pub-count-text').textContent = i18n.toPersianDigits(d.activePublishers || 0);
+        $('pub-streams-hint').textContent =
+            i18n.toPersianDigits(d.activeUpStreams || 0) +
+            ' استریم ارسالی (حد ایمن: ' + i18n.toPersianDigits(d.safePublisherLimit || 4) + ')';
+        $('pub-warning-banner').classList.toggle('invisible', !d.publisherWarning);
+
+        const h = d.health || {};
+        if (h.ramTotalMB > 0)
+            $('health-ram-text').textContent = i18n.toPersianDigits(h.ramUsedMB) + ' / ' + i18n.toPersianDigits(h.ramTotalMB) + ' MB';
+        else
+            $('health-ram-text').textContent = 'Go ' + i18n.toPersianDigits(h.goAllocMB || 0) + ' MB';
+        $('health-cpu-text').textContent = (typeof h.cpuPct === 'number')
+            ? i18n.toPersianDigits(h.cpuPct) + '%'
+            : i18n.toPersianDigits(h.numCPU || 0) + ' هسته';
+        $('health-goroutines-text').textContent = i18n.toPersianDigits(h.goroutines || 0);
+        $('health-uptime-text').textContent = formatUptime(h.uptimeSec);
+
+        renderLiveRooms(d.rooms || []);
+    }
+
     async function refreshDashboard() {
         if (!STATE.authenticated) return;
         try {
             const d = await api('GET', '/admin/api/dashboard');
-            const total = d.totalClients || 0;
-            const cap = typeof d.globalMaxClients === 'number' ? d.globalMaxClients : 0;
-            const pct = cap > 0 ? Math.min(100, Math.round((total / cap) * 100)) : 0;
-
-            $('cap-total-text').textContent = cap > 0
-                ? i18n.toPersianDigits(total) + ' / ' + i18n.formatCount(cap)
-                : i18n.toPersianDigits(total) + ' / نامحدود';
-            $('cap-pct-badge').textContent = cap > 0 ? i18n.toPersianDigits(pct) + '%' : '∞';
-            const bar = $('cap-gauge-bar');
-            bar.style.width = pct + '%';
-            bar.classList.remove('is-ok', 'is-warn', 'is-full');
-            bar.classList.add(pct >= 90 ? 'is-full' : (pct >= 70 ? 'is-warn' : 'is-ok'));
-
-            $('pub-count-text').textContent = i18n.toPersianDigits(d.activePublishers || 0);
-            $('pub-streams-hint').textContent =
-                i18n.toPersianDigits(d.activeUpStreams || 0) +
-                ' استریم ارسالی (حد ایمن: ' + i18n.toPersianDigits(d.safePublisherLimit || 4) + ')';
-            $('pub-warning-banner').classList.toggle('invisible', !d.publisherWarning);
-
-            const h = d.health || {};
-            if (h.ramTotalMB > 0)
-                $('health-ram-text').textContent = i18n.toPersianDigits(h.ramUsedMB) + ' / ' + i18n.toPersianDigits(h.ramTotalMB) + ' MB';
-            else
-                $('health-ram-text').textContent = 'Go ' + i18n.toPersianDigits(h.goAllocMB || 0) + ' MB';
-            $('health-cpu-text').textContent = (typeof h.cpuPct === 'number')
-                ? i18n.toPersianDigits(h.cpuPct) + '%'
-                : i18n.toPersianDigits(h.numCPU || 0) + ' هسته';
-            $('health-goroutines-text').textContent = i18n.toPersianDigits(h.goroutines || 0);
-            $('health-uptime-text').textContent = formatUptime(h.uptimeSec);
-
-            renderLiveRooms(d.rooms || []);
+            applyDashboardData(d);
         } catch (err) {
             if (err.status !== 401)
                 showToast(err.message, 'error');
@@ -314,6 +449,11 @@
             tdSlug.className = 'adm-mono';
             tdSlug.textContent = rm.slug;
             tr.appendChild(tdSlug);
+
+            const tdCreated = document.createElement('td');
+            tdCreated.className = 'tabular-nums adm-muted';
+            tdCreated.textContent = formatDateTimeFa(rm.createdAt);
+            tr.appendChild(tdCreated);
 
             const tdOnline = document.createElement('td');
             tdOnline.className = 'tabular-nums';
@@ -351,6 +491,25 @@
             acts.appendChild(makeBtn('دعوت', 'btn-ghost', 'icon-link', function() {
                 openInviteModal(rm.slug, rm.displayName || rm.slug);
             }));
+            acts.appendChild(makeBtn('ویرایش', 'btn-ghost', 'icon-pen', async function() {
+                let cls = (STATE.classes || []).find(function(c) { return c.slug === rm.slug; });
+                if (!cls || !STATE.allUsers || STATE.allUsers.length === 0) {
+                    await Promise.all([loadClasses(), loadAllUsers()]);
+                    cls = (STATE.classes || []).find(function(c) { return c.slug === rm.slug; });
+                }
+                if (cls) openClassModal(cls);
+                else showToast('اطلاعات کلاس یافت نشد.', 'error');
+            }));
+            if (rm.recording) {
+                acts.appendChild(makeBtn('توقف ضبط', 'btn-danger', 'icon-stop-square', async function() {
+                    if (!window.confirm('ضبط فعال این کلاس متوقف و روی دیسک ذخیره شود؟')) return;
+                    try {
+                        await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/stop-recording');
+                        showToast('ضبط متوقف و ذخیره شد.', 'success');
+                        refreshDashboard();
+                    } catch (e) { showToast(e.message, 'error'); }
+                }));
+            }
             acts.appendChild(makeBtn(rm.locked ? 'باز کردن' : 'قفل', 'btn-ghost', rm.locked ? 'icon-unlock' : 'icon-lock', async function() {
                 try {
                     await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/lock', { locked: !rm.locked });
@@ -359,7 +518,10 @@
                 } catch (e) { showToast(e.message, 'error'); }
             }));
             acts.appendChild(makeBtn('تخلیه/بستن', 'btn-danger', 'icon-power', async function() {
-                if (!window.confirm('کلاس قفل و تمام کاربران غیر‌اپراتور خارج شوند؟')) return;
+                const msg = rm.recording
+                    ? 'ضبط فعال متوقف و ذخیره می‌شود، کلاس قفل و کاربران غیر‌اپراتور خارج شوند؟'
+                    : 'کلاس قفل و تمام کاربران غیر‌اپراتور خارج شوند؟';
+                if (!window.confirm(msg)) return;
                 try {
                     await api('POST', '/admin/api/classes/' + encodeURIComponent(rm.slug) + '/close', { includeOps: false });
                     showToast('کلاس قفل و تخلیه شد.', 'success');
@@ -380,9 +542,11 @@
         if (!STATE.authenticated) return;
         try {
             STATE.classes = await api('GET', '/admin/api/classes') || [];
+            STATE.classesLoaded = true;
             renderClassesTable();
             populateClassFilterDropdown();
         } catch (err) {
+            STATE.classesLoaded = false;
             if (err.status !== 401)
                 showToast(err.message, 'error');
         }
@@ -413,6 +577,11 @@
             tdSlug.className = 'adm-mono';
             tdSlug.textContent = cls.slug;
             tr.appendChild(tdSlug);
+
+            const tdCreated = document.createElement('td');
+            tdCreated.className = 'tabular-nums adm-muted';
+            tdCreated.textContent = formatDateTimeFa(cls.createdAt);
+            tr.appendChild(tdCreated);
 
             const tdMode = document.createElement('td');
             const meta = ACCESS_LABELS[cls.accessMode] || ACCESS_LABELS.open;
@@ -497,7 +666,9 @@
         $('cls-max').value = cls ? String(cls.maxClients || 0) : '100';
         $('cls-recording').checked = cls ? !!cls.allowRecording : true;
         $('cls-guest-chat').checked = cls ? !!cls.guestChat : true;
-        $('cls-public').checked = cls ? !!cls.public : true;
+        $('cls-public').checked = cls ? !!cls.public : false;
+        if ($('cls-chat-mode')) $('cls-chat-mode').value = (cls && cls.chatMode) ? cls.chatMode : 'mods-only';
+        if ($('cls-allow-private-ops')) $('cls-allow-private-ops').checked = cls ? (cls.allowPrivateToOps !== false) : true;
         $('cls-guest-pw').value = '';
 
         const mode = cls ? cls.accessMode : 'open';
@@ -695,6 +866,10 @@
         $('usr-username').value = u ? u.username : '';
         $('usr-username').disabled = !!u;
         $('usr-password').value = '';
+        if (typeof window['FastRoomSetPasswordVisibility'] === 'function')
+            window['FastRoomSetPasswordVisibility']('usr-password', false);
+        else
+            $('usr-password').type = 'password';
         $('usr-password').required = !u;
         $('usr-pw-hint').textContent = u ? '(خالی = حفظ رمز قبلی)' : '(حداقل ۴ کاراکتر)';
         $('usr-role').value = u ? u.defaultRole : 'message';
@@ -702,7 +877,13 @@
         const box = $('usr-classes-list');
         box.replaceChildren();
         const assigned = u ? (u.classes || {}) : {};
-        if (STATE.classes.length === 0) {
+        STATE.editingUserClasses = Object.assign({}, assigned);
+        if (!STATE.classesLoaded) {
+            const p = document.createElement('p');
+            p.className = 'adm-error';
+            p.textContent = 'فهرست کلاس‌ها بارگذاری نشده است؛ برای جلوگیری از حذف عضویت‌های قبلی، عضویت فعلی کاربر حفظ خواهد شد.';
+            box.appendChild(p);
+        } else if (STATE.classes.length === 0) {
             const p = document.createElement('p');
             p.className = 'adm-muted';
             p.textContent = 'هنوز کلاسی تعریف نشده است.';
@@ -808,16 +989,133 @@
             btn.href = '/admin/api/attendance/export.csv?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q);
     }
 
+    let attViewMode = 'log';
+    let attPage = 1;
+    let attPageSize = 25;
+    let attTotalPages = 1;
+    const ATT_STATUS_LABELS = {
+        present: { text: 'حاضر', cls: 'is-green' },
+        late: { text: 'با تأخیر', cls: 'is-amber' },
+        absent: { text: 'غایب', cls: 'is-red' },
+    };
+
+    function renderAttendancePagination(total, page, pageSize, totalPages) {
+        const bar = $('att-pagination');
+        const info = $('att-page-info');
+        const nums = $('att-page-numbers');
+        const prevBtn = $('att-page-prev');
+        const nextBtn = $('att-page-next');
+        if (!bar) return;
+        attPage = page;
+        attTotalPages = totalPages;
+        bar.classList.toggle('invisible', total === 0);
+        if (total === 0) return;
+
+        const start = (page - 1) * pageSize + 1;
+        const end = Math.min(total, page * pageSize);
+        if (info) {
+            info.textContent = 'نمایش ' + i18n.toPersianDigits(start) + ' تا ' +
+                i18n.toPersianDigits(end) + ' از ' + i18n.toPersianDigits(total) + ' رکورد';
+        }
+        if (prevBtn) prevBtn.disabled = page <= 1;
+        if (nextBtn) nextBtn.disabled = page >= totalPages;
+        if (!nums) return;
+        nums.replaceChildren();
+
+        const pages = [];
+        const addPage = function(p) {
+            if (p >= 1 && p <= totalPages && pages.indexOf(p) < 0)
+                pages.push(p);
+        };
+        addPage(1);
+        for (let p = page - 1; p <= page + 1; p++) addPage(p);
+        addPage(totalPages);
+        pages.sort(function(a, b) { return a - b; });
+
+        let prevP = 0;
+        pages.forEach(function(p) {
+            if (prevP && p - prevP > 1) {
+                const ell = document.createElement('span');
+                ell.className = 'adm-page-ellipsis';
+                ell.textContent = '…';
+                nums.appendChild(ell);
+            }
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-sm tabular-nums ' + (p === page ? 'btn-primary' : 'btn-ghost');
+            b.textContent = i18n.toPersianDigits(p);
+            if (p === page) b.setAttribute('aria-current', 'page');
+            b.addEventListener('click', function() {
+                if (p === attPage) return;
+                attPage = p;
+                loadAttendance();
+            });
+            nums.appendChild(b);
+            prevP = p;
+        });
+    }
+
     async function loadAttendance() {
         if (!STATE.authenticated) return;
         const g = $('att-group-filter') ? $('att-group-filter').value : '';
         const q = $('att-search') ? $('att-search').value.trim() : '';
         updateAttendanceExportHref();
+        const isSummary = attViewMode === 'summary';
+        if ($('att-log-wrap')) $('att-log-wrap').classList.toggle('invisible', isSummary);
+        if ($('att-summary-wrap')) $('att-summary-wrap').classList.toggle('invisible', !isSummary);
+        if ($('att-view-log-btn')) {
+            $('att-view-log-btn').classList.toggle('btn-primary', !isSummary);
+            $('att-view-log-btn').classList.toggle('btn-ghost', isSummary);
+        }
+        if ($('att-view-summary-btn')) {
+            $('att-view-summary-btn').classList.toggle('btn-primary', isSummary);
+            $('att-view-summary-btn').classList.toggle('btn-ghost', !isSummary);
+        }
+        const pageQs = '&paged=1&page=' + encodeURIComponent(String(attPage)) + '&pageSize=' + encodeURIComponent(String(attPageSize));
         try {
-            const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+            if (isSummary) {
+                const payload = await api('GET', '/admin/api/attendance/summary?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q) + pageQs);
+                const summary = (payload && Array.isArray(payload.items)) ? payload.items : (Array.isArray(payload) ? payload : []);
+                const total = (payload && typeof payload.total === 'number') ? payload.total : summary.length;
+                const page = (payload && typeof payload.page === 'number') ? payload.page : 1;
+                const totalPages = (payload && typeof payload.totalPages === 'number') ? payload.totalPages : 1;
+                const tbody = $('att-summary-tbody');
+                if (!tbody) return;
+                tbody.replaceChildren();
+                $('att-empty').classList.toggle('invisible', total > 0);
+                renderAttendancePagination(total, page, attPageSize, totalPages);
+                const frag = document.createDocumentFragment();
+                summary.forEach(function(s) {
+                    const tr = document.createElement('tr');
+                    const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = s.group;
+                    const c2 = document.createElement('td'); c2.className = 'bidi'; c2.textContent = s.displayName || s.username;
+                    const c3 = document.createElement('td'); c3.className = 'adm-mono'; c3.textContent = s.username;
+                    const c4 = document.createElement('td');
+                    const rm = ROLE_LABELS[s.role] || { text: s.role, cls: '' };
+                    c4.appendChild(makePill(rm.text, rm.cls));
+                    const c5 = document.createElement('td'); c5.textContent = s.firstJoin ? formatDateTimeFa(s.firstJoin) : '—';
+                    const c6 = document.createElement('td'); c6.textContent = s.active ? 'آنلاین' : (s.lastLeave ? formatDateTimeFa(s.lastLeave) : '—');
+                    const c7 = document.createElement('td'); c7.className = 'tabular-nums'; c7.textContent = i18n.toPersianDigits(s.totalMinutes || 0) + ' دقیقه';
+                    const c8 = document.createElement('td'); c8.className = 'tabular-nums'; c8.textContent = i18n.toPersianDigits(s.sessions || 0);
+                    const c9 = document.createElement('td');
+                    const sm = ATT_STATUS_LABELS[s.status] || { text: s.status, cls: '' };
+                    c9.appendChild(makePill(sm.text, sm.cls));
+                    tr.append(c1, c2, c3, c4, c5, c6, c7, c8, c9);
+                    frag.appendChild(tr);
+                });
+                tbody.appendChild(frag);
+                return;
+            }
+            const payload = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q) + pageQs);
+            const rows = (payload && Array.isArray(payload.items)) ? payload.items : (Array.isArray(payload) ? payload : []);
+            const total = (payload && typeof payload.total === 'number') ? payload.total : rows.length;
+            const page = (payload && typeof payload.page === 'number') ? payload.page : 1;
+            const totalPages = (payload && typeof payload.totalPages === 'number') ? payload.totalPages : 1;
+            STATE.attendanceRows = rows;
             const tbody = $('att-tbody');
             tbody.replaceChildren();
-            $('att-empty').classList.toggle('invisible', rows.length > 0);
+            $('att-empty').classList.toggle('invisible', total > 0);
+            renderAttendancePagination(total, page, attPageSize, totalPages);
             const frag = document.createDocumentFragment();
             rows.forEach(function(r) {
                 const tr = document.createElement('tr');
@@ -846,12 +1144,16 @@
         try {
             const sum = await api('GET', '/admin/api/recordings?group=' + encodeURIComponent(g));
             const items = (sum && sum.items) || [];
+            const mp4Available = !!(sum && sum.mp4Available);
+            if ($('rec-mp4-missing'))
+                $('rec-mp4-missing').classList.toggle('invisible', mp4Available);
             $('rec-total-files').textContent = i18n.toPersianDigits((sum && sum.totalFiles) || 0) + ' فایل';
             $('rec-total-size').textContent = formatBytesFa((sum && sum.totalBytes) || 0);
             const tbody = $('rec-tbody');
             tbody.replaceChildren();
             $('rec-empty').classList.toggle('invisible', items.length > 0);
             const frag = document.createDocumentFragment();
+            let hasActiveConvert = false;
             items.forEach(function(it) {
                 const tr = document.createElement('tr');
                 const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = it.group;
@@ -864,22 +1166,82 @@
                 const dl = document.createElement('a');
                 dl.href = '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename);
                 dl.className = 'btn btn-sm btn-primary';
+                dl.addEventListener('click', function(ev) {
+                    ev.preventDefault();
+                    downloadAuthenticated(dl.href, it.filename);
+                });
                 dl.appendChild(makeIcon('icon-download'));
                 const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
                 acts.appendChild(dl);
-                acts.appendChild(makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
+                const isConvertible = /\.(webm|mkv)$/i.test(it.filename);
+                if (isConvertible) {
+                    if (it.mp4Status === 'queued' || it.mp4Status === 'converting') {
+                        hasActiveConvert = true;
+                        acts.appendChild(makePill(it.mp4Status === 'converting' ? 'در حال تبدیل...' : 'در صف MP4', 'is-amber'));
+                    } else if (it.mp4Status === 'done') {
+                        acts.appendChild(makePill('MP4 آماده', 'is-green'));
+                    } else {
+                        if (it.mp4Status === 'failed') {
+                            const failPill = makePill('خطای MP4', 'is-red');
+                            if (it.mp4Error) failPill.title = it.mp4Error;
+                            acts.appendChild(failPill);
+                        }
+                        const mp4Btn = makeBtn(it.mp4Status === 'failed' ? 'تلاش مجدد MP4' : 'تبدیل به MP4', 'btn-ghost', 'icon-refresh', async function() {
+                            mp4Btn.disabled = true;
+                            try {
+                                await api('POST', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename) + '/convert-mp4');
+                                showToast('فایل در صف تبدیل به MP4 قرار گرفت.', 'success');
+                                loadRecordings();
+                            } catch (e) {
+                                showToast(e.message, 'error');
+                                mp4Btn.disabled = !mp4Available;
+                            }
+                        });
+                        if (!mp4Available) {
+                            mp4Btn.disabled = true;
+                            mp4Btn.title = 'ابزار ffmpeg روی سرور نصب نیست';
+                        }
+                        acts.appendChild(mp4Btn);
+                    }
+                }
+                if (sum && sum.s3Enabled) {
+                    const s3Btn = makeBtn('انتقال به S3', 'btn-ghost', 'icon-upload', async function() {
+                        if (!window.confirm('فایل «' + it.filename + '» به فضای S3/MinIO آپلود شود؟')) return;
+                        s3Btn.disabled = true;
+                        try {
+                            const res = await api('POST', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename) + '/offload');
+                            if (res && res.url && isSafeHref(res.url))
+                                showToast('فایل با موفقیت به فضای ابری منتقل شد.', 'success');
+                            else
+                                showToast('فایل ضبط با موفقیت به فضای ابری منتقل شد.', 'success');
+                        } catch (e) {
+                            showToast(e.message, 'error');
+                        } finally {
+                            s3Btn.disabled = false;
+                        }
+                    });
+                    acts.appendChild(s3Btn);
+                }
+                const delBtn = makeBtn('حذف', 'btn-danger', 'icon-trash', async function() {
                     if (!window.confirm('فایل ضبط «' + it.filename + '» حذف شود؟')) return;
                     try {
                         await api('DELETE', '/admin/api/recordings/' + encodeURIComponent(it.group) + '/' + encodeURIComponent(it.filename));
                         showToast('فایل ضبط حذف شد.', 'success');
                         loadRecordings();
                     } catch (e) { showToast(e.message, 'error'); }
-                }));
+                });
+                if (it.mp4Status === 'queued' || it.mp4Status === 'converting')
+                    delBtn.disabled = true;
+                acts.appendChild(delBtn);
                 c5.appendChild(acts);
                 tr.append(c1, c2, c3, c4, c5);
                 frag.appendChild(tr);
             });
             tbody.appendChild(frag);
+            if (hasActiveConvert)
+                scheduleRecordingsPoll();
+            else
+                stopRecordingsPoll();
         } catch (err) {
             if (err.status !== 401) showToast(err.message, 'error');
         }
@@ -952,6 +1314,11 @@
             $('set-global-max').value = String(typeof s.globalMaxClients === 'number' ? s.globalMaxClients : 0);
             $('set-pub-limit').value = String(s.safePublisherLimit || 4);
             $('set-base-url').value = s.publicBaseURL || '';
+            if ($('set-max-per-ip')) $('set-max-per-ip').value = String(typeof s.maxConnsPerIP === 'number' ? s.maxConnsPerIP : 4);
+            if ($('set-auto-downshift')) $('set-auto-downshift').value = String(typeof s.autoDownshiftThreshold === 'number' ? s.autoDownshiftThreshold : 50);
+            if ($('set-show-public')) $('set-show-public').checked = !!s.showPublicRooms;
+            if ($('set-auto-convert-mp4')) $('set-auto-convert-mp4').checked = !!s.autoConvertMP4;
+            if ($('set-delete-after-mp4')) $('set-delete-after-mp4').checked = !!s.deleteSourceAfterMP4;
             const b = s.branding || {};
             if ($('brand-name')) $('brand-name').value = b.brandName || 'فَست‌روم';
             if ($('brand-home-title')) $('brand-home-title').value = b.homeTitle || 'فَست‌روم';
@@ -1023,19 +1390,47 @@
         $('cls-member-search').addEventListener('input', function() {
             renderClassMembersPicker($('cls-member-search').value);
         });
+        const ROOM_PRESETS = {
+            class: { max: 100, access: 'open', chat: true, recording: true, pub: false },
+            webinar: { max: 500, access: 'open', chat: false, recording: true, pub: false },
+            meeting: { max: 20, access: 'private', chat: true, recording: false, pub: false },
+        };
+        document.querySelectorAll('[data-room-preset]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                const p = ROOM_PRESETS[btn.getAttribute('data-room-preset')];
+                if (!p) return;
+                $('cls-max').value = String(p.max);
+                document.querySelectorAll('input[name="cls-access"]').forEach(function(r) {
+                    r.checked = r.value === p.access;
+                });
+                syncGuestPasswordVisibility();
+                $('cls-guest-chat').checked = p.chat;
+                $('cls-recording').checked = p.recording;
+                $('cls-public').checked = p.pub;
+                showToast('قالب آماده روی فرم اعمال شد.', 'success');
+            });
+        });
 
         $('class-form').addEventListener('submit', async function(e) {
             e.preventDefault();
             const checked = document.querySelector('input[name="cls-access"]:checked');
             const slug = $('cls-slug').value.trim();
+            const maxRaw = $('cls-max').value.trim();
+            const parsedMax = parseInt(maxRaw, 10);
+            if (maxRaw === '' || isNaN(parsedMax) || parsedMax < 0) {
+                showToast('سقف ظرفیت کلاس نامعتبر است (عدد ۰ یا بیشتر وارد کنید).', 'error');
+                return;
+            }
             const payload = {
                 slug: slug,
                 displayName: $('cls-display').value.trim(),
                 description: $('cls-desc').value.trim(),
-                maxClients: parseInt($('cls-max').value, 10) || 0,
+                maxClients: parsedMax,
                 accessMode: checked ? checked.value : 'open',
                 guestPassword: $('cls-guest-pw').value,
                 guestChat: $('cls-guest-chat').checked,
+                chatMode: $('cls-chat-mode') ? $('cls-chat-mode').value : 'mods-only',
+                allowPrivateToOps: $('cls-allow-private-ops') ? $('cls-allow-private-ops').checked : true,
                 allowRecording: $('cls-recording').checked,
                 public: $('cls-public').checked,
                 members: STATE.classModalMembers,
@@ -1064,18 +1459,43 @@
         $('users-role-filter').addEventListener('change', loadUsers);
         $('users-class-filter').addEventListener('change', loadUsers);
 
+        if ($('auth-forgot-btn')) {
+            $('auth-forgot-btn').addEventListener('click', function() {
+                const h = $('auth-forgot-hint');
+                if (h) h.classList.toggle('invisible');
+            });
+        }
+        if ($('usr-gen-pw-btn')) {
+            $('usr-gen-pw-btn').addEventListener('click', function() {
+                const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+                const bytes = new Uint8Array(12);
+                window.crypto.getRandomValues(bytes);
+                let out = '';
+                for (let i = 0; i < bytes.length; i++)
+                    out += alphabet[bytes[i] % alphabet.length];
+                const inp = $('usr-password');
+                if (typeof window['FastRoomSetPasswordVisibility'] === 'function')
+                    window['FastRoomSetPasswordVisibility'](inp, true);
+                else
+                    inp.type = 'text';
+                showToast('رمز تصادفی ساخته شد؛ پس از ذخیره، آن را برای کاربر ارسال کنید.', 'info');
+            });
+        }
         $('new-user-btn').addEventListener('click', function() { openUserModal(null); });
         $('user-modal-close').addEventListener('click', function() { $('user-modal').classList.add('invisible'); });
         $('user-modal-cancel').addEventListener('click', function() { $('user-modal').classList.add('invisible'); });
 
         $('user-form').addEventListener('submit', async function(e) {
             e.preventDefault();
-            const classes = {};
-            document.querySelectorAll('#usr-classes-list .adm-member-row').forEach(function(row) {
-                const cb = row.querySelector('input[type="checkbox"]');
-                const sel = row.querySelector('select');
-                if (cb && cb.checked && sel) classes[row.dataset.slug] = sel.value;
-            });
+            const classes = Object.assign({}, STATE.editingUserClasses || {});
+            if (STATE.classesLoaded) {
+                document.querySelectorAll('#usr-classes-list .adm-member-row').forEach(function(row) {
+                    const cb = row.querySelector('input[type="checkbox"]');
+                    const sel = row.querySelector('select');
+                    if (cb && cb.checked && sel) classes[row.dataset.slug] = sel.value;
+                    else delete classes[row.dataset.slug];
+                });
+            }
             const payload = {
                 username: $('usr-username').value.trim(),
                 displayName: $('usr-display').value.trim(),
@@ -1102,37 +1522,88 @@
         $('open-bulk-btn').addEventListener('click', openBulkModal);
         $('bulk-modal-close').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
         $('bulk-modal-cancel').addEventListener('click', function() { $('bulk-modal').classList.add('invisible'); });
+        let parsedBulkValidRows = [];
+        // Full RFC-4180 multi-line CSV parser supporting quoted fields & rejecting trailing junk
+        function parseCSVRecordsClient(raw) {
+            if (window['SkyroomCore'] && typeof window['SkyroomCore'].parseCSVRecordsClient === 'function')
+                return window['SkyroomCore'].parseCSVRecordsClient(raw);
+            return [];
+        }
+        function parseBulkCSVClient(raw) {
+            const records = parseCSVRecordsClient(raw);
+            const existing = new Set((STATE.allUsers || []).map(u => u.username));
+            const seen = new Set();
+            const validRoles = { op: true, present: true, message: true, observe: true };
+            const rows = [];
+            let validCount = 0, invalidCount = 0, seenFirst = false;
+            for (let idx = 0; idx < records.length; idx++) {
+                const item = records[idx];
+                const rec = item.fields;
+                if (rec.length === 0 || (rec.length === 1 && !rec[0].trim())) continue;
+                const uname = (rec[0] || '').trim();
+                if (!seenFirst) {
+                    seenFirst = true;
+                    if (!item.malformed && uname.toLowerCase() === 'username') continue;
+                }
+                const pass = (rec[1] || '').trim();
+                const dname = (rec[2] || '').trim() || uname;
+                const role = ((rec[3] || '').trim() || 'message').toLowerCase();
+                let err = '';
+                const unameLen = Array.from(uname).length;
+                const passLen = Array.from(pass).length;
+                if (item.malformed) err = 'ساختار کوتیشن CSV نامعتبر است';
+                else if (unameLen < 2 || unameLen > 64 || uname.startsWith('.') || /[\r\n\t\x00:\/\\]/.test(uname)) err = 'نام کاربری نامعتبر است';
+                else if (existing.has(uname) || seen.has(uname)) err = 'نام کاربری تکراری است';
+                else if (passLen < 4 || new TextEncoder().encode(pass).length > 72) err = 'رمز عبور نامعتبر است (حداقل ۴ کاراکتر)';
+                else if (!validRoles[role]) err = 'نقش نامعتبر (op / present / message / observe)';
+                const valid = err === '';
+                if (valid) { validCount++; seen.add(uname); } else { invalidCount++; }
+                rows.push({ line: item.line, username: uname, password: pass, displayName: dname, role: role, valid: valid, error: err });
+            }
+            return { rows: rows, validCount: validCount, invalidCount: invalidCount };
+        }
+        function resetBulkPreview() {
+            parsedBulkValidRows = [];
+            $('bulk-summary').textContent = '';
+            $('bulk-preview-wrap').classList.add('invisible');
+            $('bulk-preview-tbody').replaceChildren();
+            $('bulk-commit-btn').disabled = true;
+        }
+        $('bulk-csv').addEventListener('input', resetBulkPreview);
         $('bulk-file').addEventListener('change', function() {
+            resetBulkPreview();
             const f = $('bulk-file').files && $('bulk-file').files[0];
             if (!f) return;
             const reader = new FileReader();
-            reader.onload = function() { $('bulk-csv').value = String(reader.result || ''); };
+            reader.onload = function() {
+                $('bulk-csv').value = String(reader.result || '');
+                resetBulkPreview();
+            };
             reader.readAsText(f, 'UTF-8');
         });
-        $('bulk-preview-btn').addEventListener('click', async function() {
-            try {
-                const res = await api('POST', '/admin/api/users/bulk-preview', { csv: $('bulk-csv').value });
-                $('bulk-summary').textContent =
-                    'معتبر: ' + i18n.toPersianDigits(res.validCount) +
-                    ' | نامعتبر/تکراری: ' + i18n.toPersianDigits(res.invalidCount);
-                const tbody = $('bulk-preview-tbody');
-                tbody.replaceChildren();
-                (res.rows || []).forEach(function(row) {
-                    const tr = document.createElement('tr');
-                    const c1 = document.createElement('td'); c1.textContent = i18n.toPersianDigits(row.line);
-                    const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = row.username || '—';
-                    const c3 = document.createElement('td'); c3.textContent = row.displayName || '—';
-                    const c4 = document.createElement('td'); c4.textContent = (ROLE_LABELS[row.role] || {}).text || row.role || '—';
-                    const c5 = document.createElement('td');
-                    c5.appendChild(makePill(row.valid ? 'معتبر' : (row.error || 'خطا'), row.valid ? 'is-green' : 'is-red'));
-                    tr.append(c1, c2, c3, c4, c5);
-                    tbody.appendChild(tr);
-                });
-                $('bulk-preview-wrap').classList.remove('invisible');
-                $('bulk-commit-btn').disabled = res.validCount === 0;
-            } catch (err) {
-                showToast(err.message, 'error');
-            }
+        $('bulk-preview-btn').addEventListener('click', function() {
+            const res = parseBulkCSVClient($('bulk-csv').value);
+            parsedBulkValidRows = res.rows.filter(r => r.valid).map(r => ({
+                username: r.username, password: r.password, displayName: r.displayName, role: r.role,
+            }));
+            $('bulk-summary').textContent =
+                'معتبر: ' + i18n.toPersianDigits(res.validCount) +
+                ' | نامعتبر/تکراری: ' + i18n.toPersianDigits(res.invalidCount);
+            const tbody = $('bulk-preview-tbody');
+            tbody.replaceChildren();
+            res.rows.forEach(function(row) {
+                const tr = document.createElement('tr');
+                const c1 = document.createElement('td'); c1.textContent = i18n.toPersianDigits(row.line);
+                const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = row.username || '—';
+                const c3 = document.createElement('td'); c3.textContent = row.displayName || '—';
+                const c4 = document.createElement('td'); c4.textContent = (ROLE_LABELS[row.role] || {}).text || row.role || '—';
+                const c5 = document.createElement('td');
+                c5.appendChild(makePill(row.valid ? 'معتبر' : (row.error || 'خطا'), row.valid ? 'is-green' : 'is-red'));
+                tr.append(c1, c2, c3, c4, c5);
+                tbody.appendChild(tr);
+            });
+            $('bulk-preview-wrap').classList.remove('invisible');
+            $('bulk-commit-btn').disabled = res.validCount === 0;
         });
         $('bulk-commit-btn').addEventListener('click', async function() {
             const targetClasses = [];
@@ -1141,7 +1612,7 @@
             });
             try {
                 const res = await api('POST', '/admin/api/users/bulk-import', {
-                    csv: $('bulk-csv').value,
+                    rows: parsedBulkValidRows,
                     classes: targetClasses,
                 });
                 showToast(i18n.toPersianDigits(res.imported) + ' کاربر با موفقیت ثبت و همگام‌سازی شدند.', 'success');
@@ -1155,16 +1626,181 @@
         // Settings, White-Label Branding, Attendance, Recordings & Invites
         let attDeb = null;
         $('att-search').addEventListener('input', function() {
+            attPage = 1;
             if (attDeb) clearTimeout(attDeb);
             attDeb = setTimeout(loadAttendance, 150);
         });
-        $('att-group-filter').addEventListener('change', loadAttendance);
+        function csvCell(v) {
+            const s = String(v == null ? '' : v);
+            const safe = /^[=+\-@\t\r]/.test(s) ? ("'" + s) : s;
+            return '"' + safe.replace(/"/g, '""') + '"';
+        }
+        function exportAttendanceCSVClient(rows) {
+            const header = ['کلاس', 'نام کاربر', 'نقش', 'زمان ورود', 'زمان خروج', 'مدت حضور (ثانیه)', 'وضعیت'];
+            const lines = [header.map(csvCell).join(',')];
+            (rows || []).forEach(function(r) {
+                const roleLabel = (ROLE_LABELS[r.role] || {}).text || r.role || '';
+                lines.push([
+                    r.group,
+                    r.username,
+                    roleLabel,
+                    formatDateTimeFa(r.joinedAt),
+                    r.active ? '' : formatDateTimeFa(r.leftAt),
+                    Math.max(0, Math.round(r.durationSec || 0)),
+                    r.active ? 'آنلاین' : 'خارج‌شده',
+                ].map(csvCell).join(','));
+            });
+            const blob = new Blob(['\uFEFFsep=,\r\n' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'attendance.csv';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        }
+        function escapeHtmlCell(v) {
+            if (window['SkyroomCore'] && typeof window['SkyroomCore'].escapeHtmlCell === 'function')
+                return window['SkyroomCore'].escapeHtmlCell(v);
+            const raw = String(v == null ? '' : v);
+            const safe = /^[=+\-@\t\r]/.test(raw) ? ("'" + raw) : raw;
+            return safe
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+        function exportAttendanceXLSClient(rows) {
+            if (!Array.isArray(rows) || rows.length === 0) {
+                showToast('هیچ رکوردی برای خروجی گرفتن وجود ندارد.', 'warning');
+                return;
+            }
+            const header = ['کلاس', 'نام کاربر', 'نقش', 'زمان ورود', 'زمان خروج', 'مدت حضور (دقیقه)', 'وضعیت'];
+            let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" lang="fa" dir="rtl"><head><meta charset="utf-8"><style>table{border-collapse:collapse;direction:rtl;font-family:Vazirmatn,Tahoma,sans-serif;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right;}th{background:#0f766e;color:#ffffff;font-weight:bold;}.txt{mso-number-format:"\\@";}</style></head><body><table><thead><tr>';
+            header.forEach(function(h) { html += '<th>' + escapeHtmlCell(h) + '</th>'; });
+            html += '</tr></thead><tbody>';
+            rows.forEach(function(r) {
+                const roleLabel = (ROLE_LABELS[r.role] || {}).text || r.role || '';
+                const mins = Math.round(((r.durationSec || 0) / 60) * 10) / 10;
+                const cells = [
+                    { v: r.group, cls: 'txt' },
+                    { v: r.username, cls: 'txt' },
+                    { v: roleLabel, cls: '' },
+                    { v: formatDateTimeFa(r.joinedAt), cls: 'txt' },
+                    { v: r.active ? '' : formatDateTimeFa(r.leftAt), cls: 'txt' },
+                    { v: mins, cls: '' },
+                    { v: r.active ? 'آنلاین' : 'خارج‌شده', cls: '' },
+                ];
+                html += '<tr>';
+                cells.forEach(function(c) {
+                    html += '<td' + (c.cls ? ' class="' + c.cls + '"' : '') + '>' + escapeHtmlCell(c.v) + '</td>';
+                });
+                html += '</tr>';
+            });
+            html += '</tbody></table></body></html>';
+            const blob = new Blob(['\uFEFF' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'attendance.xls';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        }
+        if ($('att-view-log-btn')) {
+            $('att-view-log-btn').addEventListener('click', function() {
+                attViewMode = 'log';
+                attPage = 1;
+                loadAttendance();
+            });
+        }
+        if ($('att-view-summary-btn')) {
+            $('att-view-summary-btn').addEventListener('click', function() {
+                attViewMode = 'summary';
+                attPage = 1;
+                loadAttendance();
+            });
+        }
+        if ($('att-page-size')) {
+            $('att-page-size').addEventListener('change', function() {
+                const n = parseInt($('att-page-size').value, 10);
+                attPageSize = (!isNaN(n) && n >= 1 && n <= 200) ? n : 25;
+                attPage = 1;
+                loadAttendance();
+            });
+        }
+        if ($('att-page-prev')) {
+            $('att-page-prev').addEventListener('click', function() {
+                if (attPage > 1) {
+                    attPage--;
+                    loadAttendance();
+                }
+            });
+        }
+        if ($('att-page-next')) {
+            $('att-page-next').addEventListener('click', function() {
+                if (attPage < attTotalPages) {
+                    attPage++;
+                    loadAttendance();
+                }
+            });
+        }
+        if ($('att-export-xls-btn')) {
+            $('att-export-xls-btn').addEventListener('click', async function() {
+                const g = $('att-group-filter') ? $('att-group-filter').value : '';
+                const q = $('att-search') ? $('att-search').value.trim() : '';
+                const endpoint = '/admin/api/attendance/export.xlsx?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q);
+                try {
+                    const resp = await fetch(endpoint, { credentials: 'same-origin' });
+                    if (resp.status === 401) {
+                        STATE.authenticated = false;
+                        stopPolling();
+                        renderAuthView();
+                        return;
+                    }
+                    if (!resp.ok) throw new Error('تولید فایل اکسل ناموفق بود.');
+                    const blob = await resp.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'attendance.xlsx';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+                } catch (err) {
+                    showToast(err.message, 'error');
+                }
+            });
+        }
+        $('att-export-btn').addEventListener('click', async function(ev) {
+            ev.preventDefault();
+            try {
+                const g = $('att-group-filter') ? $('att-group-filter').value : '';
+                const q = $('att-search') ? $('att-search').value.trim() : '';
+                const rows = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q)) || [];
+                STATE.attendanceRows = rows;
+                exportAttendanceCSVClient(rows);
+            } catch (err) {
+                if (err.status !== 401) showToast(err.message, 'error');
+            }
+        });
+        if ($('att-print-btn')) {
+            $('att-print-btn').addEventListener('click', function() { window.print(); });
+        }
+        $('att-group-filter').addEventListener('change', function() {
+            attPage = 1;
+            loadAttendance();
+        });
         $('att-clear-btn').addEventListener('click', async function() {
             if (!window.confirm('تاریخچه خروج‌های ثبت‌شده پاک شود؟')) return;
             const g = $('att-group-filter').value;
             try {
                 await api('DELETE', '/admin/api/attendance?group=' + encodeURIComponent(g));
                 showToast('تاریخچه حضور و غیاب پاکسازی شد.', 'success');
+                attPage = 1;
                 loadAttendance();
             } catch (err) { showToast(err.message, 'error'); }
         });
@@ -1201,20 +1837,52 @@
             if (/^#[0-9a-fA-F]{6}$/.test($('brand-color-hex').value.trim()))
                 $('brand-color-picker').value = $('brand-color-hex').value.trim();
         });
+        document.querySelectorAll('[data-brand-preset]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                const hex = btn.getAttribute('data-brand-preset');
+                if (hex) {
+                    $('brand-color-hex').value = hex;
+                    $('brand-color-picker').value = hex;
+                }
+            });
+        });
 
         $('settings-form').addEventListener('submit', async function(e) {
             e.preventDefault();
             try {
-                const parsedMax = parseInt($('set-global-max').value, 10);
-                const parsedPub = parseInt($('set-pub-limit').value, 10);
-                if (isNaN(parsedMax) || parsedMax < 0) {
+                const maxRaw = $('set-global-max').value.trim();
+                const pubRaw = $('set-pub-limit').value.trim();
+                const parsedMax = parseInt(maxRaw, 10);
+                const parsedPub = parseInt(pubRaw, 10);
+                if (maxRaw === '' || isNaN(parsedMax) || parsedMax < 0) {
                     showToast('سقف کل کاربران نامعتبر است.', 'error');
+                    return;
+                }
+                if (pubRaw === '' || isNaN(parsedPub) || parsedPub < 1) {
+                    showToast('حد هشدار استریم‌های هم‌زمان نامعتبر است (حداقل ۱).', 'error');
+                    return;
+                }
+                const ipRaw = $('set-max-per-ip') ? $('set-max-per-ip').value.trim() : '4';
+                const parsedIP = parseInt(ipRaw, 10);
+                if (ipRaw === '' || isNaN(parsedIP) || parsedIP < 0 || parsedIP > 1000) {
+                    showToast('سقف اتصال برای هر IP نامعتبر است.', 'error');
+                    return;
+                }
+                const dsRaw = $('set-auto-downshift') ? $('set-auto-downshift').value.trim() : '50';
+                const parsedDS = parseInt(dsRaw, 10);
+                if (dsRaw === '' || isNaN(parsedDS) || parsedDS < 0 || parsedDS > 5000) {
+                    showToast('آستانه کاهش خودکار کیفیت نامعتبر است.', 'error');
                     return;
                 }
                 const saved = await api('PUT', '/admin/api/settings', {
                     globalMaxClients: parsedMax,
-                    safePublisherLimit: isNaN(parsedPub) || parsedPub < 1 ? 4 : parsedPub,
+                    safePublisherLimit: parsedPub,
                     publicBaseURL: $('set-base-url').value.trim(),
+                    maxConnsPerIP: parsedIP,
+                    autoDownshiftThreshold: parsedDS,
+                    showPublicRooms: !!($('set-show-public') && $('set-show-public').checked),
+                    autoConvertMP4: !!($('set-auto-convert-mp4') && $('set-auto-convert-mp4').checked),
+                    deleteSourceAfterMP4: !!($('set-delete-after-mp4') && $('set-delete-after-mp4').checked),
                     branding: {
                         brandName: $('brand-name').value.trim(),
                         homeTitle: $('brand-home-title').value.trim(),
@@ -1247,10 +1915,15 @@
             }
         });
 
-        // Pause polling when tab hidden (zero unnecessary CPU/network)
+        // Pause polling/SSE when tab hidden; restart SSE cleanly when returning
         document.addEventListener('visibilitychange', function() {
-            if (!document.hidden && STATE.authenticated && STATE.activeTab === 'dashboard')
+            if (document.hidden) {
+                stopPolling();
+            } else if (STATE.authenticated && STATE.activeTab === 'dashboard') {
                 refreshDashboard();
+                if (!STATE.eventSource)
+                    startPolling();
+            }
         });
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {

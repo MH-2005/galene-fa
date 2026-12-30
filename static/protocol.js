@@ -424,12 +424,16 @@ ServerConnection.prototype.connect = function(url) {
         case 'joined':
             if(m.kind === 'leave' || m.kind === 'fail') {
                 for(let id in sc.users) {
+                    const oldUser = sc.users[id];
                     delete(sc.users[id]);
                     if(sc.onuser)
-                        sc.onuser.call(sc, id, 'delete');
+                        sc.onuser.call(sc, id, 'delete', oldUser);
                 }
+                sc.group = null;
                 sc.username = null;
                 sc.permissions = [];
+                sc.slidesToken = null;
+                sc.slidesViewToken = null;
                 sc.rtcConfiguration = null;
             } else if(m.kind === 'join' || m.kind == 'change') {
                 if(m.kind === 'join' && sc.group) {
@@ -441,6 +445,8 @@ ServerConnection.prototype.connect = function(url) {
                 sc.group = m.group;
                 sc.username = m.username;
                 sc.permissions = m.permissions || [];
+                sc.slidesToken = m.slidesToken || null;
+                sc.slidesViewToken = m.slidesViewToken || null;
                 sc.rtcConfiguration = m.rtcConfiguration || null;
             }
             if(sc.onjoined)
@@ -449,7 +455,8 @@ ServerConnection.prototype.connect = function(url) {
                                  m.status, m.data,
                                  m.error || null, m.value || null);
             break;
-        case 'user':
+        case 'user': {
+            let deletedUser = null;
             switch(m.kind) {
             case 'add':
                 if(m.id in sc.users)
@@ -484,6 +491,7 @@ ServerConnection.prototype.connect = function(url) {
                     if(f.userid === m.id)
                         f.fail('user has gone away');
                 }
+                deletedUser = sc.users[m.id] || null;
                 delete(sc.users[m.id]);
                 break;
             default:
@@ -491,8 +499,9 @@ ServerConnection.prototype.connect = function(url) {
                 return;
             }
             if(sc.onuser)
-                sc.onuser.call(sc, m.id, m.kind);
+                sc.onuser.call(sc, m.id, m.kind, deletedUser);
             break;
+        }
         case 'chat':
         case 'chathistory':
             if(sc.onchat)

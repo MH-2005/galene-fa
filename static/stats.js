@@ -28,8 +28,21 @@
             return;
         }
 
+        table.replaceChildren();
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        ['اتاق', 'کلاینت', 'اتصال / لایه', 'جهت / نرخ بیت', 'بیت‌ریت', 'اتلاف بسته', 'تأخیر'].forEach(function(label) {
+            const th = document.createElement('th');
+            th.textContent = label;
+            htr.appendChild(th);
+        });
+        thead.appendChild(htr);
+        const tbody = document.createElement('tbody');
+        table.appendChild(thead);
+        table.appendChild(tbody);
+
         for (let i = 0; i < l.length; i++)
-            formatGroup(table, l[i]);
+            formatGroup(tbody, l[i]);
     }
 
     function formatGroup(table, group) {

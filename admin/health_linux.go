@@ -110,11 +110,16 @@ func (m *Manager) sampleProcCPU() (float64, bool) {
 		m.hasCPU = true
 		return 0, false
 	}
+	if total < m.lastTotal || idle < m.lastIdle {
+		m.lastTotal = total
+		m.lastIdle = idle
+		return 0, false
+	}
 	dt := total - m.lastTotal
 	di := idle - m.lastIdle
 	m.lastTotal = total
 	m.lastIdle = idle
-	if dt == 0 {
+	if dt == 0 || di > dt {
 		return 0, false
 	}
 	pct := float64(dt-di) / float64(dt) * 100.0

@@ -1049,23 +1049,24 @@ func sendSR(conn *rtpDownConnection) error {
 		if remoteNTP != 0 {
 			srTime := rtptime.NTPToTime(remoteNTP)
 			d := now.Sub(srTime)
-			if d > 0 && d < time.Hour {
+			// Skip emitting SenderReport when clock skew yields an invalid RTP timestamp.
+			if d >= 0 && d < time.Hour {
 				delay := rtptime.FromDuration(
 					d, clockrate,
 				)
 				nowRTP = remoteRTP + uint32(delay)
-			}
 
-			p, b := t.rate.Totals()
-			packets = append(packets,
-				&rtcp.SenderReport{
-					SSRC:        uint32(t.ssrc),
-					NTPTime:     nowNTP,
-					RTPTime:     nowRTP,
-					PacketCount: uint32(p),
-					OctetCount:  uint32(b),
-				})
-			t.setSRTime(jiffies, nowNTP)
+				p, b := t.rate.Totals()
+				packets = append(packets,
+					&rtcp.SenderReport{
+						SSRC:        uint32(t.ssrc),
+						NTPTime:     nowNTP,
+						RTPTime:     nowRTP,
+						PacketCount: uint32(p),
+						OctetCount:  uint32(b),
+					})
+				t.setSRTime(jiffies, nowNTP)
+			}
 		}
 
 		cname := t.cname.Load()

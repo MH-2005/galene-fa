@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"runtime"
 	"sort"
@@ -47,6 +48,7 @@ type BulkPreviewResult struct {
 	Rows         []BulkRowPreview `json:"rows"`
 	ValidCount   int              `json:"validCount"`
 	InvalidCount int              `json:"invalidCount"`
+	Truncated    bool             `json:"truncated,omitempty"`
 }
 
 func toUserDTO(u UserRecord) UserDTO {
@@ -101,12 +103,39 @@ func (m *Manager) ListUsers(query, roleFilter, classFilter string) []UserDTO {
 }
 
 func (m *Manager) syncGroupSlugsLocked(slugs map[string]bool) error {
+	snapshots := make(map[string][]byte, len(slugs))
+	existed := make(map[string]bool, len(slugs))
+	rollback := func() {
+		for slug, had := range existed {
+			p, err := m.safeGroupPath(slug)
+			if err != nil {
+				continue
+			}
+			if had {
+				_ = os.WriteFile(p, snapshots[slug], 0644)
+			} else {
+				_ = os.Remove(p)
+			}
+		}
+	}
+
 	for slug := range slugs {
-		raw, err := m.readRawGroupLocked(slug)
-		if errors.Is(err, os.ErrNotExist) {
+		p, err := m.safeGroupPath(slug)
+		if err != nil {
+			rollback()
+			return err
+		}
+		prevBytes, statErr := os.ReadFile(p)
+		if errors.Is(statErr, os.ErrNotExist) {
 			continue
 		}
+		if statErr != nil {
+			rollback()
+			return statErr
+		}
+		raw, err := m.readRawGroupLocked(slug)
 		if err != nil {
+			rollback()
 			return err
 		}
 		usersObj := rawUsersMap(raw)
@@ -120,19 +149,46 @@ func (m *Manager) syncGroupSlugsLocked(slugs map[string]bool) error {
 		}
 		raw["users"] = usersObj
 		if err := m.writeRawGroupLocked(slug, raw); err != nil {
+			rollback()
 			return err
 		}
+		existed[slug] = true
+		snapshots[slug] = prevBytes
 	}
 	return nil
 }
 
 func (m *Manager) removeUserFromSlugsLocked(username string, slugs map[string]bool) error {
+	snapshots := make(map[string][]byte, len(slugs))
+	existed := make(map[string]bool, len(slugs))
+	rollback := func() {
+		for slug, had := range existed {
+			p, err := m.safeGroupPath(slug)
+			if err != nil {
+				continue
+			}
+			if had {
+				_ = os.WriteFile(p, snapshots[slug], 0644)
+			}
+		}
+	}
 	for slug := range slugs {
-		raw, err := m.readRawGroupLocked(slug)
-		if errors.Is(err, os.ErrNotExist) {
+		p, err := m.safeGroupPath(slug)
+		if err != nil {
+			rollback()
+			return err
+		}
+		prevBytes, readErr := os.ReadFile(p)
+		if errors.Is(readErr, os.ErrNotExist) {
 			continue
 		}
+		if readErr != nil {
+			rollback()
+			return readErr
+		}
+		raw, err := m.readRawGroupLocked(slug)
 		if err != nil {
+			rollback()
 			return err
 		}
 		usersObj := rawUsersMap(raw)
@@ -140,8 +196,11 @@ func (m *Manager) removeUserFromSlugsLocked(username string, slugs map[string]bo
 			delete(usersObj, username)
 			raw["users"] = usersObj
 			if err := m.writeRawGroupLocked(slug, raw); err != nil {
+				rollback()
 				return err
 			}
+			existed[slug] = true
+			snapshots[slug] = prevBytes
 		}
 	}
 	return nil
@@ -158,8 +217,8 @@ func (m *Manager) CreateUser(req userWriteReq) (UserDTO, error) {
 	if err := ValidateUsername(username); err != nil {
 		return UserDTO{}, err
 	}
-	if len(req.Password) < 4 {
-		return UserDTO{}, errors.New("رمز عبور باید حداقل ۴ کاراکتر باشد")
+	if err := ValidatePassword(req.Password, 4); err != nil {
+		return UserDTO{}, err
 	}
 	role := req.DefaultRole
 	if role == "" {
@@ -230,8 +289,8 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 	}
 	var newPW *group.Password
 	if req.Password != "" {
-		if len(req.Password) < 4 {
-			return UserDTO{}, errors.New("رمز عبور باید حداقل ۴ کاراکتر باشد")
+		if err := ValidatePassword(req.Password, 4); err != nil {
+			return UserDTO{}, err
 		}
 		hashed, err := hashPassword(req.Password, bcryptCostUser)
 		if err != nil {
@@ -299,6 +358,17 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 		m.mu.Unlock()
 		return UserDTO{}, err
 	}
+	// Snapshot touchedAdd files before mutating so a removeUserFromSlugsLocked failure rolls back cleanly
+	addSnapshots := make(map[string][]byte, len(touchedAdd))
+	addExisted := make(map[string]bool, len(touchedAdd))
+	for slug := range touchedAdd {
+		if p, perr := m.safeGroupPath(slug); perr == nil {
+			if prev, rerr := os.ReadFile(p); rerr == nil {
+				addExisted[slug] = true
+				addSnapshots[slug] = prev
+			}
+		}
+	}
 	if err := m.syncGroupSlugsLocked(touchedAdd); err != nil {
 		m.users[username] = old
 		_ = m.saveUsersLocked()
@@ -306,6 +376,13 @@ func (m *Manager) UpdateUser(username string, req userWriteReq) (UserDTO, error)
 		return UserDTO{}, err
 	}
 	if err := m.removeUserFromSlugsLocked(username, touchedRemove); err != nil {
+		for slug, had := range addExisted {
+			if had {
+				if p, perr := m.safeGroupPath(slug); perr == nil {
+					_ = os.WriteFile(p, addSnapshots[slug], 0644)
+				}
+			}
+		}
 		m.users[username] = old
 		_ = m.saveUsersLocked()
 		m.mu.Unlock()
@@ -368,6 +445,8 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 	seen := make(map[string]bool)
 	res := BulkPreviewResult{Rows: make([]BulkRowPreview, 0)}
 	lineNo := 0
+	dataRows := 0
+	seenFirstDataRow := false
 
 	for {
 		rec, err := r.Read()
@@ -386,8 +465,20 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			continue
 		}
 		uname := strings.TrimSpace(rec[0])
-		if lineNo == 1 && strings.EqualFold(uname, "username") {
-			continue
+		if !seenFirstDataRow {
+			seenFirstDataRow = true
+			if strings.EqualFold(uname, "username") {
+				continue
+			}
+		}
+		dataRows++
+		if dataRows > 500 {
+			res.Truncated = true
+			res.Rows = append(res.Rows, BulkRowPreview{
+				Line: lineNo, Valid: false, Error: "تعداد ردیف‌ها از سقف مجاز (۵۰۰ کاربر) بیشتر است",
+			})
+			res.InvalidCount++
+			break
 		}
 		pass := ""
 		if len(rec) >= 2 {
@@ -414,8 +505,8 @@ func (m *Manager) ParseBulkCSV(rawCSV string) BulkPreviewResult {
 			row.Error = ErrInvalidUsername.Error()
 		case existing[uname] || seen[uname]:
 			row.Error = "نام کاربری تکراری است"
-		case len(pass) < 4:
-			row.Error = "رمز عبور باید حداقل ۴ کاراکتر باشد"
+		case ValidatePassword(pass, 4) != nil:
+			row.Error = ValidatePassword(pass, 4).Error()
 		case !validRole(role):
 			row.Error = "نقش نامعتبر (op / present / message / observe)"
 		default:
@@ -440,6 +531,79 @@ type BulkImportResult struct {
 	Rows         []BulkRowPreview `json:"rows"`
 }
 
+// BulkJSONRow represents a single client-parsed user row submitted as JSON.
+type BulkJSONRow struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	DisplayName string `json:"displayName"`
+	Role        string `json:"role"`
+}
+
+// BulkImportRows validates client-parsed JSON rows and commits them atomically.
+func (m *Manager) BulkImportRows(rows []BulkJSONRow, targetClasses []string) (BulkImportResult, error) {
+	// Safety cap to prevent DoS via excessive bcrypt hashing in a single request.
+	const maxBulkImportRows = 500
+	if len(rows) > maxBulkImportRows {
+		return BulkImportResult{}, errors.New("حداکثر ۵۰۰ کاربر در هر بار ورود گروهی مجاز است.")
+	}
+	touched := make(map[string]bool, len(targetClasses))
+	for _, slug := range targetClasses {
+		if err := ValidateSlug(slug); err != nil {
+			return BulkImportResult{}, err
+		}
+		touched[slug] = true
+	}
+
+	m.mu.RLock()
+	existing := make(map[string]bool, len(m.users))
+	for k := range m.users {
+		existing[k] = true
+	}
+	m.mu.RUnlock()
+
+	seen := make(map[string]bool, len(rows))
+	preview := BulkPreviewResult{Rows: make([]BulkRowPreview, 0, len(rows))}
+	for i, r := range rows {
+		uname := strings.TrimSpace(r.Username)
+		pass := strings.TrimSpace(r.Password)
+		dname := strings.TrimSpace(r.DisplayName)
+		if dname == "" {
+			dname = uname
+		}
+		role := strings.ToLower(strings.TrimSpace(r.Role))
+		if role == "" {
+			role = "message"
+		}
+		row := BulkRowPreview{
+			Line:        i + 1,
+			Username:    uname,
+			DisplayName: dname,
+			Role:        role,
+			plainPass:   pass,
+		}
+		switch {
+		case ValidateUsername(uname) != nil:
+			row.Error = ErrInvalidUsername.Error()
+		case existing[uname] || seen[uname]:
+			row.Error = "نام کاربری تکراری است"
+		case ValidatePassword(pass, 4) != nil:
+			row.Error = ValidatePassword(pass, 4).Error()
+		case !validRole(role):
+			row.Error = "نقش نامعتبر (op / present / message / observe)"
+		default:
+			row.Valid = true
+			seen[uname] = true
+		}
+		if row.Valid {
+			preview.ValidCount++
+		} else {
+			preview.InvalidCount++
+		}
+		preview.Rows = append(preview.Rows, row)
+	}
+	return m.bulkImportFromPreview(preview, touched)
+}
+
 // BulkImport hashes valid rows with bounded concurrency (= GOMAXPROCS) and
 // writes data/users.json + all target groups/*.json in one atomic sync pass.
 func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportResult, error) {
@@ -452,6 +616,13 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 	}
 
 	preview := m.ParseBulkCSV(rawCSV)
+	if preview.Truncated || len(preview.Rows) > 500 {
+		return BulkImportResult{}, errors.New("حداکثر ۵۰۰ کاربر در هر بار ورود گروهی مجاز است.")
+	}
+	return m.bulkImportFromPreview(preview, touched)
+}
+
+func (m *Manager) bulkImportFromPreview(preview BulkPreviewResult, touched map[string]bool) (BulkImportResult, error) {
 	validRows := make([]BulkRowPreview, 0, preview.ValidCount)
 	for _, row := range preview.Rows {
 		if row.Valid {
@@ -501,6 +672,14 @@ func (m *Manager) BulkImport(rawCSV string, targetClasses []string) (BulkImportR
 	m.mu.Lock()
 	for i, row := range validRows {
 		if errs[i] != nil {
+			for j := range preview.Rows {
+				if preview.Rows[j].Line == row.Line {
+					preview.Rows[j].Valid = false
+					preview.Rows[j].Error = "خطا در رمزنگاری گذرواژه"
+					preview.InvalidCount++
+					break
+				}
+			}
 			continue
 		}
 		if _, exists := m.users[row.Username]; exists {
@@ -581,7 +760,10 @@ func (m *Manager) SyncUserPassword(groupName, username string, pw group.Password
 		}
 	}
 	if err := m.syncGroupSlugsLocked(otherSlugs); err != nil {
+		m.users[username] = old
+		_ = m.saveUsersLocked()
 		m.mu.Unlock()
+		log.Printf("SyncUserPassword failed for %s: %v", username, err)
 		return
 	}
 	m.mu.Unlock()

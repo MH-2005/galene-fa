@@ -82,6 +82,8 @@
         const pairs = [
             ['room-menu-btn', 'room-menu-dropdown'],
             ['chat-menu-btn', 'chat-menu-dropdown'],
+            ['tools-menu-btn', 'tools-menu-dropdown'],
+            ['reaction-btn', 'reaction-popover'],
         ];
         pairs.forEach(function(pair) {
             const btn = document.getElementById(pair[0]);
@@ -282,6 +284,15 @@
         // Dropdowns
         bindDropdown('room-menu-btn', 'room-menu-dropdown');
         bindDropdown('chat-menu-btn', 'chat-menu-dropdown');
+        bindDropdown('tools-menu-btn', 'tools-menu-dropdown');
+        const toolsDrop = document.getElementById('tools-menu-dropdown');
+        if (toolsDrop) {
+            toolsDrop.addEventListener('click', function(e) {
+                const target = /** @type {HTMLElement} */(e.target);
+                if (target.closest && target.closest('.sr-dropdown-item'))
+                    closeAllDropdowns();
+            });
+        }
         document.addEventListener('click', closeAllDropdowns);
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {
@@ -289,6 +300,8 @@
                 closeModal('settings-modal');
                 closeModal('stats-modal');
                 closeModal('close-room-modal');
+                closeModal('poll-modal');
+                closeModal('qa-modal');
             }
         });
 
@@ -334,17 +347,31 @@
         const stageCol = document.getElementById('right');
         if (fsBtn && stageCol) {
             fsBtn.addEventListener('click', function() {
-                if (document.fullscreenElement) {
-                    if (document.exitFullscreen)
-                        document.exitFullscreen();
-                } else if (stageCol.requestFullscreen) {
-                    stageCol.requestFullscreen();
+                const doc = /** @type {any} */(document);
+                const stage = /** @type {any} */(stageCol);
+                if (document.fullscreenElement || doc.webkitFullscreenElement) {
+                    const exit = document.exitFullscreen || doc.webkitExitFullscreen;
+                    if (exit) {
+                        const res = exit.call(document);
+                        if (res && typeof res.catch === 'function')
+                            res.catch(function() { /* ignore */ });
+                    }
+                } else {
+                    const req = stageCol.requestFullscreen || stage.webkitRequestFullscreen;
+                    if (req) {
+                        const res = req.call(stageCol);
+                        if (res && typeof res.catch === 'function')
+                            res.catch(function() { /* ignore */ });
+                    }
                 }
             });
-            document.addEventListener('fullscreenchange', function() {
+            const onFsChange = function() {
+                const doc = /** @type {any} */(document);
                 if (fsIcon)
-                    fsIcon.setAttribute('href', document.fullscreenElement ? '/icons.svg#icon-minimize' : '/icons.svg#icon-maximize');
-            });
+                    fsIcon.setAttribute('href', (document.fullscreenElement || doc.webkitFullscreenElement) ? '/icons.svg#icon-minimize' : '/icons.svg#icon-maximize');
+            };
+            document.addEventListener('fullscreenchange', onFsChange);
+            document.addEventListener('webkitfullscreenchange', onFsChange);
         }
 
         // Side column split vs tabs

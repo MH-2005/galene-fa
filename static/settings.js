@@ -99,20 +99,29 @@ function storeSettings(settings) {
 function getSettings() {
     if (fallbackSettings)
         return Object.assign({}, fallbackSettings);
-    let persistent = readJSONStore(window.localStorage, PERSISTENT_STORAGE_KEY);
-    if (Object.keys(persistent).length === 0) {
-        let legacy = readJSONStore(window.localStorage, LEGACY_PERSISTENT_STORAGE_KEY);
-        if (Object.keys(legacy).length > 0) {
-            persistent = legacy;
-            try {
-                window.localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify(legacy));
-                window.localStorage.removeItem(LEGACY_PERSISTENT_STORAGE_KEY);
-            } catch (e) {
-                // ignore migration errors
+    let persistent = {};
+    try {
+        if (window.localStorage) {
+            persistent = readJSONStore(window.localStorage, PERSISTENT_STORAGE_KEY);
+            if (Object.keys(persistent).length === 0) {
+                let legacy = readJSONStore(window.localStorage, LEGACY_PERSISTENT_STORAGE_KEY);
+                if (Object.keys(legacy).length > 0) {
+                    persistent = legacy;
+                    window.localStorage.setItem(PERSISTENT_STORAGE_KEY, JSON.stringify(legacy));
+                    window.localStorage.removeItem(LEGACY_PERSISTENT_STORAGE_KEY);
+                }
             }
         }
+    } catch (e) {
+        // ignore storage access/migration errors (e.g. blocked third-party storage)
     }
-    let session = readJSONStore(window.sessionStorage, SESSION_STORAGE_KEY);
+    let session = {};
+    try {
+        if (window.sessionStorage)
+            session = readJSONStore(window.sessionStorage, SESSION_STORAGE_KEY);
+    } catch (e) {
+        // ignore storage access errors
+    }
     return Object.assign({}, persistent, session);
 }
 

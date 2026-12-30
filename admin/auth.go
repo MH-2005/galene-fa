@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,18 +16,32 @@ import (
 
 const (
 	sessionCookieName = "galene_admin_session"
-	sessionTTL        = 8 * time.Hour
+	defaultSessionTTL = 2 * time.Hour
+	sessionIdleTTL    = 30 * time.Minute
 	maxSessions       = 64
 
-	rateWindow  = 60 * time.Second
-	maxFailures = 5
+	rateWindow     = 60 * time.Second
+	maxFailures    = 5
+	maxAttemptKeys = 4096
 )
 
+var sessionTTL = resolveSessionTTL()
+
+func resolveSessionTTL() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("GALENE_ADMIN_SESSION_TTL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d >= 10*time.Minute && d <= 24*time.Hour {
+			return d
+		}
+	}
+	return defaultSessionTTL
+}
+
 type session struct {
-	id        string
-	username  string
-	csrfToken string
-	expiresAt time.Time
+	id         string
+	username   string
+	csrfToken  string
+	expiresAt  time.Time
+	lastSeenAt time.Time
 }
 
 type attemptWindow struct {
@@ -98,22 +113,37 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// checkRateLimit atomically reserves one attempt slot so concurrent bursts
+// cannot bypass maxFailures while bcrypt runs. Call clearLoginFailures on success.
 func (m *Manager) checkRateLimit(ip string) (bool, int) {
 	now := time.Now()
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
 
-	// Prune expired buckets opportunistically when map grows
-	if len(m.attempts) > 256 {
+	if len(m.attempts) >= maxAttemptKeys {
 		for k, v := range m.attempts {
 			if now.After(v.resetAt) {
 				delete(m.attempts, k)
+			}
+		}
+		if len(m.attempts) >= maxAttemptKeys {
+			var oldestKey string
+			var oldestReset time.Time
+			for k, v := range m.attempts {
+				if oldestKey == "" || v.resetAt.Before(oldestReset) {
+					oldestKey = k
+					oldestReset = v.resetAt
+				}
+			}
+			if oldestKey != "" {
+				delete(m.attempts, oldestKey)
 			}
 		}
 	}
 
 	w, ok := m.attempts[ip]
 	if !ok || now.After(w.resetAt) {
+		m.attempts[ip] = &attemptWindow{fails: 1, resetAt: now.Add(rateWindow)}
 		return true, 0
 	}
 	if w.fails >= maxFailures {
@@ -123,19 +153,13 @@ func (m *Manager) checkRateLimit(ip string) (bool, int) {
 		}
 		return false, secs
 	}
+	w.fails++
 	return true, 0
 }
 
 func (m *Manager) recordLoginFailure(ip string) {
-	now := time.Now()
-	m.authMu.Lock()
-	defer m.authMu.Unlock()
-	w, ok := m.attempts[ip]
-	if !ok || now.After(w.resetAt) {
-		m.attempts[ip] = &attemptWindow{fails: 1, resetAt: now.Add(rateWindow)}
-		return
-	}
-	w.fails++
+	// Attempt slot is already reserved atomically in checkRateLimit.
+	_ = ip
 }
 
 func (m *Manager) clearLoginFailures(ip string) {
@@ -155,18 +179,19 @@ func (m *Manager) createSession(username string) (*session, error) {
 	}
 	now := time.Now()
 	s := &session{
-		id:        id,
-		username:  username,
-		csrfToken: csrf,
-		expiresAt: now.Add(sessionTTL),
+		id:         id,
+		username:   username,
+		csrfToken:  csrf,
+		expiresAt:  now.Add(sessionTTL),
+		lastSeenAt: now,
 	}
 
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
 
-	// Clean expired and enforce maxSessions cap
+	// Clean expired and idle-expired sessions, then enforce maxSessions cap
 	for k, existing := range m.sessions {
-		if now.After(existing.expiresAt) {
+		if now.After(existing.expiresAt) || (!existing.lastSeenAt.IsZero() && now.Sub(existing.lastSeenAt) > sessionIdleTTL) {
 			delete(m.sessions, k)
 		}
 	}
@@ -199,10 +224,11 @@ func (m *Manager) getSession(r *http.Request) *session {
 	if !ok {
 		return nil
 	}
-	if now.After(s.expiresAt) {
+	if now.After(s.expiresAt) || (!s.lastSeenAt.IsZero() && now.Sub(s.lastSeenAt) > sessionIdleTTL) {
 		delete(m.sessions, c.Value)
 		return nil
 	}
+	s.lastSeenAt = now
 	return s
 }
 

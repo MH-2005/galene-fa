@@ -162,12 +162,14 @@ CameraTest.prototype.startAnalyser = async function() {
     if(this.analyser)
         await this.stopAnalyser();
 
-    this.audioContext = new AudioContext();
-    this.analyser = this.audioContext.createAnalyser();
-    this.analyser.fftSize = 512;
     let src = this.video.srcObject;
     if(!(src instanceof MediaStream))
         throw new Error('Unexpected type for srcObject');
+    if(src.getAudioTracks().length === 0)
+        return;
+    this.audioContext = new AudioContext();
+    this.analyser = this.audioContext.createAnalyser();
+    this.analyser.fftSize = 512;
     let source = this.audioContext.createMediaStreamSource(src);
     source.connect(this.analyser);
     if(this.audioContext.state === "suspended") {
@@ -180,6 +182,10 @@ CameraTest.prototype.startAnalyser = async function() {
 }
 
 CameraTest.prototype.stopAnalyser = async function() {
+    if(this.drawId) {
+        cancelAnimationFrame(this.drawId);
+        this.drawId = null;
+    }
     if(!this.analyser)
         return;
     try {

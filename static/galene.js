@@ -49,11 +49,86 @@ let privateTargetName = '';
 let unreadChatCount = 0;
 let pinnedLocalId = null;
 let whiteboardStreamId = null;
+let slidesSessionPromise = null;
+let slidesSessionToken = '';
 let statsPollTimer = null;
 let prevStatsSnapshot = null;
 let desiredCamAudio = false;
 let desiredCamVideo = false;
+let localMediaBusy = false;
+let lastLocalRecBlobUrl = '';
 let activeAudioCtx = null;
+let hiddenTabPaused = false;
+let hiddenTabTimer = null;
+let pushToTalkActive = false;
+let audioOnlyMode = false;
+let audioSaverSuggested = false;
+let autoDownshiftThreshold = 50;
+let autoDownshiftTier = 'normal';
+let autoDownshiftCap = { tier: 'normal', width: 0, height: 0, maxBitrate: 0 };
+
+function readAutoDownshiftFromBranding(b) {
+    if(b && typeof b.autoDownshiftThreshold === 'number')
+        autoDownshiftThreshold = b.autoDownshiftThreshold;
+}
+readAutoDownshiftFromBranding(window['FastRoomBranding']);
+document.addEventListener('fastroom:branding', function(ev) {
+    readAutoDownshiftFromBranding(/** @type {CustomEvent} */(ev).detail);
+    if(typeof updateAttendeeCounts === 'function')
+        updateAttendeeCounts();
+});
+let activeSpeakerLimit = false;
+let activeChatTab = 'public'; // 'public' | 'mods'
+let wantModMsg = false;
+let modInboxThreads = {};
+let activeModThreadId = null;
+let modInboxTotalUnread = 0;
+/** @type {Map<string, number>} */
+let recentSpeakers = new Map();
+const VIRTUAL_USER_THRESHOLD = 120;
+const VIRTUAL_ROW_HEIGHT = 46;
+const VIRTUAL_OVERSCAN = 8;
+/** @type {Array<{ id: string, el: HTMLElement }>} */
+let virtualSortedRows = [];
+let virtualScrollBound = false;
+let virtualRenderScheduled = false;
+/** @type {Array<any>} */
+let qaItems = [];
+const QA_MAX_ITEMS = 200;
+let qaRenderScheduled = false;
+let pollRenderScheduled = false;
+let lastVirtualRange = '';
+/** @type {Map<string, number>} */
+let lastReactionBySender = new Map();
+/** @type {Array<any>} */
+let pendingWbVecEvents = [];
+/** @type {Promise<any>|null} */
+let whiteboardLoadingPromise = null;
+const CHAT_DOM_MAX = 200;
+/** @type {Array<HTMLElement>} */
+let olderChatRows = [];
+let lastReactionSentAt = 0;
+/** @type {any} */
+let activePoll = null;
+/** @type {any} */
+let localMediaRecorder = null;
+/** @type {Array<Blob>} */
+let localRecChunks = [];
+/** @type {any} */
+let localRecOpfsDir = null;
+/** @type {any} */
+let localRecOpfsWritable = null;
+let localRecOpfsName = '';
+/** @type {Promise<void>} */
+let localRecWriteChain = Promise.resolve();
+/** @type {AudioContext|null} */
+let localRecAudioCtx = null;
+/** @type {MediaStream|null} */
+let localRecStream = null;
+/** @type {IntersectionObserver|null} */
+let peerVisibilityObserver = null;
+/** @type {Map<Element, string>} */
+let observedPeers = new Map();
 
 /**
  * Play a gentle two-note Web Audio chime when an operator grants presenting rights.
@@ -434,13 +509,36 @@ function setConnected(connected) {
     }
 }
 
+function setLoginBusy(busy) {
+    let btn = /** @type {HTMLButtonElement|null} */(document.getElementById('connectbutton'));
+    if(!btn) return;
+    btn.disabled = !!busy;
+    btn.textContent = busy ? 'در حال ورود...' : 'ورود به اتاق';
+}
+
+function saveSessionToken(g, tok) {
+    try {
+        if(!g) return;
+        const key = 'fastroom.token.' + g;
+        if(tok) sessionStorage.setItem(key, tok);
+        else sessionStorage.removeItem(key);
+    } catch(e) { /* ignore */ }
+}
+
+function loadSessionToken(g) {
+    try {
+        if(!g) return null;
+        return sessionStorage.getItem('fastroom.token.' + g) || null;
+    } catch(e) { return null; }
+}
+
 /**
  * Called when we connect to the server.
+ * Keep the login overlay visible until the server explicitly confirms join().
  *
  * @this {ServerConnection}
  */
 async function gotConnected() {
-    setConnected(true);
     await join();
 }
 
@@ -459,7 +557,7 @@ function setChangePassword(username) {
         a.target = '_blank';
         s.classList.remove('invisible');
     } else {
-        a.href = null;
+        a.removeAttribute('href');
         s.classList.add('invisible');
     }
 }
@@ -590,14 +688,22 @@ function scheduleReconnect() {
 function gotClose(code, reason) {
     closeUpMedia();
     closeSafariStream();
-    if(window['SkyroomWhiteboard'] && window['SkyroomWhiteboard'].isSharing())
-        window['SkyroomWhiteboard'].stopShare(true);
+    if(window['SkyroomWhiteboard']) {
+        if(window['SkyroomWhiteboard'].isSharing())
+            window['SkyroomWhiteboard'].stopShare(true);
+        if(window['SkyroomWhiteboard'].isVectorSharing && window['SkyroomWhiteboard'].isVectorSharing())
+            window['SkyroomWhiteboard'].stopVectorShare(true);
+    }
+    stopLocalRecording();
     whiteboardStreamId = null;
+    slidesSessionPromise = null;
+    slidesSessionToken = '';
     desiredCamAudio = false;
     desiredCamVideo = false;
     lastPermissions = [];
     pinnedLocalId = null;
     stopStatsPolling();
+    releasePushToTalk();
 
     let shouldRetry = SR_CORE ? SR_CORE.shouldAutoReconnect({
         manualDisconnect: manualDisconnect,
@@ -613,6 +719,8 @@ function gotClose(code, reason) {
     } else {
         cancelReconnect();
         wasJoined = false;
+        lastJoinPassword = '';
+        setLoginBusy(false);
         setConnected(false);
     }
     if(code !== 1000) {
@@ -730,8 +838,18 @@ function setButtonsVisibility() {
     let canRecord = isOp && permissions.indexOf('record') >= 0;
     let canToken = permissions.indexOf('token') >= 0;
     let canMessage = permissions.indexOf('message') >= 0;
-    let chatLocked = !!(groupData && groupData.chatLocked);
+    let chatLocked = getEffectiveChatMode() === 'closed';
+    let qaLocked = !!(groupData && groupData.qaLocked);
+    let reactionsLocked = !!(groupData && groupData.reactionsLocked);
+    let modeNow = getEffectiveChatMode();
+    let allowPrivNow = getAllowPrivateToOps();
     let canSendChat = connected && canMessage && (!chatLocked || isOp);
+    let canCompose = connected && (isOp || (canMessage && (
+        (activeChatTab === 'mods' && allowPrivNow && modeNow !== 'closed') ||
+        (modeNow === 'mods-only' && allowPrivNow) ||
+        modeNow === 'public' ||
+        modeNow === 'both'
+    )));
 
     // Unified Skyroom toolbar hides legacy Enable/Disable buttons
     setVisibility('presentbutton', false);
@@ -741,9 +859,41 @@ function setButtonsVisibility() {
     setVisibility('webcambutton', !!connected && canPresent);
     setVisibility('sharebutton', !!connected && canShare);
     setVisibility('whiteboardbutton', !!connected && canPresent);
+    setVisibility('slides-upload-btn', !!connected && canPresent);
     setVisibility('mediabutton', !!connected && canPresent && canFile());
     setVisibility('recordbutton', !!connected && canRecord);
+    setVisibility('local-rec-btn', !!connected && (isOp || canPresent) && typeof window.MediaRecorder === 'function');
+    setVisibility('reaction-btn', !!connected && canSendChat && (!reactionsLocked || isOp));
+    if(reactionsLocked && !isOp) {
+        let reactPop = document.getElementById('reaction-popover');
+        let reactBtn = document.getElementById('reaction-btn');
+        if(reactPop) reactPop.classList.add('invisible');
+        if(reactBtn) reactBtn.setAttribute('aria-expanded', 'false');
+    }
+    setVisibility('poll-btn', !!connected && (isOp || canPresent));
+    setVisibility('qa-btn', !!connected);
+    setVisibility('qa-clear-btn', !!connected && isOp);
     setVisibility('raisehandbutton', !!connected);
+
+    let qaForm = document.getElementById('qa-form');
+    let qaInput = /** @type {HTMLInputElement|null} */(document.getElementById('qa-input'));
+    let qaSubmit = /** @type {HTMLButtonElement|null} */(document.getElementById('qa-submit-btn'));
+    if(qaForm) qaForm.classList.toggle('is-locked', qaLocked && !isOp);
+    if(qaInput) {
+        qaInput.disabled = qaLocked && !isOp;
+        qaInput.placeholder = (qaLocked && !isOp) ? 'بخش پرسش و پاسخ بسته است.' : 'سوال خود را مطرح کنید...';
+    }
+    if(qaSubmit) qaSubmit.disabled = qaLocked && !isOp;
+
+    let qaLockLabel = document.getElementById('qa-lock-label');
+    if(qaLockLabel) qaLockLabel.textContent = qaLocked ? 'باز کردن پرسش و پاسخ' : 'بستن پرسش و پاسخ';
+    let qaLockIcon = document.getElementById('qa-lock-icon');
+    if(qaLockIcon) qaLockIcon.setAttribute('href', qaLocked ? '/icons.svg#icon-unlock' : '/icons.svg#icon-lock');
+
+    let reactLockLabel = document.getElementById('reactions-lock-label');
+    if(reactLockLabel) reactLockLabel.textContent = reactionsLocked ? 'فعال کردن واکنش‌ها' : 'غیرفعال کردن واکنش‌ها';
+    let reactLockIcon = document.getElementById('reactions-lock-icon');
+    if(reactLockIcon) reactLockIcon.setAttribute('href', reactionsLocked ? '/icons.svg#icon-unlock' : '/icons.svg#icon-lock');
 
     setVisibility('mediaoptions', canPresent);
     setVisibility('sendform', canPresent);
@@ -782,17 +932,257 @@ function setButtonsVisibility() {
     setVisibility('chat-lock-banner', chatLocked);
 
     // Chat read-only state
-    setVisibility('chat-readonly-bar', !!connected && !canSendChat);
-    setVisibility('chat-composer', !connected || canSendChat);
+    setVisibility('chat-readonly-bar', !!connected && !canCompose);
+    setVisibility('chat-composer', !connected || canCompose);
     let inputEl = /** @type {HTMLTextAreaElement|null} */(document.getElementById('input'));
     let sendBtn = /** @type {HTMLButtonElement|null} */(document.getElementById('inputbutton'));
-    if(inputEl) inputEl.disabled = !canSendChat;
-    if(sendBtn) sendBtn.disabled = !canSendChat;
+    if(inputEl) inputEl.disabled = !canCompose;
+    if(sendBtn) sendBtn.disabled = !canCompose;
 
     // Sync active toolbar indicators
     syncMediaToolbarState();
     syncRaiseHandButton();
     syncRecordingIndicator();
+    syncChatWorkspaceUI();
+}
+
+function getEffectiveChatMode() {
+    if(groupData && typeof groupData.chatMode === 'string' &&
+       ['public', 'mods-only', 'both', 'closed'].indexOf(groupData.chatMode) >= 0) {
+        return groupData.chatMode;
+    }
+    return (groupData && groupData.chatLocked) ? 'closed' : 'public';
+}
+
+function getAllowPrivateToOps() {
+    return !(groupData && groupData.allowPrivateToOps === false);
+}
+
+function clearModInboxUI() {
+    modInboxThreads = {};
+    activeModThreadId = null;
+    modInboxTotalUnread = 0;
+    if(activeChatTab === 'mods')
+        activeChatTab = 'public';
+    updateModInboxBadge();
+    renderModInbox();
+}
+
+function updateModInboxBadge() {
+    let badge = document.getElementById('mod-inbox-badge');
+    if(!badge) return;
+    badge.textContent = SR_I18N.toPersianDigits(modInboxTotalUnread);
+    badge.classList.toggle('invisible', modInboxTotalUnread <= 0);
+}
+
+function setActiveChatTab(tab) {
+    let isOp = lastPermissions.indexOf('op') >= 0;
+    let mode = getEffectiveChatMode();
+    if(tab === 'mods' && !isOp && !getAllowPrivateToOps())
+        tab = 'public';
+    if(!isOp && mode === 'mods-only' && getAllowPrivateToOps())
+        tab = 'mods';
+    activeChatTab = tab === 'mods' ? 'mods' : 'public';
+    if(activeChatTab === 'mods' && !isOp) {
+        modInboxTotalUnread = 0;
+        updateModInboxBadge();
+    }
+    syncChatWorkspaceUI();
+}
+
+function syncChatWorkspaceUI() {
+    let connected = serverConnection && serverConnection.socket;
+    let perms = (serverConnection && serverConnection.permissions) || lastPermissions || [];
+    let isOp = perms.indexOf('op') >= 0;
+    let canMessage = perms.indexOf('message') >= 0;
+    let mode = getEffectiveChatMode();
+    let allowPriv = getAllowPrivateToOps();
+
+    let tabsEl = document.getElementById('chat-tabs');
+    let pubTab = document.getElementById('chat-tab-public');
+    let modsTab = document.getElementById('chat-tab-mods');
+    let modsTabLbl = document.getElementById('chat-tab-mods-label');
+    let showTabs = !!connected && (isOp || (allowPriv && mode !== 'closed' && (mode === 'both' || mode === 'mods-only')));
+    if(tabsEl) tabsEl.classList.toggle('invisible', !showTabs);
+    if(modsTabLbl) modsTabLbl.textContent = isOp ? 'پیام‌های خصوصی' : 'پیام به مدیران';
+
+    if(!showTabs) activeChatTab = 'public';
+    else if(!isOp && mode === 'mods-only' && allowPriv) activeChatTab = 'mods';
+    let onModsTab = activeChatTab === 'mods';
+    if(pubTab) {
+        pubTab.classList.toggle('is-active', !onModsTab);
+        pubTab.setAttribute('aria-selected', !onModsTab ? 'true' : 'false');
+    }
+    if(modsTab) {
+        modsTab.classList.toggle('is-active', onModsTab);
+        modsTab.setAttribute('aria-selected', onModsTab ? 'true' : 'false');
+    }
+
+    let pubView = document.getElementById('chat-public-view');
+    let modPanel = document.getElementById('mod-inbox-panel');
+    let opListWrap = document.getElementById('mod-op-list-wrap');
+    let threadView = document.getElementById('mod-thread-view');
+    let backBtn = document.getElementById('mod-thread-back-btn');
+    if(pubView) pubView.classList.toggle('invisible', onModsTab);
+    if(modPanel) modPanel.classList.toggle('invisible', !onModsTab);
+    if(onModsTab) {
+        if(isOp) {
+            let hasThread = !!(activeModThreadId && modInboxThreads[activeModThreadId]);
+            if(opListWrap) opListWrap.classList.toggle('invisible', hasThread);
+            if(threadView) threadView.classList.toggle('invisible', !hasThread);
+            if(backBtn) backBtn.classList.remove('invisible');
+        } else {
+            if(opListWrap) opListWrap.classList.add('invisible');
+            if(threadView) threadView.classList.remove('invisible');
+            if(backBtn) backBtn.classList.add('invisible');
+        }
+        renderModInbox();
+    }
+
+    let modeBanner = document.getElementById('chat-mode-banner');
+    let modeBannerTxt = document.getElementById('chat-mode-banner-text');
+    if(modeBanner) {
+        let showPrivBanner = !isOp && (mode === 'mods-only' || (mode === 'both' && wantModMsg) || onModsTab);
+        modeBanner.classList.toggle('invisible', !showPrivBanner);
+        if(modeBannerTxt && showPrivBanner) {
+            modeBannerTxt.textContent = allowPriv
+                ? 'حالت پیام خصوصی فعال است — پیام شما فقط برای مدیران این کلاس قابل مشاهده خواهد بود.'
+                : 'ارسال پیام خصوصی به مدیران در این کلاس غیرفعال است.';
+        }
+    }
+
+    let destRow = document.getElementById('chat-dest-row');
+    let destPub = document.getElementById('chat-dest-public-btn');
+    let destMods = document.getElementById('chat-dest-mods-btn');
+    let showDest = !!connected && !isOp && canMessage && allowPriv && mode === 'both' && !privateTargetId && !onModsTab;
+    if(destRow) destRow.classList.toggle('invisible', !showDest);
+    if(destPub) destPub.classList.toggle('is-active', !wantModMsg);
+    if(destMods) destMods.classList.toggle('is-active', wantModMsg);
+
+    let modeSel = /** @type {HTMLSelectElement|null} */(document.getElementById('chat-mode-select'));
+    if(modeSel && modeSel.value !== mode) modeSel.value = mode;
+    let allowChk = /** @type {HTMLInputElement|null} */(document.getElementById('chat-allow-modmsg-chk'));
+    if(allowChk) allowChk.checked = allowPriv;
+
+    let inputEl = /** @type {HTMLTextAreaElement|null} */(document.getElementById('input'));
+    if(inputEl && connected) {
+        if(onModsTab && isOp) {
+            inputEl.placeholder = activeModThreadId ? 'پاسخ خصوصی به کاربر...' : 'ابتدا یک مکالمه را انتخاب کنید...';
+        } else if(onModsTab || (!isOp && (mode === 'mods-only' || (mode === 'both' && wantModMsg)))) {
+            inputEl.placeholder = '🔒 پیام خصوصی به مدیران کلاس...';
+        } else if(privateTargetId) {
+            inputEl.placeholder = `پیام خصوصی به ${privateTargetName}...`;
+        } else {
+            inputEl.placeholder = SR_I18N.strings.chatPlaceholder;
+        }
+    }
+}
+
+function renderModInbox() {
+    let perms = (serverConnection && serverConnection.permissions) || lastPermissions || [];
+    let isOp = perms.indexOf('op') >= 0;
+    let myId = (serverConnection && serverConnection.id) || '';
+
+    if(isOp) {
+        let listEl = document.getElementById('mod-thread-list');
+        let emptyEl = document.getElementById('mod-thread-empty');
+        let searchEl = /** @type {HTMLInputElement|null} */(document.getElementById('mod-inbox-search'));
+        let q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+        if(listEl) {
+            let items = Object.keys(modInboxThreads)
+                .map(k => modInboxThreads[k])
+                .filter(th => !q || (th.name || '').toLowerCase().indexOf(q) >= 0)
+                .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            if(emptyEl) emptyEl.classList.toggle('invisible', items.length > 0);
+            listEl.replaceChildren();
+            items.forEach(function(th) {
+                let btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'sr-mod-thread-item' + (th.threadId === activeModThreadId ? ' is-selected' : '');
+                let top = document.createElement('div');
+                top.className = 'sr-mod-thread-top';
+                let nm = document.createElement('span');
+                let online = !!(serverConnection && serverConnection.users && serverConnection.users[th.threadId]);
+                nm.textContent = (online ? '● ' : '○ ') + (th.name || SR_I18N.strings.anonymous);
+                top.appendChild(nm);
+                if(th.unread > 0) {
+                    let b = document.createElement('span');
+                    b.className = 'sr-inbox-badge tabular-nums';
+                    b.textContent = SR_I18N.toPersianDigits(th.unread);
+                    top.appendChild(b);
+                }
+                let last = th.messages[th.messages.length - 1];
+                let prev = document.createElement('div');
+                prev.className = 'sr-mod-thread-preview';
+                prev.textContent = last ? ((last.isOp ? 'پاسخ: ' : '') + last.text) : '';
+                btn.append(top, prev);
+                btn.addEventListener('click', function() {
+                    activeModThreadId = th.threadId;
+                    if(th.unread > 0) {
+                        modInboxTotalUnread = Math.max(0, modInboxTotalUnread - th.unread);
+                        th.unread = 0;
+                        updateModInboxBadge();
+                    }
+                    syncChatWorkspaceUI();
+                });
+                listEl.appendChild(btn);
+            });
+        }
+    }
+
+    let targetThreadId = isOp ? activeModThreadId : myId;
+    let th = targetThreadId ? modInboxThreads[targetThreadId] : null;
+    let titleEl = document.getElementById('mod-thread-title');
+    let statusEl = document.getElementById('mod-thread-status');
+    let msgsEl = document.getElementById('mod-thread-messages');
+    if(titleEl) {
+        titleEl.textContent = isOp
+            ? (th ? ('گفت‌وگو با ' + (th.name || SR_I18N.strings.anonymous)) : 'انتخاب مکالمه')
+            : 'گفت‌وگو با مدیران کلاس';
+    }
+    if(statusEl) {
+        if(isOp && th) {
+            let online = !!(serverConnection && serverConnection.users && serverConnection.users[th.threadId]);
+            statusEl.textContent = online ? 'آنلاین' : 'آفلاین';
+            statusEl.className = 'sr-badge ' + (online ? 'sr-badge-count' : 'sr-badge-locked');
+        } else {
+            statusEl.textContent = '🔒 خصوصی';
+            statusEl.className = 'sr-badge sr-badge-count';
+        }
+    }
+    if(!msgsEl) return;
+    msgsEl.replaceChildren();
+    let list = (th && th.messages) ? th.messages : [];
+    list.forEach(function(m) {
+        let div = document.createElement('div');
+        let mine = m.senderId === myId;
+        div.className = 'sr-mod-msg' + (mine ? ' is-mine' : '') + (m.isOp ? ' is-op' : '');
+        let meta = document.createElement('div');
+        meta.className = 'sr-mod-msg-meta';
+        let who = document.createElement('span');
+        if(mine) who.textContent = 'شما 🔒';
+        else if(m.isOp) who.textContent = (m.responderName || m.senderName || 'مدیر کلاس') + ' 🔒';
+        else who.textContent = m.senderName || SR_I18N.strings.anonymous;
+        let tm = document.createElement('span');
+        tm.className = 'tabular-nums';
+        tm.textContent = m.time ? formatTime(new Date(m.time)) : '';
+        meta.append(who, tm);
+        let body = document.createElement('div');
+        body.textContent = m.text || '';
+        div.append(meta, body);
+        msgsEl.appendChild(div);
+    });
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+}
+
+function findDesktopShare() {
+    if(!serverConnection) return null;
+    for(let id in serverConnection.up) {
+        let c = serverConnection.up[id];
+        if(c && c.label === 'screenshare' && c.id !== whiteboardStreamId && !(c.userdata && c.userdata.isWhiteboard))
+            return c;
+    }
+    return null;
 }
 
 function syncMediaToolbarState() {
@@ -819,10 +1209,9 @@ function syncMediaToolbarState() {
     if(wbIcon)
         wbIcon.setAttribute('href', hasVideo ? '/icons.svg#icon-video' : '/icons.svg#icon-video-off');
 
-    let share = findUpMedia('screenshare');
     let shareBtn = document.getElementById('sharebutton');
     if(shareBtn)
-        shareBtn.classList.toggle('is-active', !!(share && share.id !== whiteboardStreamId));
+        shareBtn.classList.toggle('is-active', !!findDesktopShare());
 }
 
 function syncRaiseHandButton() {
@@ -844,11 +1233,16 @@ function syncRecordingIndicator() {
         ? SR_CORE.isRecordingActive(serverConnection.users)
         : false;
     setVisibility('recording-badge', recording);
+    setVisibility('close-room-rec-warning', recording);
+    setVisibility('close-room-stop-rec-btn', recording);
     let btn = document.getElementById('recordbutton');
     let icon = document.getElementById('record-icon');
     let label = document.getElementById('record-label');
-    if(btn)
+    if(btn) {
         btn.classList.toggle('is-recording', recording);
+        btn.title = recording ? 'توقف ضبط جلسه روی سرور' : 'ضبط جلسه روی سرور';
+        btn.setAttribute('aria-label', btn.title);
+    }
     if(icon)
         icon.setAttribute('href', recording ? '/icons.svg#icon-stop-square' : '/icons.svg#icon-record');
     if(label)
@@ -922,18 +1316,30 @@ document.getElementById('mutebutton').onclick = async function(e) {
     let cam = findUpMedia('camera');
     let hasAudio = !!(cam && cam.stream && cam.stream.getAudioTracks().length > 0);
     if(!cam) {
+        let prevAudio = desiredCamAudio;
+        let prevVideo = desiredCamVideo;
         desiredCamAudio = true;
         desiredCamVideo = false;
         setLocalMute(false, true);
-        await addLocalMedia(null, { audioOnly: true });
+        let ok = await addLocalMedia(null, { audioOnly: true });
+        if(!ok) {
+            desiredCamAudio = prevAudio;
+            desiredCamVideo = prevVideo;
+        }
         syncMediaToolbarState();
         return;
     }
     if(!hasAudio) {
+        let prevAudio = desiredCamAudio;
+        let prevVideo = desiredCamVideo;
         desiredCamAudio = true;
         desiredCamVideo = cam.stream.getVideoTracks().length > 0;
         setLocalMute(false, true);
-        await addLocalMedia(cam.localId, { forceAudio: true, forceVideo: desiredCamVideo });
+        let ok = await addLocalMedia(cam.localId, { forceAudio: true, forceVideo: desiredCamVideo });
+        if(!ok) {
+            desiredCamAudio = prevAudio;
+            desiredCamVideo = prevVideo;
+        }
         syncMediaToolbarState();
         return;
     }
@@ -947,9 +1353,12 @@ document.getElementById('webcambutton').onclick = async function(e) {
     let cam = findUpMedia('camera');
     let hasVideo = !!(cam && cam.stream && cam.stream.getVideoTracks().length > 0);
     if(!cam) {
+        let prevVideo = desiredCamVideo;
         desiredCamVideo = true;
-        let audioOn = desiredCamAudio || !getSettings().localMute;
-        await addLocalMedia(null, { forceVideo: true, forceAudio: audioOn });
+        let audioOn = desiredCamAudio;
+        let ok = await addLocalMedia(null, { forceVideo: true, forceAudio: audioOn });
+        if(!ok)
+            desiredCamVideo = prevVideo;
         syncMediaToolbarState();
         return;
     }
@@ -962,17 +1371,20 @@ document.getElementById('webcambutton').onclick = async function(e) {
             closeUpMedia('camera');
         }
     } else {
+        let prevVideo = desiredCamVideo;
         desiredCamVideo = true;
         let hasAudio = cam.stream.getAudioTracks().length > 0;
-        await addLocalMedia(cam.localId, { forceVideo: true, forceAudio: hasAudio });
+        let ok = await addLocalMedia(cam.localId, { forceVideo: true, forceAudio: hasAudio });
+        if(!ok)
+            desiredCamVideo = prevVideo;
     }
     syncMediaToolbarState();
 };
 
 document.getElementById('sharebutton').onclick = function(e) {
     e.preventDefault();
-    let existing = findUpMedia('screenshare');
-    if(existing && existing.id !== whiteboardStreamId) {
+    let existing = findDesktopShare();
+    if(existing) {
         existing.close();
         syncMediaToolbarState();
     } else {
@@ -997,14 +1409,15 @@ document.getElementById('mediabutton').onclick = function(e) {
     presentFile();
 };
 
-document.getElementById('whiteboardbutton').onclick = function(e) {
+document.getElementById('whiteboardbutton').onclick = async function(e) {
     e.preventDefault();
-    if(!window['SkyroomWhiteboard'])
+    const wb = await ensureWhiteboardLoaded();
+    if(!wb)
         return;
-    if(window['SkyroomWhiteboard'].isOpen())
-        window['SkyroomWhiteboard'].close();
+    if(wb.isOpen())
+        wb.close();
     else
-        window['SkyroomWhiteboard'].open();
+        wb.open(true);
 };
 
 document.getElementById('recordbutton').onclick = function(e) {
@@ -1012,6 +1425,22 @@ document.getElementById('recordbutton').onclick = function(e) {
     if(!serverConnection || !serverConnection.socket)
         return;
     let recording = SR_CORE.isRecordingActive(serverConnection.users);
+    if(!recording) {
+        let hasTrack = false;
+        let checkMap = function(map) {
+            for(let id in map) {
+                let st = map[id] && map[id].stream;
+                if(st && st.getTracks && st.getTracks().some(function(t) { return t.readyState === 'live'; }))
+                    return true;
+            }
+            return false;
+        };
+        hasTrack = checkMap(serverConnection.up) || checkMap(serverConnection.down);
+        if(!hasTrack) {
+            displayWarning('برای ضبط روی سرور، ابتدا میکروفون، وبکم، اشتراک صفحه یا «ضبط تصویری تخته» را فعال کنید.');
+            return;
+        }
+    }
     serverConnection.groupAction(recording ? 'unrecord' : 'record');
 };
 
@@ -1037,7 +1466,10 @@ getSelectElement('filterselect').onchange = async function(e) {
  */
 function getMaxVideoThroughput() {
     let v = getSettings().send;
-    return SR_CORE ? SR_CORE.bitrateForSendSetting(v) : 700000;
+    let base = SR_CORE ? SR_CORE.bitrateForSendSetting(v) : 700000;
+    if(autoDownshiftCap && autoDownshiftCap.maxBitrate > 0)
+        return base > 0 ? Math.min(base, autoDownshiftCap.maxBitrate) : autoDownshiftCap.maxBitrate;
+    return base;
 }
 
 getSelectElement('sendselect').onchange = async function(e) {
@@ -1168,11 +1600,18 @@ function gotUpStats(stats) {
  * @param {boolean} value
  */
 function setActive(c, value) {
+    if(value && c && c.source) {
+        recentSpeakers.set(c.source, Date.now());
+        if(activeSpeakerLimit)
+            scheduleReconsiderDownRate();
+    }
     let peer = document.getElementById('peer-' + c.localId);
-    if(value)
-        peer.classList.add('peer-active');
-    else
-        peer.classList.remove('peer-active');
+    if(peer) {
+        if(value)
+            peer.classList.add('peer-active');
+        else
+            peer.classList.remove('peer-active');
+    }
 
     let user = document.getElementById('user-' + c.source);
     if(user) {
@@ -1380,8 +1819,14 @@ async function setSendParameters(c, bps, simulcast) {
         p.encodings.forEach(e => {
             if(!e.rid || e.rid === 'h')
                 e.maxBitrate = bps || unlimitedRate;
+            else if(e.rid === 'l')
+                e.maxBitrate = Math.min(simulcastRate, bps || simulcastRate);
         });
-        await s.setParameters(p);
+        try {
+            await s.setParameters(p);
+        } catch(e) {
+            console.warn('setParameters failed:', e);
+        }
     }
 }
 
@@ -1489,8 +1934,12 @@ async function setUpStream(c, stream) {
             } else if(t.kind === 'video') {
                 if(settings.blackboardMode) {
                     t.contentHint = 'detail';
+                } else {
+                    t.contentHint = 'motion';
                 }
             }
+        } else if(c.label === 'screenshare' && t.kind === 'video') {
+            t.contentHint = 'detail';
         }
         t.onended = e => {
             stream.onaddtrack = null;
@@ -1512,7 +1961,7 @@ async function setUpStream(c, stream) {
                 encodings.push({
                     rid: 'l',
                     scaleResolutionDownBy: 2,
-                    maxBitrate: simulcastRate,
+                    maxBitrate: Math.min(simulcastRate, bps || simulcastRate),
                 });
             } else {
                 encodings.push({
@@ -1528,7 +1977,7 @@ async function setUpStream(c, stream) {
         }
         let tr = c.pc.addTransceiver(t, {
             direction: 'sendonly',
-            streams: [stream],
+            streams: [c.stream || stream],
             sendEncodings: encodings,
         });
 
@@ -1638,8 +2087,12 @@ async function replaceUpStreams(label) {
  */
 function replaceCameraStream() {
     let c = findUpMedia('camera');
-    if(c)
-        addLocalMedia(c.localId);
+    if(c && c.stream) {
+        addLocalMedia(c.localId, {
+            forceAudio: c.stream.getAudioTracks().length > 0,
+            forceVideo: c.stream.getVideoTracks().length > 0,
+        });
+    }
 }
 
 /**
@@ -1647,6 +2100,18 @@ function replaceCameraStream() {
  * @param {{ audioOnly?: boolean, forceAudio?: boolean, forceVideo?: boolean }} [opts]
  */
 async function addLocalMedia(localId, opts) {
+    if(localMediaBusy)
+        return false;
+    if(!localId && findUpMedia('camera')) {
+        displayWarning('دوربین یا میکروفون هم‌اکنون فعال است.');
+        return false;
+    }
+    localMediaBusy = true;
+    let muteBtnEl = /** @type {HTMLButtonElement|null} */(document.getElementById('mutebutton'));
+    let camBtnEl = /** @type {HTMLButtonElement|null} */(document.getElementById('webcambutton'));
+    if(muteBtnEl) muteBtnEl.disabled = true;
+    if(camBtnEl) camBtnEl.disabled = true;
+    try {
     let settings = getSettings();
     let options = opts || {};
 
@@ -1654,9 +2119,9 @@ async function addLocalMedia(localId, opts) {
     let wantVideo = options.audioOnly ? false : (options.forceVideo !== undefined ? options.forceVideo : !!settings.video);
 
     /** @type{boolean|MediaTrackConstraints} */
-    let audio = wantAudio ? (settings.audio ? {deviceId: settings.audio} : true) : false;
+    let audio = wantAudio ? (settings.audio ? {deviceId: settings.audio} : {}) : false;
     /** @type{boolean|MediaTrackConstraints} */
-    let video = wantVideo ? (settings.video ? {deviceId: settings.video} : true) : false;
+    let video = wantVideo ? (settings.video ? {deviceId: settings.video} : {}) : false;
 
     if(video && typeof video === 'object') {
         let resolution = settings.resolution;
@@ -1668,6 +2133,14 @@ async function addLocalMedia(localId, opts) {
             video.height = { min: 400, ideal: 1080 };
         } else {
             video.aspectRatio = { ideal: 16/9 };
+        }
+        if(autoDownshiftCap && autoDownshiftCap.width > 0 && autoDownshiftCap.height > 0 && !settings.blackboardMode) {
+            let curW = (video.width && typeof video.width === 'object' && video.width.ideal) ? video.width.ideal : 1280;
+            let curH = (video.height && typeof video.height === 'object' && video.height.ideal) ? video.height.ideal : 720;
+            if(curW > autoDownshiftCap.width || curH > autoDownshiftCap.height) {
+                video.width = { ideal: autoDownshiftCap.width };
+                video.height = { ideal: autoDownshiftCap.height };
+            }
         }
     }
 
@@ -1686,14 +2159,25 @@ async function addLocalMedia(localId, opts) {
         stopStream(old.stream);
     }
 
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if(old) {
+            try { old.close(); } catch(err) { /* ignore */ }
+        }
+        displayError('دسترسی به دوربین و میکروفن فقط روی اتصال امن (HTTPS یا localhost) امکان‌پذیر است.');
+        return false;
+    }
+
     let constraints = {audio: audio, video: video};
     /** @type {MediaStream} */
     let stream = null;
     try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
     } catch(e) {
+        if(old) {
+            try { old.close(); } catch(err) { /* ignore */ }
+        }
         displayError(e);
-        return;
+        return false;
     }
 
     setMediaChoices(true);
@@ -1703,9 +2187,10 @@ async function addLocalMedia(localId, opts) {
     try {
         c = newUpStream(localId);
     } catch(e) {
+        stopStream(stream);
         console.log(e);
         displayError(e);
-        return;
+        return false;
     }
 
     c.label = 'camera';
@@ -1718,15 +2203,23 @@ async function addLocalMedia(localId, opts) {
             displayWarning(`فیلتر ناشناخته: ${settings.filter}`);
     }
 
+    let mediaOk = true;
     try {
         await setUpStream(c, stream);
         await setMedia(c, settings.mirrorView);
     } catch(e) {
+        mediaOk = false;
         console.error(e);
         displayError(e);
         c.close();
     }
     setButtonsVisibility();
+    return mediaOk;
+    } finally {
+        localMediaBusy = false;
+        if(muteBtnEl) muteBtnEl.disabled = false;
+        if(camBtnEl) camBtnEl.disabled = false;
+    }
 }
 
 let safariScreenshareDone = false;
@@ -1797,8 +2290,12 @@ async function addFileMedia(file) {
             (document.getElementById('media-' + this.localId));
         if(media && media.src) {
             URL.revokeObjectURL(media.src);
-            media.src = null;
+            media.removeAttribute('src');
         }
+    };
+    video.onended = function() {
+        // Keep the media element open so the presenter can replay it without re-uploading.
+        displayMessage('پخش فایل به پایان رسید؛ می‌توانید دوباره آن را پخش کنید یا با دکمه بستن حذف نمایید.');
     };
     await setUpStream(c, stream);
 
@@ -1946,11 +2443,26 @@ function reconsiderDownRate(id) {
     let low = false;
     if(old && ('force' in old)) {
         low = old.force;
+    } else if(old && old.offscreen && c.label === 'camera' && c.localId !== pinnedLocalId) {
+        low = true;
+    } else if(activeSpeakerLimit && c.label === 'camera' && c.localId !== pinnedLocalId) {
+        const camIds = [];
+        for(let id in serverConnection.down) {
+            const st = serverConnection.down[id];
+            if(st && st.label === 'camera' && st.source)
+                camIds.push({ src: st.source, ts: recentSpeakers.get(st.source) || 0 });
+        }
+        if(camIds.length > 3) {
+            camIds.sort((a, b) => b.ts - a.ts);
+            const keep = new Set(camIds.slice(0, 3).map(x => x.src));
+            if(!keep.has(c.source))
+                low = true;
+        }
     } else {
         let media = /** @type {HTMLVideoElement} */
             (document.getElementById('media-' + c.localId));
         if(!media)
-            throw new Error("No media for stream");
+            return;
         let w = media.scrollWidth;
         let h = media.scrollHeight;
         if(w && h && w * h <= 320 * 240) {
@@ -2067,18 +2579,37 @@ async function setMedia(c, mirror, video) {
  * @param {Stream} c
  * @param {HTMLElement} elt
  */
+function syncVolumeControl(c) {
+    let controls = document.getElementById('controls-' + c.localId);
+    let media = /** @type {HTMLVideoElement|null} */(document.getElementById('media-' + c.localId));
+    if(!controls)
+        return;
+    let volume = getVideoButton(controls, 'volume');
+    if(!volume)
+        return;
+    let hasAudio = !!(c.stream && c.stream.getAudioTracks && c.stream.getAudioTracks().length > 0);
+    volume.classList.toggle('invisible', !!(c.up || !hasAudio));
+    if(!c.up && hasAudio && media) {
+        setVolumeButton(media.muted,
+                        getVideoButton(controls, "volume-mute"),
+                        getVideoButton(controls, "volume-slider"));
+    }
+}
+
 function showHideMedia(c, elt) {
-    let display = c.up || getSettings().displayAll;
-    if(!display && c.stream) {
+    let hasVideo = false;
+    if(c.stream) {
         let tracks = c.stream.getTracks();
         for(let i = 0; i < tracks.length; i++) {
-            let t = tracks[i];
-            if(t.kind === 'video') {
-                display = true;
+            if(tracks[i].kind === 'video') {
+                hasVideo = true;
                 break;
             }
         }
     }
+    syncVolumeControl(c);
+    // Avoid showing an empty black webcam box for mic-only streams unless displayAll is enabled
+    let display = hasVideo || c.label === 'video' || (!c.up && !!getSettings().displayAll);
     if(display)
         elt.classList.remove('peer-hidden');
     else
@@ -2127,13 +2658,24 @@ function addCustomControls(media, container, c, toponly) {
         controls.id = 'controls-' + c.localId;
 
         let volume = getVideoButton(controls, 'volume');
+        let hasAudio = !!(c.stream && c.stream.getAudioTracks && c.stream.getAudioTracks().length > 0);
 
-        if(c.up && c.label === 'camera') {
-            volume.remove();
-        } else {
+        if(volume)
+            volume.classList.toggle('invisible', !!(c.up || !hasAudio));
+        if(!c.up && hasAudio) {
             setVolumeButton(media.muted,
                             getVideoButton(controls, "volume-mute"),
                             getVideoButton(controls, "volume-slider"));
+        }
+        if(c.stream && typeof c.stream.addEventListener === 'function') {
+            c.stream.addEventListener('addtrack', function() { syncVolumeControl(c); });
+            c.stream.addEventListener('removetrack', function() { syncVolumeControl(c); });
+        }
+        let playBtn = getVideoButton(controls, 'video-play');
+        if(playBtn && c.label !== 'video') {
+            playBtn.classList.add('invisible');
+            media.addEventListener('pause', function() { playBtn.classList.remove('invisible'); });
+            media.addEventListener('play', function() { playBtn.classList.add('invisible'); });
         }
         container.appendChild(controls);
     }
@@ -2145,7 +2687,7 @@ function addCustomControls(media, container, c, toponly) {
         topcontrols.id = 'topcontrols-' + c.localId;
         container.appendChild(topcontrols);
     }
-    registerControlHandlers(c.localId, media, container);
+    registerControlHandlers(c.localId, media, container, c);
 }
 
 /**
@@ -2176,8 +2718,10 @@ function setVolumeButton(muted, button, slider) {
  * @param {string} localId
  * @param {HTMLVideoElement} media
  * @param {HTMLElement} container
+ * @param {Stream} [streamObj]
  */
-function registerControlHandlers(localId, media, container) {
+function registerControlHandlers(localId, media, container, streamObj) {
+    let c = streamObj || (serverConnection && serverConnection.findByLocalId(localId));
     let play = getVideoButton(container, 'video-play');
     if(play) {
         play.onclick = function(event) {
@@ -2271,6 +2815,28 @@ function registerControlHandlers(localId, media, container) {
             fs.classList.add('invisible');
         }
     }
+
+    if(c && !c.up && c.label === 'camera' && typeof IntersectionObserver !== 'undefined') {
+        if(!peerVisibilityObserver) {
+            peerVisibilityObserver = new IntersectionObserver(function(entries) {
+                entries.forEach(function(entry) {
+                    let lid = observedPeers.get(entry.target);
+                    if(!lid || !serverConnection) return;
+                    let st = serverConnection.down[lid];
+                    if(!st) return;
+                    if(!st.userdata.requested)
+                        st.userdata.requested = {};
+                    let isOff = !entry.isIntersecting;
+                    if(!!st.userdata.requested.offscreen !== isOff) {
+                        st.userdata.requested.offscreen = isOff;
+                        reconsiderDownRate(lid);
+                    }
+                });
+            }, { rootMargin: '120px', threshold: 0.01 });
+        }
+        observedPeers.set(container, c.id);
+        peerVisibilityObserver.observe(container);
+    }
 }
 
 /**
@@ -2280,6 +2846,11 @@ function delMedia(localId) {
     let peer = document.getElementById('peer-' + localId);
     if(!peer)
         return;
+
+    if(peerVisibilityObserver && observedPeers.has(peer)) {
+        peerVisibilityObserver.unobserve(peer);
+        observedPeers.delete(peer);
+    }
 
     let media = /** @type{HTMLVideoElement} */
         (document.getElementById('media-' + localId));
@@ -2436,6 +3007,17 @@ function inviteMenu() {
     c.onclick = function(e) { d.close('cancel'); };
     let u = getInputElement('invite-username');
     u.value = '';
+    let roleSel = /** @type {HTMLSelectElement|null} */(document.getElementById('invite-role'));
+    if(roleSel) {
+        let perms = (serverConnection && serverConnection.permissions) || [];
+        let isOp = perms.indexOf('op') >= 0;
+        let canPresent = perms.indexOf('present') >= 0;
+        Array.from(roleSel.options).forEach(function(opt) {
+            if(opt.value === 'op') opt.disabled = !isOp;
+            else if(opt.value === 'present') opt.disabled = !(isOp || canPresent);
+        });
+        roleSel.value = isOp ? 'message' : (canPresent ? 'present' : 'message');
+    }
     let now = new Date();
     now.setMilliseconds(0);
     now.setSeconds(0);
@@ -2478,6 +3060,18 @@ document.getElementById('invite-dialog').onclose = function(e) {
         }
     }
     let template = {}
+    let roleSel = /** @type {HTMLSelectElement|null} */(document.getElementById('invite-role'));
+    let chosenRole = roleSel ? roleSel.value : 'message';
+    let permsMap = {
+        observe: ['observe'],
+        message: ['message'],
+        present: ['present', 'message'],
+        op: ['op', 'present', 'message'],
+    };
+    if(chosenRole === 'observe')
+        template.permissions = [];
+    else
+        template.permissions = permsMap[chosenRole] || ['message'];
     if(username)
         template.username = username;
     if(notBefore)
@@ -2725,6 +3319,22 @@ function updateAttendeeCounts() {
         onlineText.textContent = SR_I18N.formatCount(count);
     if (panelCount)
         panelCount.textContent = SR_I18N.toPersianDigits(count);
+    if (SR_CORE && typeof SR_CORE.recommendVideoCap === 'function') {
+        const nextCap = SR_CORE.recommendVideoCap(count, autoDownshiftThreshold);
+        if (nextCap && nextCap.tier !== autoDownshiftTier) {
+            const prevTier = autoDownshiftTier;
+            autoDownshiftTier = nextCap.tier;
+            autoDownshiftCap = nextCap;
+            if (nextCap.tier !== 'normal' && typeof displayWarning === 'function' && findUpMedia('camera')) {
+                displayWarning(`تعداد حاضران بالا رفت؛ برای پایداری سرور، کیفیت وبکم خودکار به ${SR_I18N.toPersianDigits(nextCap.height)}p تنظیم شد.`);
+            }
+            if (prevTier !== nextCap.tier && typeof reconsiderSendParameters === 'function') {
+                reconsiderSendParameters();
+            }
+        } else if (nextCap) {
+            autoDownshiftCap = nextCap;
+        }
+    }
 }
 
 function flushUserList() {
@@ -2763,23 +3373,44 @@ function flushUserList() {
     });
     dirtyUserIds.clear();
 
-    // 2. Re-order only when sort key changed (move existing DOM nodes without recreation)
+    // 2. Build sorted visible list & use Virtual Scroll when > VIRTUAL_USER_THRESHOLD
+    const list = [];
+    let visibleCount = 0;
+    userRows.forEach(function(entry, id) {
+        const info = serverConnection.users[id];
+        if (!info) return;
+        const hidden = entry.el.classList.contains('is-hidden');
+        if (!hidden) visibleCount++;
+        list.push({
+            id: id,
+            username: info.username || '',
+            permissions: info.permissions || [],
+            data: info.data || {},
+            raisedAt: raisedTimestamps.get(id) || 0,
+            el: entry.el,
+            hidden: hidden,
+        });
+    });
+
+    const sortedChanged = userListNeedsSort;
     if (userListNeedsSort) {
         userListNeedsSort = false;
-        const list = [];
-        userRows.forEach(function(entry, id) {
-            const info = serverConnection.users[id];
-            if (!info) return;
-            list.push({
-                id: id,
-                username: info.username || '',
-                permissions: info.permissions || [],
-                data: info.data || {},
-                raisedAt: raisedTimestamps.get(id) || 0,
-                el: entry.el,
-            });
-        });
         list.sort(function(a, b) { return SR_CORE.compareUsers(a, b, SR_I18N); });
+    } else if (visibleCount > VIRTUAL_USER_THRESHOLD && virtualSortedRows.length !== visibleCount) {
+        list.sort(function(a, b) { return SR_CORE.compareUsers(a, b, SR_I18N); });
+    }
+
+    if (visibleCount > VIRTUAL_USER_THRESHOLD) {
+        if (sortedChanged || virtualSortedRows.length !== visibleCount) {
+            virtualSortedRows = list.filter(x => !x.hidden);
+            lastVirtualRange = '';
+        }
+        bindVirtualUserScroll(container);
+        renderVirtualUserWindow(container, sortedChanged);
+    } else {
+        virtualSortedRows = [];
+        lastVirtualRange = '';
+        container.querySelectorAll('.sr-vs-spacer').forEach(sp => container.removeChild(sp));
         let cursor = container.firstElementChild;
         for (let i = 0; i < list.length; i++) {
             const node = list[i].el;
@@ -2792,18 +3423,68 @@ function flushUserList() {
 
     // 3. Empty search notice
     const emptyEl = document.getElementById('users-empty');
-    if (emptyEl) {
-        let visible = 0;
-        userRows.forEach(function(entry) {
-            if (!entry.el.classList.contains('is-hidden'))
-                visible++;
-        });
-        emptyEl.classList.toggle('invisible', visible > 0 || userRows.size === 0);
-    }
+    if (emptyEl)
+        emptyEl.classList.toggle('invisible', visibleCount > 0 || userRows.size === 0);
 
     updateAttendeeCounts();
     syncRecordingIndicator();
     syncRaiseHandButton();
+}
+
+function bindVirtualUserScroll(container) {
+    if (virtualScrollBound) return;
+    virtualScrollBound = true;
+    container.addEventListener('scroll', function() {
+        if (virtualSortedRows.length <= VIRTUAL_USER_THRESHOLD || virtualRenderScheduled)
+            return;
+        virtualRenderScheduled = true;
+        requestAnimationFrame(function() {
+            virtualRenderScheduled = false;
+            renderVirtualUserWindow(container);
+        });
+    }, { passive: true });
+}
+
+function renderVirtualUserWindow(container, force) {
+    const total = virtualSortedRows.length;
+    if (total === 0) {
+        lastVirtualRange = '';
+        container.replaceChildren();
+        return;
+    }
+    const viewH = container.clientHeight || 360;
+    const scrollTop = container.scrollTop || 0;
+    const start = Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN);
+    const end = Math.min(total, Math.ceil((scrollTop + viewH) / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN);
+    const rangeKey = `${start}:${end}:${total}:${expandedUserId || ''}`;
+    if (!force && rangeKey === lastVirtualRange)
+        return;
+    lastVirtualRange = rangeKey;
+    const expandedExtra = expandedUserId ? 92 : 0;
+    const frag = document.createDocumentFragment();
+    const topSp = document.createElement('div');
+    topSp.className = 'sr-vs-spacer';
+    let topH = start * VIRTUAL_ROW_HEIGHT;
+    if (expandedExtra && start > 0) {
+        for (let i = 0; i < start; i++) {
+            if (virtualSortedRows[i].id === expandedUserId) { topH += expandedExtra; break; }
+        }
+    }
+    topSp.style.height = topH + 'px';
+    frag.appendChild(topSp);
+    for (let i = start; i < end; i++)
+        frag.appendChild(virtualSortedRows[i].el);
+    const botSp = document.createElement('div');
+    botSp.className = 'sr-vs-spacer';
+    let botH = (total - end) * VIRTUAL_ROW_HEIGHT;
+    if (expandedExtra && end < total) {
+        for (let i = end; i < total; i++) {
+            if (virtualSortedRows[i].id === expandedUserId) { botH += expandedExtra; break; }
+        }
+    }
+    botSp.style.height = botH + 'px';
+    frag.appendChild(botSp);
+    container.replaceChildren(frag);
 }
 
 function scheduleUserListFlush(id, resort) {
@@ -2934,18 +3615,57 @@ function initUsersListDelegation() {
  * @param {string} id
  * @param {string} kind
  */
-function gotUser(id, kind) {
+function ensureSlidesSession() {
+    if(!serverConnection || !serverConnection.slidesViewToken || !group)
+        return Promise.resolve();
+    const tok = serverConnection.slidesViewToken;
+    if(slidesSessionPromise && slidesSessionToken === tok)
+        return slidesSessionPromise;
+    slidesSessionToken = tok;
+    const url = '/slides-session/' + group.split('/').map(encodeURIComponent).join('/');
+    slidesSessionPromise = fetch(url, {
+        method: 'POST',
+        headers: { 'X-Slides-View-Token': tok },
+        credentials: 'same-origin',
+    }).then(function(resp) {
+        if(!resp || !resp.ok) {
+            slidesSessionPromise = null;
+            slidesSessionToken = '';
+        }
+    }, function() {
+        slidesSessionPromise = null;
+        slidesSessionToken = '';
+    });
+    return slidesSessionPromise;
+}
+
+function gotUser(id, kind, deletedUser) {
     switch(kind) {
     case 'add':
         scheduleUserListFlush(id, true);
         if(SR_CORE.countAttendees(serverConnection.users) === 3)
             reconsiderSendParameters();
+        // Sync active whiteboard / PDF / PowerPoint slide snapshot directly to late joiners or reconnecting users
+        if(id && id !== serverConnection.id && window['SkyroomWhiteboard'] &&
+           typeof window['SkyroomWhiteboard'].isVectorSharing === 'function' &&
+           window['SkyroomWhiteboard'].isVectorSharing() &&
+           typeof window['SkyroomWhiteboard'].getSnapshotPayload === 'function') {
+            serverConnection.userMessage('wbvec', id, window['SkyroomWhiteboard'].getSnapshotPayload(), true);
+        }
         break;
-    case 'delete':
+    case 'delete': {
+        let leaving = (serverConnection && serverConnection.users && serverConnection.users[id]) || deletedUser || null;
         scheduleUserListFlush(id, true);
         if(SR_CORE.countAttendees(serverConnection.users) < 3)
             scheduleReconsiderParameters();
+        if(leaving && !SR_I18N.isSystemClient(leaving.permissions) && id !== serverConnection.id &&
+           SR_CORE.countAttendees(serverConnection.users) <= 30) {
+            displayMessage(`کاربر «${leaving.username || SR_I18N.strings.anonymous}» از اتاق خارج شد.`);
+        }
+        if(activeChatTab === 'mods' && activeModThreadId === id)
+            renderModInbox();
         break;
+    }
     case 'change':
         scheduleUserListFlush(id, true);
         break;
@@ -3022,7 +3742,8 @@ async function closeSafariStream() {
  * @param {string} error
  * @param {string} message
  */
-async function gotJoined(kind, group, perms, status, data, error, message) {
+async function gotJoined(kind, joinedGroup, perms, status, data, error, message) {
+    let targetGroup = joinedGroup || group;
     let present = presentRequested;
     presentRequested = null;
 
@@ -3040,6 +3761,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             if(tabs) tabs.classList.add('invisible');
         } else {
             lastJoinPassword = '';
+            saveSessionToken(targetGroup, null);
             token = null;
             let form = document.getElementById('loginform');
             if(form) form.removeAttribute('data-token-ready');
@@ -3056,18 +3778,24 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         }
         closeSafariStream();
         this.close();
+        setLoginBusy(false);
         setButtonsVisibility();
         return;
     }
     case 'redirect':
         fatalJoinError = true;
         lastJoinPassword = '';
+        saveSessionToken(targetGroup, null);
         closeSafariStream();
         this.close();
+        setLoginBusy(false);
         token = null;
         document.location.href = message;
         return;
     case 'leave':
+        groupData = {};
+        clearModInboxUI();
+        setPrivateTarget(null, '');
         closeSafariStream();
         this.close();
         setButtonsVisibility();
@@ -3093,24 +3821,45 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         } else {
             let form = document.getElementById('loginform');
             if(form) form.removeAttribute('data-token-ready');
+            if(kind === 'join' && token)
+                saveSessionToken(targetGroup, token);
             token = null;
+            if(kind === 'join') {
+                setLoginBusy(false);
+                setConnected(true);
+            }
         }
 
         let prevLocked = !!groupStatus.locked;
-        let prevChatLocked = !!groupData.chatLocked;
+        let prevChatMode = getEffectiveChatMode();
+        let prevQaLocked = !!groupData.qaLocked;
+        let prevReactionsLocked = !!groupData.reactionsLocked;
         let prevPerms = lastPermissions.slice();
 
-        // Don't discard endpoint and friends
-        for(let key in status)
-            groupStatus[key] = status[key];
-        // permissionsChangedAction omits data; preserve cached groupData unless provided
-        if(data !== undefined && data !== null)
-            groupData = data;
+        // Replace snapshot keys so server-omitted flags (e.g. locked) are cleared,
+        // while keeping endpoint and location from the initial HTTP status response.
+        if(status && typeof status === 'object') {
+            let keepEndpoint = groupStatus.endpoint;
+            let keepLocation = groupStatus.location;
+            groupStatus = Object.assign({}, status);
+            if(!groupStatus.endpoint && keepEndpoint)
+                groupStatus.endpoint = keepEndpoint;
+            if(!groupStatus.location && keepLocation)
+                groupStatus.location = keepLocation;
+        }
+        // Replace groupData completely whenever server includes a snapshot (even {} after clearing locks)
+        if(data && typeof data === 'object')
+            groupData = Object.assign({}, data);
 
         lastPermissions = (perms || []).slice();
-        setTitle((status && status.displayName) || capitalise(group));
+        if(lastPermissions.indexOf('op') < 0 && getEffectiveChatMode() === 'mods-only' && getAllowPrivateToOps()) {
+            activeChatTab = 'mods';
+        }
+        setTitle((status && status.displayName) || capitalise(targetGroup));
         displayUsername();
         setButtonsVisibility();
+        if(serverConnection.slidesViewToken && targetGroup)
+            ensureSlidesSession();
         setChangePassword(pwAuth && !!groupStatus.canChangePassword &&
                           serverConnection.username);
         openSafariStream();
@@ -3135,8 +3884,10 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             }
             if(diff.opGranted)
                 displaySuccess(SR_I18N.strings.opGrantedToast);
-            else if(diff.opRevoked)
+            else if(diff.opRevoked) {
+                clearModInboxUI();
                 displayWarning(SR_I18N.strings.opRevokedToast);
+            }
             if(diff.messageGranted)
                 displaySuccess(SR_I18N.strings.chatUnmutedToast);
             else if(diff.messageRevoked)
@@ -3145,8 +3896,21 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
             if(!!groupStatus.locked !== prevLocked) {
                 displayWarning(groupStatus.locked ? SR_I18N.strings.roomLockedToast : SR_I18N.strings.roomUnlockedToast);
             }
-            if(!!groupData.chatLocked !== prevChatLocked) {
-                displayWarning(groupData.chatLocked ? SR_I18N.strings.chatLockedToast : SR_I18N.strings.chatUnlockedToast);
+            let curMode = getEffectiveChatMode();
+            if(curMode !== prevChatMode) {
+                const modeLabels = {
+                    'public': 'گفت‌وگوی کلاس به حالت «عمومی» تغییر یافت.',
+                    'mods-only': 'گفت‌وگوی کلاس به حالت «فقط پیام به مدیران» تغییر یافت.',
+                    'both': 'گفت‌وگوی کلاس به حالت «عمومی و خصوصی به مدیران» تغییر یافت.',
+                    'closed': SR_I18N.strings.chatLockedToast,
+                };
+                displayWarning(modeLabels[curMode] || SR_I18N.strings.chatUnlockedToast);
+            }
+            if(!!groupData.qaLocked !== prevQaLocked) {
+                displayWarning(groupData.qaLocked ? 'بخش پرسش و پاسخ توسط اپراتور بسته شد.' : 'بخش پرسش و پاسخ باز شد.');
+            }
+            if(!!groupData.reactionsLocked !== prevReactionsLocked) {
+                displayWarning(groupData.reactionsLocked ? 'ارسال واکنش توسط اپراتور غیرفعال شد.' : 'ارسال واکنش دوباره فعال شد.');
             }
             return;
         }
@@ -3162,6 +3926,7 @@ async function gotJoined(kind, group, perms, status, data, error, message) {
         displayError('پیام ورود ناشناخته از سرور دریافت شد.');
         closeSafariStream();
         this.close();
+        setLoginBusy(false);
         return;
     }
 
@@ -3355,8 +4120,10 @@ function gotFileTransferEvent(state, data) {
             a.textContent = f.name;
             a.download = f.name;
             a.type = f.mimetype;
+            document.body.appendChild(a);
             a.click();
-            URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
         break;
     case 'cancelled':
@@ -3451,6 +4218,184 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         clearChat(id, userId);
         break;
     }
+    case 'wbvec': {
+        let sender = serverConnection && id ? serverConnection.users[id] : null;
+        let sp = (sender && sender.permissions) || [];
+        let allowed = privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0;
+        if(!allowed)
+            return;
+        if(window['SkyroomWhiteboard'] && window['SkyroomWhiteboard']._fastroomInited) {
+            window['SkyroomWhiteboard'].applyRemoteEvent(message);
+        } else {
+            if(pendingWbVecEvents.length < 200)
+                pendingWbVecEvents.push(message);
+            ensureWhiteboardLoaded();
+        }
+        break;
+    }
+    case 'modmsg':
+    case 'modreply': {
+        if(!message || !message.threadId || !message.text)
+            return;
+        let isOpNow = lastPermissions.indexOf('op') >= 0;
+        let myId = (serverConnection && serverConnection.id) || '';
+        // Defense-in-depth: never render another user's private thread unless op
+        if(!isOpNow && message.threadId !== myId)
+            return;
+        let tid = String(message.threadId);
+        let th = modInboxThreads[tid];
+        if(!th) {
+            let uInfo = serverConnection && serverConnection.users ? serverConnection.users[tid] : null;
+            th = {
+                threadId: tid,
+                name: (kind === 'modmsg' ? message.senderName : (uInfo && uInfo.username)) || SR_I18N.strings.anonymous,
+                messages: [],
+                unread: 0,
+                updatedAt: 0,
+            };
+            modInboxThreads[tid] = th;
+        }
+        if(th.messages.some(m => message.id && m.id === message.id))
+            return;
+        th.messages.push({
+            id: message.id || '',
+            senderId: message.senderId || id || '',
+            senderName: message.senderName || username || '',
+            responderName: message.responderName || '',
+            isOp: !!message.isOp,
+            text: String(message.text),
+            time: message.time || new Date().toISOString(),
+        });
+        if(th.messages.length > 100)
+            th.messages.splice(0, th.messages.length - 100);
+        th.updatedAt = Date.now();
+        let isMine = message.senderId === myId;
+        let viewingThis = activeChatTab === 'mods' && (!isOpNow || activeModThreadId === tid);
+        if(!isMine && !viewingThis) {
+            th.unread++;
+            modInboxTotalUnread++;
+            updateModInboxBadge();
+            displayMessage('پیام خصوصی جدید دریافت شد.');
+        }
+        if(activeChatTab === 'mods')
+            syncChatWorkspaceUI();
+        break;
+    }
+    case 'qa': {
+        let senderQa = serverConnection && id ? serverConnection.users[id] : null;
+        let sqp = (senderQa && senderQa.permissions) || [];
+        if(groupData && groupData.qaLocked && !privileged && sqp.indexOf('op') < 0) return;
+        if(!message || !message.id || !message.text) return;
+        if(qaItems.some(q => q.id === message.id)) return;
+        qaItems.push({
+            id: String(message.id),
+            author: username || SR_I18N.strings.anonymous,
+            text: String(message.text).slice(0, 240),
+            votes: {},
+            answered: false,
+            createdAt: Date.now(),
+        });
+        if(qaItems.length > QA_MAX_ITEMS)
+            qaItems.splice(0, qaItems.length - QA_MAX_ITEMS);
+        scheduleRenderQA();
+        break;
+    }
+    case 'qa-vote': {
+        let senderQv = serverConnection && id ? serverConnection.users[id] : null;
+        let sqvp = (senderQv && senderQv.permissions) || [];
+        if(groupData && groupData.qaLocked && !privileged && sqvp.indexOf('op') < 0) return;
+        if(!message || !message.qid || !id) return;
+        const item = qaItems.find(q => q.id === message.qid);
+        if(!item) return;
+        if(item.votes[id]) delete item.votes[id];
+        else item.votes[id] = true;
+        scheduleRenderQA();
+        break;
+    }
+    case 'qa-answer': {
+        let sender = serverConnection && id ? serverConnection.users[id] : null;
+        let sp = (sender && sender.permissions) || [];
+        if(!(privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0)) return;
+        if(!message || !message.qid) return;
+        const item = qaItems.find(q => q.id === message.qid);
+        if(!item) return;
+        item.answered = !item.answered;
+        scheduleRenderQA();
+        break;
+    }
+    case 'qa-clear': {
+        if(!privileged) return;
+        qaItems = [];
+        scheduleRenderQA();
+        break;
+    }
+    case 'reaction': {
+        let senderRx = serverConnection && id ? serverConnection.users[id] : null;
+        let srxp = (senderRx && senderRx.permissions) || [];
+        if(groupData && groupData.reactionsLocked && !privileged && srxp.indexOf('op') < 0)
+            return;
+        const ALLOWED_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉'];
+        let emoji = message && message.emoji;
+        if(ALLOWED_EMOJIS.indexOf(emoji) < 0)
+            return;
+        const senderKey = id || username || 'anon';
+        const now = Date.now();
+        if(now - (lastReactionBySender.get(senderKey) || 0) < 1000)
+            return;
+        if(lastReactionBySender.size > 512)
+            lastReactionBySender.clear();
+        lastReactionBySender.set(senderKey, now);
+        spawnFloatingReaction(emoji, username || '');
+        break;
+    }
+    case 'poll': {
+        let sender = serverConnection && id ? serverConnection.users[id] : null;
+        let sp = (sender && sender.permissions) || [];
+        if(!(privileged || sp.indexOf('present') >= 0 || sp.indexOf('op') >= 0))
+            return;
+        if(!message || typeof message !== 'object')
+            return;
+        if(message.action === 'close') {
+            if(activePoll && activePoll.id === message.id)
+                closeActivePollUI();
+            return;
+        }
+        if(message.action === 'reveal') {
+            if(activePoll && activePoll.id === message.id) {
+                activePoll.revealed = true;
+                if(Array.isArray(message.counts))
+                    activePoll.revealedCounts = message.counts.map(n => Math.max(0, parseInt(n, 10) || 0));
+                scheduleRenderPoll();
+            }
+            return;
+        }
+        if(message.id && message.question && Array.isArray(message.options) && message.options.length >= 2) {
+            activePoll = {
+                id: String(message.id),
+                question: String(message.question).slice(0, 160),
+                options: message.options.slice(0, 4).map(o => String(o).slice(0, 80)),
+                hideResults: !!message.hideResults,
+                revealed: !message.hideResults,
+                revealedCounts: null,
+                votes: {},
+                myVote: null,
+            };
+            renderPollCard();
+        }
+        break;
+    }
+    case 'poll-vote': {
+        if(!activePoll || !message || message.pollId !== activePoll.id)
+            return;
+        let idx = parseInt(message.optionIndex, 10);
+        if(isNaN(idx) || idx < 0 || idx >= activePoll.options.length)
+            return;
+        if(id) {
+            activePoll.votes[id] = idx;
+            scheduleRenderPoll();
+        }
+        break;
+    }
     case 'token': {
         if(!privileged) {
             console.error(`Got unprivileged message of kind ${kind}`);
@@ -3469,7 +4414,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         if(navigator.clipboard &&
            typeof navigator.clipboard.writeText === 'function') {
             let button = addButton(body, 'کپی لینک دعوت', 'fa-copy');
-            button.textContent = 'کپی';
+            let lbl = document.createElement('span');
+            lbl.textContent = ' کپی';
+            button.appendChild(lbl);
             button.onclick = async() => {
                 try {
                     await navigator.clipboard.writeText(f[1]);
@@ -3482,7 +4429,9 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
         }
         if(typeof navigator.share === 'function') {
             let button = addButton(body, 'اشتراک‌گذاری دعوت', 'fa-share-square');
-            button.textContent = 'اشتراک';
+            let lbl = document.createElement('span');
+            lbl.textContent = ' اشتراک';
+            button.appendChild(lbl);
             button.onclick = async () => {
                 try {
                     await navigator.share({
@@ -3550,7 +4499,7 @@ function gotUserMessage(id, dest, username, time, privileged, kind, error, messa
                 if(base) {
                     g = document.createElement('a');
                     g.textContent = sg.name;
-                    g.href = base + sg.name + '/';
+                    g.href = base + encodeURIComponent(sg.name) + '/';
                     g.target = '_blank';
                 } else {
                     g = document.createTextNode(sg.name);
@@ -3830,6 +4779,13 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
     let box = document.getElementById('box');
     let stick = isSelf || history || isChatNearBottom(box);
     box.appendChild(row);
+    while(box.children.length > CHAT_DOM_MAX) {
+        let oldest = box.firstElementChild;
+        if(!(oldest instanceof HTMLElement)) break;
+        olderChatRows.push(oldest);
+        box.removeChild(oldest);
+    }
+    updateLoadOlderBtn();
     if(stick) {
         box.scrollTop = box.scrollHeight;
         unreadChatCount = 0;
@@ -3837,6 +4793,17 @@ function addToChatbox(id, peerId, dest, nick, time, privileged, history, kind, m
         unreadChatCount++;
     }
     updateUnreadPill();
+}
+
+function updateLoadOlderBtn() {
+    let btn = document.getElementById('chat-load-older-btn');
+    if(!btn) return;
+    if(olderChatRows.length > 0) {
+        btn.textContent = `نمایش پیام‌های قبلی (${SR_I18N.toPersianDigits(olderChatRows.length)})`;
+        btn.classList.remove('invisible');
+    } else {
+        btn.classList.add('invisible');
+    }
 }
 
 /**
@@ -3957,6 +4924,8 @@ function clearChat(id, userId) {
     let box = document.getElementById('box');
     if(!id && !userId) {
         box.textContent = '';
+        olderChatRows = [];
+        updateLoadOlderBtn();
         unreadChatCount = 0;
         updateUnreadPill();
         return;
@@ -3976,6 +4945,18 @@ function clearChat(id, userId) {
                 }
         }
         i++;
+    }
+    if(olderChatRows.length > 0) {
+        olderChatRows = olderChatRows.filter(function(row) {
+            let div = row.firstChild;
+            if(div instanceof HTMLDivElement &&
+               (!id || div.dataset.id === id) &&
+               div.dataset.peerId === userId) {
+                return false;
+            }
+            return true;
+        });
+        updateLoadOlderBtn();
     }
 }
 
@@ -4071,6 +5052,12 @@ commands.leave = {
     f: (c, r) => {
         if(!serverConnection)
             throw new Error('Not connected');
+        manualDisconnect = true;
+        wasJoined = false;
+        lastJoinPassword = '';
+        saveSessionToken(group, null);
+        cancelReconnect();
+        releasePushToTalk();
         serverConnection.close();
     }
 };
@@ -4624,34 +5611,38 @@ async function relayTest() {
     let pc2 = new RTCPeerConnection(conf);
     pc1.onicecandidate = e => {e.candidate && pc2.addIceCandidate(e.candidate);};
     pc2.onicecandidate = e => {e.candidate && pc1.addIceCandidate(e.candidate);};
+    let timer = null;
     try {
-        return await new Promise(async (resolve, reject) => {
-            let d1 = pc1.createDataChannel('loopbackTest');
-            d1.onopen = e => {
-                d1.send(Date.now().toString());
-            };
+        return await new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('timeout')), 5000);
+            (async () => {
+                let d1 = pc1.createDataChannel('loopbackTest');
+                d1.onopen = () => {
+                    d1.send(Date.now().toString());
+                };
 
-            let offer = await pc1.createOffer();
-            await pc1.setLocalDescription(offer);
-            await pc2.setRemoteDescription(pc1.localDescription);
-            let answer = await pc2.createAnswer();
-            await pc2.setLocalDescription(answer);
-            await pc1.setRemoteDescription(pc2.localDescription);
+                pc2.ondatachannel = e => {
+                    let d2 = e.channel;
+                    d2.onmessage = ev => {
+                        let t = parseInt(ev.data, 10);
+                        if(isNaN(t))
+                            reject(new Error('corrupt data'));
+                        else
+                            resolve(Date.now() - t);
+                    };
+                };
 
-            pc2.ondatachannel = e => {
-                let d2 = e.channel;
-                d2.onmessage = e => {
-                    let t = parseInt(e.data);
-                    if(isNaN(t))
-                        reject(new Error('corrupt data'));
-                    else
-                        resolve(Date.now() - t);
-                }
-            }
-
-            setTimeout(() => reject(new Error('timeout')), 5000);
-        })
+                let offer = await pc1.createOffer();
+                await pc1.setLocalDescription(offer);
+                await pc2.setRemoteDescription(pc1.localDescription);
+                let answer = await pc2.createAnswer();
+                await pc2.setLocalDescription(answer);
+                await pc1.setRemoteDescription(pc2.localDescription);
+            })().catch(reject);
+        });
     } finally {
+        if(timer !== null)
+            clearTimeout(timer);
         pc1.close();
         pc2.close();
     }
@@ -4679,26 +5670,29 @@ function handleInput() {
 
     let message, me;
 
-    if(data === '')
+    let trimmed = data.trim();
+    if(trimmed === '')
         return;
 
-    if(data[0] === '/') {
-        if(data.length > 1 && data[1] === '/') {
-            message = data.slice(1);
+    if(trimmed[0] === '/') {
+        if(trimmed.length > 1 && trimmed[1] === '/') {
+            message = trimmed.slice(1);
             me = false;
         } else {
             let cmd, rest;
-            let space = data.indexOf(' ');
+            let space = trimmed.indexOf(' ');
             if(space < 0) {
-                cmd = data.slice(1);
+                cmd = trimmed.slice(1);
                 rest = '';
             } else {
-                cmd = data.slice(1, space);
-                rest = data.slice(space + 1);
+                cmd = trimmed.slice(1, space);
+                rest = trimmed.slice(space + 1);
             }
 
             if(cmd === 'me') {
-                message = rest;
+                if(!rest.trim())
+                    return;
+                message = rest.trim();
                 me = true;
             } else {
                 let c = commands[cmd];
@@ -4733,17 +5727,59 @@ function handleInput() {
     }
 
     try {
-        if(privateTargetId && serverConnection.users[privateTargetId]) {
-            let isOp = serverConnection.permissions.indexOf('op') >= 0;
+        let perms = (serverConnection && serverConnection.permissions) || lastPermissions || [];
+        let isOp = perms.indexOf('op') >= 0;
+        let canMessage = perms.indexOf('message') >= 0;
+
+        // Moderator replying inside selected private thread
+        if(activeChatTab === 'mods' && isOp) {
+            if(!activeModThreadId) {
+                input.value = data;
+                displayWarning('ابتدا یک مکالمه را از صندوق پیام‌های خصوصی انتخاب کنید.');
+                return;
+            }
+            if(!serverConnection.users || !serverConnection.users[activeModThreadId]) {
+                input.value = data;
+                displayWarning('کاربر مورد نظر دیگر در کلاس حضور ندارد؛ متن پیام شما حفظ شد.');
+                return;
+            }
+            serverConnection.userMessage('modreply', activeModThreadId, { threadId: activeModThreadId, text: trimmed });
+            return;
+        }
+
+        let targetInfo = privateTargetId && serverConnection.users ? serverConnection.users[privateTargetId] : null;
+        let targetIsOp = !!(targetInfo && Array.isArray(targetInfo.permissions) && targetInfo.permissions.indexOf('op') >= 0);
+        let decision = SR_CORE.resolveChatState({
+            chatMode: getEffectiveChatMode(),
+            allowPrivateToOps: getAllowPrivateToOps(),
+            chatLocked: !!(groupData && groupData.chatLocked),
+            isOp: isOp,
+            canMessage: canMessage,
+            wantModMsg: wantModMsg || (activeChatTab === 'mods' && !isOp),
+            privateTargetId: privateTargetId,
+            targetExists: !!targetInfo,
+            targetIsOp: targetIsOp,
+        });
+
+        if(decision.route === 'block') {
+            // Preserve draft text; NEVER silently fall back from private to public!
+            input.value = data;
+            displayWarning(decision.error || 'ارسال پیام ممکن نیست.');
+            return;
+        }
+        if(decision.route === 'modmsg') {
+            serverConnection.userMessage('modmsg', '', { text: trimmed });
+            return;
+        }
+        if(decision.route === 'direct' && privateTargetId) {
             serverConnection.chat('', privateTargetId, message);
             addToChatbox(null, serverConnection.id, privateTargetId, serverConnection.username,
                          new Date(), isOp, false, '', message);
-        } else {
-            if(privateTargetId)
-                setPrivateTarget(null, '');
-            serverConnection.chat(me ? 'me' : '', '', message);
+            return;
         }
+        serverConnection.chat(me ? 'me' : '', '', message);
     } catch(e) {
+        input.value = data;
         console.error(e);
         displayError(e);
     }
@@ -4800,15 +5836,12 @@ function displayError(message, level) {
     let text = SR_I18N ? SR_I18N.translateError(message) : String(message);
     if(!level)
         level = "error";
-    let position = 'center';
-    let gravity = 'top';
+    let position = 'left';
+    let gravity = 'bottom';
 
     switch(level) {
     case "info":
     case "success":
-        position = 'left';
-        gravity = 'bottom';
-        break;
     case "warning":
         break;
     case "kicked":
@@ -4858,6 +5891,8 @@ document.getElementById('loginform').onsubmit = async function(e) {
     if(form.getAttribute('data-token-ready') !== 'true')
         setVisibility('passwordform', true);
 
+    setLoginBusy(true);
+
     if(getInputElement('presentboth').checked)
         presentRequested = 'both';
     else if(getInputElement('presentmike').checked)
@@ -4894,10 +5929,17 @@ document.getElementById('test-camera').ontoggle = async function(e) {
         }
         try {
             await cameraTest.setMediaChoices();
+            if(!details.open)
+                return;
             cameraTest.reflectSettings();
             if(cameraTest.video.srcObject != null)
                 return;
             await cameraTest.setStream(true);
+            if(!details.open) {
+                await cameraTest.stopStream();
+                await cameraTest.setAnalyser();
+                return;
+            }
             await cameraTest.setAnalyser();
         } catch(e) {
             displayError(e);
@@ -4905,6 +5947,8 @@ document.getElementById('test-camera').ontoggle = async function(e) {
             await cameraTest.setAnalyser();
         }
     } else {
+        if(!cameraTest)
+            return;
         try {
             await cameraTest.stopStream();
             await cameraTest.setAnalyser();
@@ -4949,6 +5993,7 @@ document.getElementById('disconnectbutton').onclick = function(e) {
     wasJoined = false;
     lastJoinPassword = '';
     lastJoinUsername = '';
+    saveSessionToken(group, null);
     isReconnectAttempt = false;
     cancelReconnect();
     if(serverConnection)
@@ -4958,9 +6003,134 @@ document.getElementById('disconnectbutton').onclick = function(e) {
         let tabs = document.querySelector('.sr-tabs');
         if(tabs) tabs.classList.remove('invisible');
     }
+    if(hiddenTabTimer !== null) {
+        clearTimeout(hiddenTabTimer);
+        hiddenTabTimer = null;
+    }
+    hiddenTabPaused = false;
+    pushToTalkActive = false;
+    audioSaverSuggested = false;
+    audioOnlyMode = false;
+    document.documentElement.setAttribute('data-power-save', 'false');
+    let aob = document.getElementById('audio-only-btn');
+    if(aob) {
+        aob.classList.remove('is-active');
+        aob.setAttribute('aria-pressed', 'false');
+    }
+    let aoi = document.getElementById('audio-only-icon');
+    if(aoi) aoi.setAttribute('href', '/icons.svg#icon-volume-2');
+    stopLocalRecording();
+    closeActivePollUI();
+    qaItems = [];
+    renderQAList();
+    recentSpeakers.clear();
+    activeSpeakerLimit = false;
+    let asb = document.getElementById('active-speaker-btn');
+    if(asb) {
+        asb.classList.remove('is-active');
+        asb.setAttribute('aria-pressed', 'false');
+    }
     let lf = document.getElementById('loginform');
     if(lf) lf.removeAttribute('data-token-ready');
 };
+
+function releasePushToTalk() {
+    if(!pushToTalkActive)
+        return;
+    pushToTalkActive = false;
+    setLocalMute(true, false);
+}
+
+// Auto-pause video receiving in hidden tabs (keeps audio alive, saves egress bandwidth)
+document.addEventListener('visibilitychange', function() {
+    if(hiddenTabTimer !== null) {
+        clearTimeout(hiddenTabTimer);
+        hiddenTabTimer = null;
+    }
+    if(document.hidden) {
+        releasePushToTalk();
+        hiddenTabTimer = setTimeout(function() {
+            hiddenTabTimer = null;
+            if(audioOnlyMode)
+                return;
+            if(!document.hidden || !serverConnection || !serverConnection.socket)
+                return;
+            let req = getSettings().request;
+            if(req === '' || req === 'audio')
+                return;
+            serverConnection.request({'': ['audio']});
+            hiddenTabPaused = true;
+        }, 3000);
+    } else if(hiddenTabPaused) {
+        hiddenTabPaused = false;
+        if(audioOnlyMode)
+            return;
+        if(serverConnection && serverConnection.socket) {
+            serverConnection.request(mapRequest(getSettings().request));
+            for(let id in serverConnection.down) {
+                let st = serverConnection.down[id];
+                if(st && st.userdata && st.userdata.requested)
+                    delete st.userdata.requested.low;
+            }
+            reconsiderDownRate();
+        }
+    }
+});
+
+/**
+ * Return true when keyboard focus is inside a text-entry control.
+ * @param {EventTarget|null} target
+ * @returns {boolean}
+ */
+function isEditableTarget(target) {
+    if(!(target instanceof HTMLElement))
+        return false;
+    let tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+document.addEventListener('keydown', function(e) {
+    if(e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target))
+        return;
+    if(!serverConnection || !serverConnection.socket)
+        return;
+    if(e.code === 'Space') {
+        if(e.repeat || pushToTalkActive) return;
+        let cam = findUpMedia('camera');
+        let hasAudio = !!(cam && cam.stream && cam.stream.getAudioTracks().length > 0);
+        if(hasAudio && getSettings().localMute) {
+            e.preventDefault();
+            pushToTalkActive = true;
+            setLocalMute(false, false);
+        }
+        return;
+    }
+    // Use physical key codes so shortcuts work identically on Persian & English layouts
+    switch(e.code) {
+    case 'KeyM': {
+        let mb = document.getElementById('mutebutton');
+        if(mb && !mb.classList.contains('invisible')) { e.preventDefault(); mb.click(); }
+        break;
+    }
+    case 'KeyV': {
+        let vb = document.getElementById('webcambutton');
+        if(vb && !vb.classList.contains('invisible')) { e.preventDefault(); vb.click(); }
+        break;
+    }
+    case 'KeyH': {
+        let hb = document.getElementById('raisehandbutton');
+        if(hb && !hb.classList.contains('invisible')) { e.preventDefault(); hb.click(); }
+        break;
+    }
+    }
+});
+
+document.addEventListener('keyup', function(e) {
+    if(e.code === 'Space')
+        releasePushToTalk();
+});
+
+window.addEventListener('blur', releasePushToTalk);
 
 // Close message popover on outside click
 document.addEventListener('click', closeMessagePopover);
@@ -5011,8 +6181,93 @@ if(chatLockBtn) {
     chatLockBtn.addEventListener('click', function() {
         if(SR_SHELL) SR_SHELL.closeAllDropdowns();
         if(!serverConnection) return;
-        let next = !(groupData && groupData.chatLocked);
-        serverConnection.groupAction('setdata', { chatLocked: next ? true : null });
+        let nextClosed = getEffectiveChatMode() !== 'closed';
+        serverConnection.groupAction('setdata', {
+            chatMode: nextClosed ? 'closed' : 'public',
+            chatLocked: nextClosed ? true : null,
+        });
+    });
+}
+let chatModeSelect = /** @type {HTMLSelectElement|null} */(document.getElementById('chat-mode-select'));
+if(chatModeSelect) {
+    chatModeSelect.addEventListener('change', function() {
+        if(!serverConnection) return;
+        let nextMode = chatModeSelect.value;
+        serverConnection.groupAction('setdata', {
+            chatMode: nextMode,
+            chatLocked: nextMode === 'closed' ? true : null,
+        });
+    });
+}
+let chatAllowModChk = /** @type {HTMLInputElement|null} */(document.getElementById('chat-allow-modmsg-chk'));
+if(chatAllowModChk) {
+    chatAllowModChk.addEventListener('change', function() {
+        if(!serverConnection) return;
+        serverConnection.groupAction('setdata', { allowPrivateToOps: !!chatAllowModChk.checked });
+    });
+}
+let chatTabPubBtn = document.getElementById('chat-tab-public');
+if(chatTabPubBtn) chatTabPubBtn.addEventListener('click', function() { setActiveChatTab('public'); });
+let chatTabModsBtn = document.getElementById('chat-tab-mods');
+if(chatTabModsBtn) chatTabModsBtn.addEventListener('click', function() { setActiveChatTab('mods'); });
+let chatDestPubBtn = document.getElementById('chat-dest-public-btn');
+if(chatDestPubBtn) {
+    chatDestPubBtn.addEventListener('click', function() {
+        wantModMsg = false;
+        syncChatWorkspaceUI();
+    });
+}
+let chatDestModsBtn = document.getElementById('chat-dest-mods-btn');
+if(chatDestModsBtn) {
+    chatDestModsBtn.addEventListener('click', function() {
+        wantModMsg = true;
+        syncChatWorkspaceUI();
+    });
+}
+let modBackBtn = document.getElementById('mod-thread-back-btn');
+if(modBackBtn) {
+    modBackBtn.addEventListener('click', function() {
+        activeModThreadId = null;
+        syncChatWorkspaceUI();
+    });
+}
+let modSearchInp = document.getElementById('mod-inbox-search');
+if(modSearchInp) {
+    modSearchInp.addEventListener('input', function() {
+        renderModInbox();
+    });
+}
+let qaLockBtn = document.getElementById('qa-lock-btn');
+if(qaLockBtn) {
+    qaLockBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        let next = !(groupData && groupData.qaLocked);
+        serverConnection.groupAction('setdata', { qaLocked: next ? true : null });
+    });
+}
+let reactLockBtn = document.getElementById('reactions-lock-btn');
+if(reactLockBtn) {
+    reactLockBtn.addEventListener('click', function() {
+        if(SR_SHELL) SR_SHELL.closeAllDropdowns();
+        if(!serverConnection) return;
+        let next = !(groupData && groupData.reactionsLocked);
+        serverConnection.groupAction('setdata', { reactionsLocked: next ? true : null });
+    });
+}
+let loginForgotBtn = document.getElementById('login-forgot-btn');
+if(loginForgotBtn) {
+    loginForgotBtn.addEventListener('click', function() {
+        let hint = document.getElementById('login-forgot-hint');
+        if(hint) hint.classList.toggle('invisible');
+    });
+}
+let closeRoomStopRecBtn = document.getElementById('close-room-stop-rec-btn');
+if(closeRoomStopRecBtn) {
+    closeRoomStopRecBtn.addEventListener('click', function() {
+        if(!serverConnection) return;
+        serverConnection.groupAction('unrecord');
+        displaySuccess('درخواست توقف و ذخیره ضبط ارسال شد.');
     });
 }
 let chatMuteAllBtn = document.getElementById('chat-muteall-btn');
@@ -5047,6 +6302,9 @@ if(endAllBtn) {
     endAllBtn.addEventListener('click', function() {
         if(SR_SHELL) SR_SHELL.closeModal('close-room-modal');
         if(!serverConnection) return;
+        if(SR_CORE && SR_CORE.isRecordingActive(serverConnection.users)) {
+            serverConnection.groupAction('unrecord');
+        }
         serverConnection.groupAction('lock', 'جلسه توسط اپراتور به پایان رسید');
         for(let id in serverConnection.users) {
             if(id === serverConnection.id) continue;
@@ -5158,6 +6416,11 @@ async function pollConnectionStats() {
         else
             summary.textContent = 'کیفیت اتصال پایدار و مطلوب است.';
     }
+    if(!audioOnlyMode && !audioSaverSuggested && serverConnection.socket &&
+       stats.rttMs !== null && (stats.lossPct >= 8 || stats.rttMs >= 400)) {
+        audioSaverSuggested = true;
+        displayWarning('افت کیفیت اینترنت تشخیص داده شد؛ برای پایداری صدا می‌توانید دکمه «حالت صرفه‌جویی (فقط صدا)» در نوار بالا را فعال کنید.');
+    }
 }
 
 function startStatsPolling() {
@@ -5216,6 +6479,7 @@ if(backLoginBtn) {
         wasJoined = false;
         lastJoinPassword = '';
         lastJoinUsername = '';
+        saveSessionToken(group, null);
         isReconnectAttempt = false;
         cancelReconnect();
         setConnected(false);
@@ -5230,25 +6494,818 @@ window.addEventListener('online', function() {
         }
         isReconnectAttempt = true;
         serverConnect();
+        return;
+    }
+    // Seamless Wi-Fi <-> 4G transition: trigger ICE restart without dropping the room
+    if(serverConnection && serverConnection.socket) {
+        [serverConnection.up, serverConnection.down].forEach(function(map) {
+            for(let id in map) {
+                let st = map[id];
+                if(st && typeof st.restartIce === 'function')
+                    st.restartIce();
+            }
+        });
     }
 });
 
-// Initialize Whiteboard publishing hook
-if(window['SkyroomWhiteboard']) {
-    window['SkyroomWhiteboard'].init({
+// Chat load-older restore handler
+let loadOlderBtn = document.getElementById('chat-load-older-btn');
+if(loadOlderBtn) {
+    loadOlderBtn.addEventListener('click', function() {
+        let box = document.getElementById('box');
+        if(!box || olderChatRows.length === 0) return;
+        let prevHeight = box.scrollHeight;
+        let count = Math.min(50, olderChatRows.length);
+        let frag = document.createDocumentFragment();
+        let slice = olderChatRows.splice(olderChatRows.length - count, count);
+        for(let i = 0; i < slice.length; i++)
+            frag.appendChild(slice[i]);
+        box.insertBefore(frag, box.firstChild);
+        box.scrollTop = Math.max(0, box.scrollHeight - prevHeight);
+        updateLoadOlderBtn();
+    });
+}
+
+// Audio-Only data & battery saver mode
+function setAudioOnlyMode(enabled) {
+    audioOnlyMode = !!enabled;
+    document.documentElement.setAttribute('data-power-save', audioOnlyMode ? 'true' : 'false');
+    let btn = document.getElementById('audio-only-btn');
+    let icon = document.getElementById('audio-only-icon');
+    if(btn) {
+        btn.classList.toggle('is-active', audioOnlyMode);
+        btn.setAttribute('aria-pressed', audioOnlyMode ? 'true' : 'false');
+        btn.setAttribute('aria-checked', audioOnlyMode ? 'true' : 'false');
+    }
+    if(icon)
+        icon.setAttribute('href', audioOnlyMode ? '/icons.svg#icon-volume-x' : '/icons.svg#icon-volume-2');
+    if(!serverConnection || !serverConnection.socket)
+        return;
+    if(audioOnlyMode) {
+        serverConnection.request({'': ['audio']});
+        displaySuccess('حالت صرفه‌جویی (فقط صدا) فعال شد.');
+    } else {
+        serverConnection.request(mapRequest(getSettings().request));
+        for(let id in serverConnection.down) {
+            let st = serverConnection.down[id];
+            if(st && st.userdata && st.userdata.requested)
+                delete st.userdata.requested.low;
+        }
+        reconsiderDownRate();
+        displaySuccess('دریافت تصویر دوباره فعال شد.');
+    }
+}
+let audioOnlyBtn = document.getElementById('audio-only-btn');
+if(audioOnlyBtn)
+    audioOnlyBtn.addEventListener('click', function() { setAudioOnlyMode(!audioOnlyMode); });
+
+// Live Floating Reactions (WebSocket userMessage, zero server state)
+function spawnFloatingReaction(emoji, name) {
+    let layer = document.getElementById('reactions-layer');
+    if(!layer) return;
+    while(layer.children.length >= 16)
+        layer.removeChild(layer.firstElementChild);
+    let el = document.createElement('span');
+    el.className = 'sr-reaction-float';
+    let em = document.createElement('span');
+    em.textContent = emoji;
+    el.appendChild(em);
+    if(name) {
+        let nm = document.createElement('span');
+        nm.className = 'sr-reaction-name';
+        nm.textContent = name;
+        el.appendChild(nm);
+    }
+    layer.appendChild(el);
+    setTimeout(function() {
+        if(el.parentElement) el.parentElement.removeChild(el);
+    }, 2700);
+}
+let reactBtn = document.getElementById('reaction-btn');
+let reactPop = document.getElementById('reaction-popover');
+if(reactBtn && reactPop) {
+    reactBtn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        let wasHidden = reactPop.classList.contains('invisible');
+        if(SR_SHELL && typeof SR_SHELL.closeAllDropdowns === 'function')
+            SR_SHELL.closeAllDropdowns();
+        if(wasHidden) {
+            reactPop.classList.remove('invisible');
+            reactBtn.setAttribute('aria-expanded', 'true');
+        }
+    });
+    reactPop.querySelectorAll('.sr-react-opt').forEach(function(opt) {
+        opt.addEventListener('click', function() {
+            reactPop.classList.add('invisible');
+            reactBtn.setAttribute('aria-expanded', 'false');
+            let perms = (serverConnection && serverConnection.permissions) || [];
+            if(groupData && groupData.reactionsLocked && perms.indexOf('op') < 0) {
+                displayWarning('ارسال واکنش توسط اپراتور غیرفعال شده است.');
+                return;
+            }
+            let now = Date.now();
+            if(now - lastReactionSentAt < 1200) return;
+            if(!serverConnection || !serverConnection.socket) return;
+            lastReactionSentAt = now;
+            let emoji = opt.getAttribute('data-emoji') || '👍';
+            serverConnection.userMessage('reaction', '', { emoji: emoji });
+        });
+    });
+    document.addEventListener('click', function(e) {
+        if(!reactPop.contains(e.target) && e.target !== reactBtn) {
+            reactPop.classList.add('invisible');
+            reactBtn.setAttribute('aria-expanded', 'false');
+        }
+    });
+}
+
+// Quick Live Poll (zero backend state)
+function closeActivePollUI() {
+    activePoll = null;
+    let card = document.getElementById('poll-overlay');
+    if(card) card.classList.add('invisible');
+}
+function renderPollCard() {
+    let card = document.getElementById('poll-overlay');
+    if(!card || !activePoll) return;
+    let qEl = document.getElementById('poll-card-question');
+    let optsEl = document.getElementById('poll-card-options');
+    let metaEl = document.getElementById('poll-card-meta');
+    let closeBtn = document.getElementById('poll-card-close');
+    if(qEl) qEl.textContent = activePoll.question;
+    let perms = (serverConnection && serverConnection.permissions) || [];
+    let isMod = perms.indexOf('op') >= 0 || perms.indexOf('present') >= 0;
+    if(closeBtn)
+        closeBtn.classList.toggle('invisible', !isMod);
+    let canSeeResults = isMod || activePoll.revealed !== false;
+    let revealBtn = document.getElementById('poll-card-reveal');
+    if(revealBtn)
+        revealBtn.classList.toggle('invisible', !(isMod && activePoll.revealed === false));
+    let counts = activePoll.options.map(() => 0);
+    let total = 0;
+    if(!isMod && Array.isArray(activePoll.revealedCounts) && activePoll.revealedCounts.length === counts.length) {
+        for(let i = 0; i < counts.length; i++) {
+            counts[i] = activePoll.revealedCounts[i];
+            total += counts[i];
+        }
+    } else {
+        for(let uid in activePoll.votes) {
+            let v = activePoll.votes[uid];
+            if(v >= 0 && v < counts.length) {
+                counts[v]++;
+                total++;
+            }
+        }
+    }
+    if(optsEl) {
+        optsEl.replaceChildren();
+        activePoll.options.forEach(function(label, idx) {
+            let b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'sr-poll-opt' + (activePoll.myVote === idx ? ' is-voted' : '');
+            let sp = document.createElement('span');
+            sp.textContent = label;
+            let pct = total > 0 ? Math.round((counts[idx] / total) * 100) : 0;
+            let stat = document.createElement('span');
+            stat.className = 'tabular-nums';
+            stat.textContent = canSeeResults
+                ? `${SR_I18N.toPersianDigits(counts[idx])} (${SR_I18N.toPersianDigits(pct)}%)`
+                : (activePoll.myVote === idx ? 'ثبت شد' : '');
+            b.appendChild(sp);
+            b.appendChild(stat);
+            b.addEventListener('click', function() {
+                if(!serverConnection || !serverConnection.socket || !activePoll) return;
+                activePoll.myVote = idx;
+                if(serverConnection.id) activePoll.votes[serverConnection.id] = idx;
+                serverConnection.userMessage('poll-vote', '', { pollId: activePoll.id, optionIndex: idx }, true);
+                renderPollCard();
+            });
+            optsEl.appendChild(b);
+        });
+    }
+    if(metaEl) {
+        metaEl.textContent = canSeeResults
+            ? `مجموع آرا: ${SR_I18N.toPersianDigits(total)}`
+            : 'نتایج پس از افشا توسط ارائه‌دهنده نمایش داده می‌شود.';
+    }
+    card.classList.remove('invisible');
+}
+let pollBtn = document.getElementById('poll-btn');
+let pollModal = document.getElementById('poll-modal');
+if(pollBtn && pollModal) {
+    pollBtn.addEventListener('click', function() { pollModal.classList.remove('invisible'); });
+    ['poll-modal-close', 'poll-modal-cancel'].forEach(function(id) {
+        let el = document.getElementById(id);
+        if(el) el.addEventListener('click', function() { pollModal.classList.add('invisible'); });
+    });
+    let pollForm = document.getElementById('poll-form');
+    if(pollForm) {
+        pollForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            if(!serverConnection || !serverConnection.socket) return;
+            let q = getInputElement('poll-question-input').value.trim();
+            let opts = ['poll-opt-1', 'poll-opt-2', 'poll-opt-3', 'poll-opt-4']
+                .map(id => getInputElement(id).value.trim())
+                .filter(Boolean);
+            if(!q || opts.length < 2) return;
+            let pid = 'p-' + Date.now();
+            let hideEl = /** @type {HTMLInputElement|null} */(document.getElementById('poll-hide-results'));
+            let hideResults = !!(hideEl && hideEl.checked);
+            serverConnection.userMessage('poll', '', { id: pid, question: q, options: opts, hideResults: hideResults });
+            pollModal.classList.add('invisible');
+            pollForm.reset();
+        });
+    }
+}
+let pollRevealBtn = document.getElementById('poll-card-reveal');
+if(pollRevealBtn) {
+    pollRevealBtn.addEventListener('click', function() {
+        if(activePoll && serverConnection && serverConnection.socket) {
+            let counts = activePoll.options.map(() => 0);
+            for(let uid in activePoll.votes) {
+                let v = activePoll.votes[uid];
+                if(v >= 0 && v < counts.length) counts[v]++;
+            }
+            activePoll.revealed = true;
+            activePoll.revealedCounts = counts;
+            serverConnection.userMessage('poll', '', { action: 'reveal', id: activePoll.id, counts: counts });
+            renderPollCard();
+        }
+    });
+}
+let pollCloseBtn = document.getElementById('poll-card-close');
+if(pollCloseBtn) {
+    pollCloseBtn.addEventListener('click', function() {
+        if(activePoll && serverConnection && serverConnection.socket)
+            serverConnection.userMessage('poll', '', { action: 'close', id: activePoll.id });
+        closeActivePollUI();
+    });
+}
+
+// Optional Client-Side Local Recording (keeps server-side recording intact!)
+function stopLocalRecording() {
+    let btn = document.getElementById('local-rec-btn');
+    let lbl = document.getElementById('local-rec-label');
+    if(localMediaRecorder && localMediaRecorder.state !== 'inactive') {
+        try { localMediaRecorder.stop(); } catch(e) { /* ignore */ }
+    } else if(localRecAudioCtx) {
+        try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
+        localRecAudioCtx = null;
+        localRecStream = null;
+    }
+    if(btn) btn.classList.remove('is-active');
+    if(lbl) lbl.textContent = 'ضبط محلی';
+    setVisibility('local-rec-badge', false);
+}
+function startLocalRecording() {
+    if(typeof window.MediaRecorder !== 'function') {
+        displayError('مرورگر شما از ضبط محلی پشتیبانی نمی‌کند.');
+        return;
+    }
+    let tracks = [];
+    let audioCtx = null;
+    let mixedAudioDest = null;
+    const addAudioFrom = function(stream) {
+        if(!stream || stream.getAudioTracks().length === 0) return;
+        const AudioCtx = window.AudioContext || window['webkitAudioContext'];
+        if(!AudioCtx) {
+            tracks.push(stream.getAudioTracks()[0]);
+            return;
+        }
+        if(!audioCtx) {
+            audioCtx = new AudioCtx();
+            if(audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function')
+                audioCtx.resume().catch(function() { /* ignore */ });
+            mixedAudioDest = audioCtx.createMediaStreamDestination();
+        }
+        try {
+            let src = audioCtx.createMediaStreamSource(stream);
+            src.connect(mixedAudioDest);
+        } catch(e) { /* ignore */ }
+    };
+    let primaryVideo = null;
+    const inspectMap = function(map) {
+        for(let id in map) {
+            let st = map[id];
+            if(!st || !st.stream) continue;
+            addAudioFrom(st.stream);
+            let vts = st.stream.getVideoTracks();
+            if(vts.length > 0 && (!primaryVideo || st.label === 'screenshare'))
+                primaryVideo = vts[0];
+        }
+    };
+    if(serverConnection) {
+        inspectMap(serverConnection.up);
+        inspectMap(serverConnection.down);
+    }
+    if(primaryVideo) {
+        tracks.push(primaryVideo);
+        primaryVideo.addEventListener('ended', function() {
+            if(localMediaRecorder && localMediaRecorder.state !== 'inactive')
+                displayWarning('ترک ویدیوی در حال ضبط محلی متوقف شد؛ فقط صدا ادامه دارد.');
+        }, { once: true });
+    }
+    if(mixedAudioDest)
+        mixedAudioDest.stream.getAudioTracks().forEach(t => tracks.push(t));
+    if(tracks.length === 0) {
+        displayWarning('هیچ استریم صوتی یا تصویری فعالی برای ضبط محلی یافت نشد.');
+        if(audioCtx) audioCtx.close().catch(() => {});
+        return;
+    }
+    let stream = new MediaStream(tracks);
+    const hasVideo = !!primaryVideo;
+    const hasAudio = !!mixedAudioDest || tracks.some(t => t.kind === 'audio');
+    const candidates = hasVideo
+        ? (hasAudio
+            ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp8,opus']
+            : ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/webm;codecs=vp8'])
+        : ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'];
+    let mimeType = '';
+    if(typeof MediaRecorder.isTypeSupported === 'function') {
+        for(let i = 0; i < candidates.length; i++) {
+            if(MediaRecorder.isTypeSupported(candidates[i])) {
+                mimeType = candidates[i];
+                break;
+            }
+        }
+    }
+    const ext = mimeType.startsWith('video/mp4') || mimeType.startsWith('audio/mp4') ? 'mp4' : 'webm';
+    const fallbackMime = ext === 'mp4' ? (hasVideo ? 'video/mp4' : 'audio/mp4') : (hasVideo ? 'video/webm' : 'audio/webm');
+    let rec;
+    try {
+        rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+    } catch(err) {
+        if(audioCtx) audioCtx.close().catch(() => {});
+        displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
+        return;
+    }
+    const sessionName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
+    let sessionChunks = [];
+    let sessionOpfsDir = null;
+    let sessionOpfsWritable = null;
+    let sessionWriteChain = Promise.resolve();
+    const sessionAudioCtx = audioCtx;
+    const sessionStream = stream;
+    let sessionOpfsFailed = false;
+
+    localRecChunks = sessionChunks;
+    localRecOpfsDir = null;
+    localRecOpfsWritable = null;
+    localRecOpfsName = sessionName;
+    localRecWriteChain = sessionWriteChain;
+    localRecAudioCtx = sessionAudioCtx;
+    localRecStream = sessionStream;
+
+    // Stream chunks to OPFS when available so multi-hour recordings do not exhaust browser RAM
+    const opfsReady = (navigator.storage && typeof navigator.storage.getDirectory === 'function')
+        ? navigator.storage.getDirectory().then(async function(dir) {
+            const fh = await dir.getFileHandle(sessionName, { create: true });
+            if(typeof fh.createWritable !== 'function') {
+                sessionOpfsFailed = true;
+                displayWarning('مرورگر از ذخیره مستقیم OPFS پشتیبانی نمی‌کند؛ ضبط موقتاً در حافظه رم نگهداری می‌شود.');
+                return;
+            }
+            const wr = await fh.createWritable();
+            sessionOpfsDir = dir;
+            sessionOpfsWritable = wr;
+            if(localMediaRecorder === rec) {
+                localRecOpfsDir = dir;
+                localRecOpfsWritable = wr;
+            }
+        }).catch(function() {
+            sessionOpfsFailed = true;
+            displayWarning('دسترسی به فضای OPFS ممکن نشد؛ ضبط موقتاً در حافظه رم نگهداری می‌شود.');
+        })
+        : Promise.resolve().then(function() {
+            sessionOpfsFailed = true;
+            displayWarning('ذخیره مستقیم OPFS در دسترس نیست؛ برای جلسات خیلی طولانی ممکن است مصرف رم بالا برود.');
+        });
+
+    rec.ondataavailable = function(ev) {
+        if(!ev.data || ev.data.size === 0) return;
+        const chunk = ev.data;
+        sessionWriteChain = sessionWriteChain.then(async function() {
+            await opfsReady;
+            if(!sessionOpfsFailed && sessionOpfsWritable) {
+                try {
+                    await sessionOpfsWritable.write(chunk);
+                    return;
+                } catch(e) {
+                    sessionOpfsFailed = true;
+                    try { await sessionOpfsWritable.close(); } catch(err) { /* ignore */ }
+                    try {
+                        if(sessionOpfsDir) {
+                            const fh = await sessionOpfsDir.getFileHandle(sessionName);
+                            const existing = await fh.getFile();
+                            if(existing.size > 0) sessionChunks.unshift(existing);
+                            await sessionOpfsDir.removeEntry(sessionName);
+                        }
+                    } catch(err) { /* ignore */ }
+                    sessionOpfsWritable = null;
+                    sessionOpfsDir = null;
+                    if(localMediaRecorder === rec) {
+                        localRecOpfsWritable = null;
+                        localRecOpfsDir = null;
+                    }
+                    displayWarning('فضای دیسک مرورگر پر شد؛ ادامه ضبط به حافظه رم منتقل شد.');
+                }
+            }
+            sessionChunks.push(chunk);
+        });
+        if(localMediaRecorder === rec)
+            localRecWriteChain = sessionWriteChain;
+    };
+    rec.onerror = function(ev) {
+        displayError('خطا در ضبط محلی: ' + ((ev && ev.error && ev.error.message) || 'خطای ناشناخته'));
+        if(localMediaRecorder === rec)
+            stopLocalRecording();
+    };
+    rec.onstop = async function() {
+        await sessionWriteChain;
+        let blob = null;
+        if(!sessionOpfsFailed && sessionOpfsWritable && sessionOpfsDir) {
+            try {
+                await sessionOpfsWritable.close();
+                const fh = await sessionOpfsDir.getFileHandle(sessionName);
+                blob = await fh.getFile();
+            } catch(e) {
+                blob = sessionChunks.length > 0 ? new Blob(sessionChunks, { type: rec.mimeType || fallbackMime }) : null;
+            }
+            try { await sessionOpfsDir.removeEntry(sessionName); } catch(e) { /* ignore */ }
+            sessionOpfsWritable = null;
+            sessionOpfsDir = null;
+        } else {
+            blob = new Blob(sessionChunks, { type: rec.mimeType || fallbackMime });
+        }
+        sessionChunks = [];
+        if(blob && blob.size > 0) {
+            if(lastLocalRecBlobUrl) {
+                try { URL.revokeObjectURL(lastLocalRecBlobUrl); } catch(e) { /* ignore */ }
+            }
+            let url = URL.createObjectURL(blob);
+            lastLocalRecBlobUrl = url;
+            let bar = document.getElementById('local-rec-download-bar');
+            let dlLink = /** @type {HTMLAnchorElement|null} */(document.getElementById('local-rec-download-link'));
+            let dlText = document.getElementById('local-rec-download-text');
+            if(dlLink) {
+                dlLink.href = url;
+                dlLink.download = sessionName;
+            }
+            if(dlText) dlText.textContent = `فایل ضبط محلی (${SR_I18N.formatBytesFa(blob.size)}) آماده است:`;
+            if(bar) bar.classList.remove('invisible');
+            let a = document.createElement('a');
+            a.href = url;
+            a.download = sessionName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            displaySuccess(`فایل ضبط محلی در پوشه Downloads ذخیره شد (${sessionName}). اگر دانلود شروع نشد از دکمه پایین صفحه استفاده کنید.`);
+        } else {
+            displayWarning('فایل ضبط محلی خالی بود؛ مطمئن شوید میکروفون، دوربین یا اشتراک صفحه فعال بوده است.');
+        }
+        if(sessionAudioCtx) {
+            try { sessionAudioCtx.close(); } catch(e) { /* ignore */ }
+        }
+        if(localMediaRecorder === rec) {
+            localRecOpfsWritable = null;
+            localRecOpfsDir = null;
+            localRecChunks = [];
+            localRecAudioCtx = null;
+            localRecStream = null;
+            localMediaRecorder = null;
+        }
+    };
+    localMediaRecorder = rec;
+    try {
+        rec.start(2000);
+    } catch(err) {
+        localMediaRecorder = null;
+        localRecStream = null;
+        if(localRecAudioCtx) {
+            try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
+            localRecAudioCtx = null;
+        }
+        displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
+        return;
+    }
+    let btn = document.getElementById('local-rec-btn');
+    let lbl = document.getElementById('local-rec-label');
+    if(btn) btn.classList.add('is-active');
+    if(lbl) lbl.textContent = 'توقف ضبط محلی';
+    setVisibility('local-rec-badge', true);
+    displaySuccess('ضبط محلی آغاز شد (نشانگر «ضبط محلی» در بالای صفحه نمایش داده می‌شود).');
+}
+let localRecDlClose = document.getElementById('local-rec-download-close');
+if(localRecDlClose) {
+    localRecDlClose.addEventListener('click', function() {
+        setVisibility('local-rec-download-bar', false);
+        if(lastLocalRecBlobUrl) {
+            try { URL.revokeObjectURL(lastLocalRecBlobUrl); } catch(e) { /* ignore */ }
+            lastLocalRecBlobUrl = '';
+        }
+    });
+}
+let localRecBtn = document.getElementById('local-rec-btn');
+if(localRecBtn) {
+    localRecBtn.addEventListener('click', function() {
+        if(localMediaRecorder && localMediaRecorder.state !== 'inactive')
+            stopLocalRecording();
+        else
+            startLocalRecording();
+    });
+}
+
+// Green Room 3-level connection quality test
+let grPingBtn = document.getElementById('greenroom-ping-btn');
+let grPingBadge = document.getElementById('greenroom-ping-badge');
+if(grPingBtn && grPingBadge) {
+    grPingBtn.addEventListener('click', async function() {
+        grPingBadge.className = 'sr-conn-badge tabular-nums';
+        grPingBadge.textContent = 'در حال بررسی...';
+        grPingBadge.classList.remove('invisible');
+        try {
+            let samples = [];
+            for(let i = 0; i < 3; i++) {
+                let t0 = performance.now();
+                let resp = await fetch('/public-groups.json', { cache: 'no-store' });
+                if(!resp.ok) throw new Error('status ' + resp.status);
+                await resp.text();
+                samples.push(performance.now() - t0);
+            }
+            let avg = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+            if(avg < 120) {
+                grPingBadge.classList.add('is-good');
+                grPingBadge.textContent = `عالی (${SR_I18N.toPersianDigits(avg)} ms)`;
+            } else if(avg < 300) {
+                grPingBadge.classList.add('is-mid');
+                grPingBadge.textContent = `متوسط (${SR_I18N.toPersianDigits(avg)} ms)`;
+            } else {
+                grPingBadge.classList.add('is-bad');
+                grPingBadge.textContent = `ضعیف (${SR_I18N.toPersianDigits(avg)} ms)`;
+            }
+        } catch(e) {
+            grPingBadge.classList.add('is-bad');
+            grPingBadge.textContent = 'ضعیف / خطا در اتصال';
+        }
+    });
+}
+
+// Active Speaker Limiting toggle
+let activeSpeakerBtn = document.getElementById('active-speaker-btn');
+if(activeSpeakerBtn) {
+    activeSpeakerBtn.addEventListener('click', function() {
+        activeSpeakerLimit = !activeSpeakerLimit;
+        activeSpeakerBtn.classList.toggle('is-active', activeSpeakerLimit);
+        activeSpeakerBtn.setAttribute('aria-pressed', activeSpeakerLimit ? 'true' : 'false');
+        activeSpeakerBtn.setAttribute('aria-checked', activeSpeakerLimit ? 'true' : 'false');
+        if(serverConnection && serverConnection.socket)
+            reconsiderDownRate();
+        displaySuccess(activeSpeakerLimit
+            ? 'حالت سخنران فعال روشن شد (تمرکز کیفیت روی ۳ سخنران اخیر).'
+            : 'حالت سخنران فعال خاموش شد.');
+    });
+}
+
+// Independent Q&A panel (zero backend bloat)
+function renderQAList() {
+    const listEl = document.getElementById('qa-list');
+    const emptyEl = document.getElementById('qa-empty');
+    if(!listEl) return;
+    const perms = (serverConnection && serverConnection.permissions) || [];
+    const canMod = perms.indexOf('op') >= 0 || perms.indexOf('present') >= 0;
+    const sorted = qaItems.slice().sort(function(a, b) {
+        if(a.answered !== b.answered) return a.answered ? 1 : -1;
+        const va = Object.keys(a.votes).length;
+        const vb = Object.keys(b.votes).length;
+        if(va !== vb) return vb - va;
+        return a.createdAt - b.createdAt;
+    });
+    listEl.replaceChildren();
+    if(emptyEl) emptyEl.classList.toggle('invisible', sorted.length > 0);
+    sorted.forEach(function(q) {
+        const card = document.createElement('div');
+        card.className = 'sr-qa-item' + (q.answered ? ' is-answered' : '');
+        const p = document.createElement('p');
+        p.className = 'sr-qa-text';
+        p.textContent = q.text;
+        const meta = document.createElement('div');
+        meta.className = 'sr-qa-meta';
+        const author = document.createElement('span');
+        author.textContent = q.author + (q.answered ? ' • پاسخ داده شد' : '');
+        const actions = document.createElement('div');
+        actions.className = 'sr-qa-actions';
+        const voteBtn = document.createElement('button');
+        voteBtn.type = 'button';
+        const count = Object.keys(q.votes).length;
+        const voted = !!(serverConnection && q.votes[serverConnection.id]);
+        voteBtn.className = 'btn btn-sm ' + (voted ? 'btn-primary' : 'btn-ghost');
+        voteBtn.textContent = `▲ ${SR_I18N.toPersianDigits(count)}`;
+        voteBtn.addEventListener('click', function() {
+            if(!serverConnection || !serverConnection.socket) return;
+            serverConnection.userMessage('qa-vote', '', { qid: q.id });
+        });
+        actions.appendChild(voteBtn);
+        if(canMod) {
+            const ansBtn = document.createElement('button');
+            ansBtn.type = 'button';
+            ansBtn.className = 'btn btn-sm btn-ghost';
+            ansBtn.textContent = q.answered ? 'بازگشایی' : 'پاسخ داده شد';
+            ansBtn.addEventListener('click', function() {
+                if(!serverConnection || !serverConnection.socket) return;
+                serverConnection.userMessage('qa-answer', '', { qid: q.id });
+            });
+            actions.appendChild(ansBtn);
+        }
+        meta.appendChild(author);
+        meta.appendChild(actions);
+        card.appendChild(p);
+        card.appendChild(meta);
+        listEl.appendChild(card);
+    });
+}
+const qaBtn = document.getElementById('qa-btn');
+const slidesUploadBtn = document.getElementById('slides-upload-btn');
+const slidesFileInput = /** @type {HTMLInputElement|null} */(document.getElementById('wb-slides-input'));
+if(slidesUploadBtn && slidesFileInput) {
+    slidesUploadBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        // Trigger file input synchronously to preserve user gesture across browsers
+        slidesFileInput.click();
+    });
+}
+if(slidesFileInput) {
+    slidesFileInput.addEventListener('change', async function() {
+        const file = slidesFileInput.files && slidesFileInput.files[0];
+        slidesFileInput.value = '';
+        if(!file) return;
+        const wb = await ensureWhiteboardLoaded();
+        if(!wb) return;
+        if(typeof wb.isUploadingSlides === 'function' && wb.isUploadingSlides())
+            return;
+        wb.open(true);
+        if(typeof wb.uploadSlideFile === 'function')
+            await wb.uploadSlideFile(file);
+    });
+}
+const qaModal = document.getElementById('qa-modal');
+if(qaBtn && qaModal) {
+    qaBtn.addEventListener('click', function() {
+        renderQAList();
+        qaModal.classList.remove('invisible');
+    });
+    const qaClose = document.getElementById('qa-modal-close');
+    if(qaClose) qaClose.addEventListener('click', function() { qaModal.classList.add('invisible'); });
+    const qaClear = document.getElementById('qa-clear-btn');
+    if(qaClear) {
+        qaClear.addEventListener('click', function() {
+            if(!serverConnection || !serverConnection.socket) return;
+            serverConnection.userMessage('qa-clear', '', {});
+        });
+    }
+    const qaForm = document.getElementById('qa-form');
+    if(qaForm) {
+        qaForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            if(!serverConnection || !serverConnection.socket) return;
+            let perms = (serverConnection && serverConnection.permissions) || [];
+            if(groupData && groupData.qaLocked && perms.indexOf('op') < 0) {
+                displayWarning('بخش پرسش و پاسخ توسط اپراتور بسته شده است.');
+                return;
+            }
+            const input = getInputElement('qa-input');
+            const text = input.value.trim();
+            if(!text) return;
+            serverConnection.userMessage('qa', '', { id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), text: text });
+            input.value = '';
+        });
+    }
+}
+
+// Lazy-load whiteboard.js only when first opened or when a presenter broadcasts wbvec
+function initWhiteboardInstance() {
+    const wb = window['SkyroomWhiteboard'];
+    if(!wb) return null;
+    if(wb._fastroomInited) return wb;
+    wb._fastroomInited = true;
+    wb.init({
         onError: function(err) {
             displayError(SR_I18N.translateError(err));
+        },
+        onVectorEvent: function(evt) {
+            if(serverConnection && serverConnection.socket)
+                serverConnection.userMessage('wbvec', '', evt, true);
+        },
+        ensureSlidesSession: ensureSlidesSession,
+        onDeleteDeck: async function(groupKey, deckId) {
+            if(!serverConnection || !serverConnection.slidesToken || !group || !groupKey || !deckId)
+                return;
+            const url = `/slides/${encodeURIComponent(groupKey)}/${encodeURIComponent(deckId)}?group=${encodeURIComponent(group)}`;
+            const resp = await fetch(url, {
+                method: 'DELETE',
+                headers: { 'X-Slides-Token': serverConnection.slidesToken },
+            });
+            if(!resp.ok) {
+                let data = null;
+                try { data = await resp.json(); } catch(e) { /* ignore */ }
+                throw new Error((data && data.error) || 'حذف فایل اسلاید ناموفق بود.');
+            }
+            displaySuccess('فایل اسلایدها از سرور حذف شد.');
+        },
+        onUploadSlides: async function(file, setStatus) {
+            if(!serverConnection || !serverConnection.slidesToken || !group) {
+                throw new Error('دسترسی بارگذاری اسلاید در این اتاق فعال نیست.');
+            }
+            await ensureSlidesSession();
+            const report = typeof setStatus === 'function' ? setStatus : function() {};
+            const groupPath = group.split('/').map(encodeURIComponent).join('/');
+            const lower = (file.name || '').toLowerCase();
+
+            // Compute SHA-256 hash when Web Crypto is available to skip duplicate conversions/uploads
+            let sha256Hex = '';
+            try {
+                if(window.crypto && window.crypto.subtle && typeof file.arrayBuffer === 'function') {
+                    const buf = await file.arrayBuffer();
+                    const digest = await window.crypto.subtle.digest('SHA-256', buf);
+                    sha256Hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+                }
+            } catch(e) { /* ignore hashing failure */ }
+
+            if(sha256Hex) {
+                try {
+                    const cr = await fetch(`/slides-images/${groupPath}?sha256=${sha256Hex}`, {
+                        headers: { 'X-Slides-Token': serverConnection.slidesToken },
+                    });
+                    if(cr.ok) {
+                        const cd = await cr.json();
+                        if(cd && cd.cached && Array.isArray(cd.slides) && cd.slides.length > 0) {
+                            displaySuccess(`تعداد ${SR_I18N.toPersianDigits(cd.count || cd.slides.length)} اسلاید از کش آماده شد.`);
+                            return cd;
+                        }
+                    }
+                } catch(e) { /* proceed normally */ }
+            }
+
+            // Client-side PDF rendering via locally bundled pdf.js (zero server CPU/RAM load)
+            if(lower.endsWith('.pdf')) {
+                try {
+                    const rendered = await renderPDFClientSide(file, report);
+                    if(rendered && rendered.length > 0) {
+                        report('در حال ارسال اسلایدها...');
+                        const imgForm = new FormData();
+                        if(sha256Hex) imgForm.append('sha256', sha256Hex);
+                        imgForm.append('name', file.name || 'slides.pdf');
+                        rendered.forEach(function(item, i) {
+                            imgForm.append('page', item.blob, `slide-${String(i + 1).padStart(3, '0')}.${item.ext}`);
+                        });
+                        const ir = await fetch('/slides-images/' + groupPath, {
+                            method: 'POST',
+                            headers: { 'X-Slides-Token': serverConnection.slidesToken },
+                            body: imgForm,
+                        });
+                        let idata = null;
+                        try { idata = await ir.json(); } catch(e) { /* ignore */ }
+                        if(ir.ok && idata && idata.ok && Array.isArray(idata.slides)) {
+                            displaySuccess(`تعداد ${SR_I18N.toPersianDigits(idata.count || idata.slides.length)} اسلاید با موفقیت آماده شد.`);
+                            return idata;
+                        }
+                    }
+                } catch(pdfErr) {
+                    console.warn('Client PDF render failed, falling back to server:', pdfErr);
+                    report('تبدیل در مرورگر ناموفق بود؛ ارسال به سرور...');
+                }
+            }
+
+            // Server upload: synchronous fallback for PDF, asynchronous jobId+polling for PowerPoint
+            const form = new FormData();
+            form.append('file', file);
+            const url = '/slides/' + groupPath;
+            const resp = await fetch(url, {
+                method: 'POST',
+                headers: { 'X-Slides-Token': serverConnection.slidesToken },
+                body: form,
+            });
+            let data = null;
+            try { data = await resp.json(); } catch(e) { /* ignore */ }
+            if(!resp.ok || !data || !data.ok) {
+                throw new Error((data && data.error) || 'بارگذاری یا تبدیل فایل ناموفق بود.');
+            }
+            if(data.async && data.jobId) {
+                data = await pollSlideJob(data.jobId, report);
+            }
+            displaySuccess(`تعداد ${SR_I18N.toPersianDigits(data.count || data.slides.length)} اسلاید با موفقیت آماده شد.`);
+            return data;
         },
         onStartShare: async function(stream) {
             let c = newUpStream();
             c.label = 'screenshare';
+            c.userdata.isWhiteboard = true;
             whiteboardStreamId = c.id;
             await setUpStream(c, stream);
             let origClose = c.onclose;
             c.onclose = async function(replace) {
                 if(!replace && whiteboardStreamId === c.id) {
                     whiteboardStreamId = null;
-                    window['SkyroomWhiteboard'].stopShare(true);
+                    wb.stopShare(true);
                 }
                 if(origClose)
                     await origClose.call(c, replace);
@@ -5267,6 +7324,149 @@ if(window['SkyroomWhiteboard']) {
             setButtonsVisibility();
         },
     });
+    if(pendingWbVecEvents.length > 0 && typeof wb.applyRemoteEvent === 'function') {
+        const queued = pendingWbVecEvents.splice(0, pendingWbVecEvents.length);
+        queued.forEach(function(evt) { wb.applyRemoteEvent(evt); });
+    }
+    return wb;
+}
+function scheduleRenderQA() {
+    if(qaRenderScheduled) return;
+    qaRenderScheduled = true;
+    requestAnimationFrame(function() {
+        qaRenderScheduled = false;
+        renderQAList();
+    });
+}
+function scheduleRenderPoll() {
+    if(pollRenderScheduled) return;
+    pollRenderScheduled = true;
+    requestAnimationFrame(function() {
+        pollRenderScheduled = false;
+        renderPollCard();
+    });
+}
+let pdfJsLoadPromise = null;
+function ensurePdfJsLoaded() {
+    if(window['pdfjsLib'])
+        return Promise.resolve(window['pdfjsLib']);
+    if(pdfJsLoadPromise)
+        return pdfJsLoadPromise;
+    pdfJsLoadPromise = new Promise(function(resolve, reject) {
+        const sc = document.createElement('script');
+        sc.src = '/third-party/pdfjs/pdf.min.js';
+        sc.async = true;
+        sc.onload = function() {
+            const lib = window['pdfjsLib'];
+            if(!lib) {
+                pdfJsLoadPromise = null;
+                reject(new Error('pdf.js unavailable'));
+                return;
+            }
+            if(lib.GlobalWorkerOptions)
+                lib.GlobalWorkerOptions.workerSrc = '/third-party/pdfjs/pdf.worker.min.js';
+            resolve(lib);
+        };
+        sc.onerror = function() {
+            pdfJsLoadPromise = null;
+            reject(new Error('بارگذاری pdf.js ناموفق بود.'));
+        };
+        document.head.appendChild(sc);
+    });
+    return pdfJsLoadPromise;
+}
+
+function canvasToSlideBlob(cvs) {
+    return new Promise(function(resolve) {
+        if(cvs.toBlob) {
+            cvs.toBlob(function(blob) {
+                if(blob && blob.size > 0) {
+                    resolve({ blob: blob, ext: blob.type === 'image/webp' ? 'webp' : 'jpg' });
+                } else {
+                    cvs.toBlob(function(jb) {
+                        resolve(jb ? { blob: jb, ext: 'jpg' } : null);
+                    }, 'image/jpeg', 0.85);
+                }
+            }, 'image/webp', 0.82);
+        } else {
+            resolve(null);
+        }
+    });
+}
+
+async function renderPDFClientSide(file, report) {
+    report('در حال بارگذاری نمایشگر PDF...');
+    const lib = await ensurePdfJsLoaded();
+    const buf = await file.arrayBuffer();
+    const task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false });
+    const pdf = await task.promise;
+    const total = Math.min(pdf.numPages || 0, 60);
+    if(total === 0)
+        throw new Error('فایل PDF صفحه‌ای ندارد.');
+    const pages = [];
+    const cvs = document.createElement('canvas');
+    const cctx = cvs.getContext('2d');
+    if(!cctx) throw new Error('ساخت بوم رندر PDF ممکن نشد.');
+    for(let p = 1; p <= total; p++) {
+        report(`رندر صفحه ${SR_I18N.toPersianDigits(p)} از ${SR_I18N.toPersianDigits(total)}...`);
+        const page = await pdf.getPage(p);
+        const baseVp = page.getViewport({ scale: 1 });
+        const scale = Math.min(2, 1280 / Math.max(1, baseVp.width));
+        const vp = page.getViewport({ scale: scale });
+        cvs.width = Math.max(1, Math.round(vp.width));
+        cvs.height = Math.max(1, Math.round(vp.height));
+        cctx.fillStyle = '#ffffff';
+        cctx.fillRect(0, 0, cvs.width, cvs.height);
+        await page.render({ canvasContext: cctx, viewport: vp }).promise;
+        const item = await canvasToSlideBlob(cvs);
+        if(!item) throw new Error('تبدیل صفحه PDF به تصویر ناموفق بود.');
+        pages.push(item);
+        if(typeof page.cleanup === 'function') page.cleanup();
+    }
+    if(typeof pdf.destroy === 'function')
+        await pdf.destroy();
+    return pages;
+}
+
+async function pollSlideJob(jobId, report) {
+    const maxAttempts = 90;
+    for(let i = 0; i < maxAttempts; i++) {
+        await new Promise(function(r) { setTimeout(r, 1500); });
+        const resp = await fetch(`/slides/job/${encodeURIComponent(jobId)}`, {
+            headers: { 'X-Slides-Token': serverConnection.slidesToken },
+        });
+        let data = null;
+        try { data = await resp.json(); } catch(e) { /* ignore */ }
+        if(!resp.ok || !data || !data.ok)
+            throw new Error((data && data.error) || 'دریافت وضعیت تبدیل اسلاید ناموفق بود.');
+        if(data.stage)
+            report(data.stage);
+        if(data.status === 'done' && Array.isArray(data.slides) && data.slides.length > 0)
+            return data;
+        if(data.status === 'error')
+            throw new Error(data.error || 'تبدیل فایل PowerPoint ناموفق بود.');
+    }
+    throw new Error('زمان تبدیل فایل PowerPoint به پایان رسید.');
+}
+
+function ensureWhiteboardLoaded() {
+    if(window['SkyroomWhiteboard'])
+        return Promise.resolve(initWhiteboardInstance());
+    if(whiteboardLoadingPromise)
+        return whiteboardLoadingPromise;
+    whiteboardLoadingPromise = new Promise(function(resolve) {
+        const sc = document.createElement('script');
+        sc.src = '/whiteboard.js';
+        sc.async = true;
+        sc.onload = function() { resolve(initWhiteboardInstance()); };
+        sc.onerror = function() {
+            whiteboardLoadingPromise = null;
+            displayError('بارگذاری ماژول تخته سفید ناموفق بود.');
+            resolve(null);
+        };
+        document.head.appendChild(sc);
+    });
+    return whiteboardLoadingPromise;
 }
 
 // Initialize delegated incremental user list handlers
@@ -5302,6 +7502,7 @@ async function serverConnect() {
         await serverConnection.connect(url);
     } catch(e) {
         console.error(e);
+        setLoginBusy(false);
         displayError('اتصال به سرور برقرار نشد.');
     }
 }
@@ -5327,10 +7528,6 @@ async function start() {
         );
     }
 
-    // Disable simulcast on Firefox by default, it's buggy.
-    if(isFirefox())
-        getSelectElement('simulcastselect').value = 'off';
-
     let parms = new URLSearchParams(window.location.search);
     if(window.location.search)
         window.history.replaceState(null, '', window.location.pathname);
@@ -5346,10 +7543,18 @@ async function start() {
 
     addFilters();
     await setMediaChoices(false);
+    // Disable simulcast on Firefox by default unless the user explicitly persisted a choice
+    if(isFirefox() && !getSettings().hasOwnProperty('simulcast'))
+        updateSettings({simulcast: 'off'});
     reflectSettings();
 
-    if(parms.has('token'))
+    if(parms.has('token')) {
         token = parms.get('token');
+        saveSessionToken(group, token);
+    } else {
+        // Restore room-scoped invite token from sessionStorage on refresh so role is preserved.
+        token = loadSessionToken(group);
+    }
 
     if(token) {
         await serverConnect();

@@ -116,23 +116,35 @@ func (c *WhipClient) Kick(id string, user *string, message string) error {
 
 func (c *WhipClient) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	g := c.group
-	if g == nil {
+	up := c.connection
+	if g == nil && up == nil {
+		c.mu.Unlock()
 		return nil
 	}
-	if c.connection != nil {
-		id := c.connection.Id()
-		c.connection.pc.OnICEConnectionStateChange(nil)
-		c.connection.pc.Close()
-		c.connection = nil
-		for _, c := range g.GetClients(c) {
-			c.PushConn(g, id, nil, nil, "")
+	c.connection = nil
+	c.mu.Unlock()
+
+	// Release peer connection and notify group outside c.mu to prevent deadlocks
+	// with ICE state callbacks and group.DelClient.
+	if up != nil {
+		up.pc.OnICEConnectionStateChange(nil)
+		up.pc.Close()
+		if g != nil {
+			id := up.Id()
+			for _, other := range g.GetClients(c) {
+				other.PushConn(g, id, nil, nil, "")
+			}
 		}
-		c.connection = nil
 	}
-	group.DelClient(c)
-	c.group = nil
+	if g != nil {
+		group.DelClient(c)
+		c.mu.Lock()
+		if c.group == g {
+			c.group = nil
+		}
+		c.mu.Unlock()
+	}
 	return nil
 }
 

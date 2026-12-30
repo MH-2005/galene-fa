@@ -2,26 +2,35 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jech/galene/group"
 )
 
 // RecordingItem describes a single recorded media file on disk.
 type RecordingItem struct {
-	Group    string    `json:"group"`
-	Filename string    `json:"filename"`
-	Size     int64     `json:"size"`
-	ModTime  time.Time `json:"modTime"`
+	Group       string    `json:"group"`
+	Filename    string    `json:"filename"`
+	Size        int64     `json:"size"`
+	ModTime     time.Time `json:"modTime"`
+	MP4Status   string    `json:"mp4Status,omitempty"`
+	MP4Error    string    `json:"mp4Error,omitempty"`
+	MP4Filename string    `json:"mp4Filename,omitempty"`
 }
 
 // RecordingsSummary summarizes recordings across classes.
 type RecordingsSummary struct {
-	TotalFiles int             `json:"totalFiles"`
-	TotalBytes int64           `json:"totalBytes"`
-	Items      []RecordingItem `json:"items"`
+	TotalFiles   int             `json:"totalFiles"`
+	TotalBytes   int64           `json:"totalBytes"`
+	S3Enabled    bool            `json:"s3Enabled"`
+	MP4Available bool            `json:"mp4Available"`
+	Items        []RecordingItem `json:"items"`
 }
 
 func (m *Manager) SetRecordingsDir(dir string) {
@@ -68,7 +77,11 @@ func (m *Manager) SafeRecordingPath(slug, filename string) (string, error) {
 }
 
 func (m *Manager) ListRecordings(groupFilter string) (RecordingsSummary, error) {
-	sum := RecordingsSummary{Items: make([]RecordingItem, 0)}
+	sum := RecordingsSummary{
+		S3Enabled:    loadS3Config().enabled(),
+		MP4Available: m.isMP4Available(),
+		Items:        make([]RecordingItem, 0),
+	}
 	base := m.getRecordingsDir()
 	if base == "" {
 		return sum, nil
@@ -111,12 +124,25 @@ func (m *Manager) ListRecordings(groupFilter string) (RecordingsSummary, error) 
 			if err != nil {
 				continue
 			}
-			sum.Items = append(sum.Items, RecordingItem{
+			item := RecordingItem{
 				Group:    slug,
 				Filename: f.Name(),
 				Size:     fi.Size(),
 				ModTime:  fi.ModTime().UTC(),
-			})
+			}
+			if isConvertibleRecording(f.Name()) {
+				st := m.mp4StateFor(slug, f.Name())
+				outName := mp4FilenameFor(f.Name())
+				if st.status != "" {
+					item.MP4Status = st.status
+					item.MP4Error = st.errMsg
+					item.MP4Filename = st.mp4Filename
+				} else if mp4Info, mp4Err := os.Stat(filepath.Join(dirPath, outName)); mp4Err == nil && !mp4Info.IsDir() && mp4Info.Size() > 0 {
+					item.MP4Status = "done"
+					item.MP4Filename = outName
+				}
+			}
+			sum.Items = append(sum.Items, item)
 			sum.TotalFiles++
 			sum.TotalBytes += fi.Size()
 		}
@@ -128,10 +154,32 @@ func (m *Manager) ListRecordings(groupFilter string) (RecordingsSummary, error) 
 	return sum, nil
 }
 
+func isRoomActivelyRecording(slug string) bool {
+	g := group.Get(slug)
+	if g == nil {
+		return false
+	}
+	recording := false
+	g.Range(func(c group.Client) bool {
+		if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+			recording = true
+			return false
+		}
+		return true
+	})
+	return recording
+}
+
 func (m *Manager) DeleteRecording(slug, filename string) error {
 	p, err := m.SafeRecordingPath(slug, filename)
 	if err != nil {
 		return err
+	}
+	if isRoomActivelyRecording(slug) {
+		return fmt.Errorf("%w: ضبط این کلاس در حال انجام است؛ ابتدا ضبط را متوقف کنید", ErrConflict)
+	}
+	if m.isMP4Active(slug, filename) {
+		return fmt.Errorf("%w: تبدیل این فایل به MP4 در حال انجام است؛ لطفاً صبر کنید", ErrConflict)
 	}
 	if err := os.Remove(p); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

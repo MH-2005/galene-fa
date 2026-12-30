@@ -5,6 +5,8 @@
     <meta charset="utf-8">
     <meta name="author" content="mr-hk.ir">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+    <link rel="icon" type="image/png" href="/icons/icon-192.png"/>
     <link rel="stylesheet" href="/common.css"/>
     <link rel="stylesheet" href="/admin/admin.css"/>
     <script src="/theme-init.js"></script>
@@ -36,14 +38,26 @@
           </div>
           <div class="adm-field">
             <label for="auth-password">رمز عبور</label>
-            <input id="auth-password" type="password" class="form-control" autocomplete="current-password" placeholder="رمز عبور" required/>
+            <div class="sr-pw-wrap">
+              <input id="auth-password" type="password" class="form-control" autocomplete="current-password" placeholder="رمز عبور" required/>
+              <button type="button" class="sr-pw-toggle" data-pw-toggle="auth-password" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+              </button>
+            </div>
           </div>
           <div id="auth-confirm-wrap" class="adm-field invisible">
             <label for="auth-password-confirm">تکرار رمز عبور</label>
-            <input id="auth-password-confirm" type="password" class="form-control" autocomplete="new-password" placeholder="تکرار رمز عبور"/>
+            <div class="sr-pw-wrap">
+              <input id="auth-password-confirm" type="password" class="form-control" autocomplete="new-password" placeholder="تکرار رمز عبور"/>
+              <button type="button" class="sr-pw-toggle" data-pw-toggle="auth-password-confirm" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+              </button>
+            </div>
           </div>
           <p id="auth-error" class="adm-error invisible" role="alert"></p>
           <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-large">ورود به پنل</button>
+          <button id="auth-forgot-btn" type="button" class="btn btn-sm btn-ghost">رمز عبور مدیرکل را فراموش کرده‌اید؟</button>
+          <p id="auth-forgot-hint" class="adm-card-hint invisible">برای بازنشانی رمز مدیرکل، فایل <code>data/admin.json</code> را روی سرور حذف و سرویس را ریستارت کنید تا راه‌اندازی اولیه نمایش داده شود.</p>
         </form>
       </section>
     </div>
@@ -63,27 +77,27 @@
         </div>
 
         <nav class="adm-tabs" role="tablist" aria-label="بخش‌های پنل مدیریت">
-          <button id="tab-dashboard" type="button" class="adm-tab is-active" data-tab="dashboard" role="tab" aria-selected="true">
+          <button id="tab-dashboard" type="button" class="adm-tab is-active" data-tab="dashboard" role="tab" aria-selected="true" aria-controls="pane-dashboard">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-activity"></use></svg>
             <span>داشبورد زنده</span>
           </button>
-          <button id="tab-classes" type="button" class="adm-tab" data-tab="classes" role="tab" aria-selected="false">
+          <button id="tab-classes" type="button" class="adm-tab" data-tab="classes" role="tab" aria-selected="false" aria-controls="pane-classes">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
             <span>کلاس‌ها</span>
           </button>
-          <button id="tab-users" type="button" class="adm-tab" data-tab="users" role="tab" aria-selected="false">
+          <button id="tab-users" type="button" class="adm-tab" data-tab="users" role="tab" aria-selected="false" aria-controls="pane-users">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-users"></use></svg>
             <span>کاربران</span>
           </button>
-          <button id="tab-attendance" type="button" class="adm-tab" data-tab="attendance" role="tab" aria-selected="false">
+          <button id="tab-attendance" type="button" class="adm-tab" data-tab="attendance" role="tab" aria-selected="false" aria-controls="pane-attendance">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-check"></use></svg>
             <span>حضور و غیاب</span>
           </button>
-          <button id="tab-recordings" type="button" class="adm-tab" data-tab="recordings" role="tab" aria-selected="false">
+          <button id="tab-recordings" type="button" class="adm-tab" data-tab="recordings" role="tab" aria-selected="false" aria-controls="pane-recordings">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-folder"></use></svg>
             <span>ضبط‌ها</span>
           </button>
-          <button id="tab-settings" type="button" class="adm-tab" data-tab="settings" role="tab" aria-selected="false">
+          <button id="tab-settings" type="button" class="adm-tab" data-tab="settings" role="tab" aria-selected="false" aria-controls="pane-settings">
             <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-settings"></use></svg>
             <span>تنظیمات</span>
           </button>
@@ -109,7 +123,7 @@
 
       <main class="adm-main">
         <!-- TAB 1: Live Dashboard -->
-        <section id="pane-dashboard" class="adm-pane" role="tabpanel">
+        <section id="pane-dashboard" class="adm-pane" role="tabpanel" aria-labelledby="tab-dashboard">
           <div id="pub-warning-banner" class="adm-warning-banner invisible" role="alert">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-alert"></use></svg>
             <span id="pub-warning-text">هشدار منابع: تعداد استریم‌های ویدیویی/صوتی فعال از حد پیشنهادی سرور فراتر رفته است.</span>
@@ -162,12 +176,14 @@
                 <span>کلاس جدید</span>
               </button>
             </div>
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
                   <tr>
                     <th>نام کلاس</th>
                     <th>شناسه</th>
+                    <th>زمان ایجاد</th>
                     <th>آنلاین / سقف</th>
                     <th>ارائه‌دهنده</th>
                     <th>وضعیت</th>
@@ -182,7 +198,7 @@
         </section>
 
         <!-- TAB 2: Classes / Rooms Management -->
-        <section id="pane-classes" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-classes" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-classes">
           <div class="adm-toolbar">
             <h2>مدیریت کلاس‌ها و اتاق‌ها</h2>
             <button id="new-class-btn" type="button" class="btn btn-primary">
@@ -192,12 +208,14 @@
           </div>
 
           <section class="adm-card">
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
                   <tr>
                     <th>عنوان کلاس</th>
                     <th>شناسه (Slug)</th>
+                    <th>زمان ایجاد</th>
                     <th>حالت ورود</th>
                     <th>ظرفیت / آنلاین</th>
                     <th>امکانات</th>
@@ -213,7 +231,7 @@
         </section>
 
         <!-- TAB 3: Users & Bulk CSV Import -->
-        <section id="pane-users" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-users" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-users">
           <div class="adm-toolbar">
             <h2>مدیریت کاربران سراسری</h2>
             <div class="adm-toolbar-actions">
@@ -246,6 +264,7 @@
               </select>
             </div>
 
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
@@ -265,14 +284,22 @@
         </section>
 
         <!-- TAB 4: Attendance Reports -->
-        <section id="pane-attendance" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-attendance" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-attendance">
           <div class="adm-toolbar">
             <h2>گزارش حضور و غیاب</h2>
             <div class="adm-toolbar-actions">
-              <a id="att-export-btn" href="/admin/api/attendance/export.csv" class="btn btn-primary" download="attendance.csv">
+              <a id="att-export-btn" href="/admin/api/attendance/export.csv" class="btn btn-ghost" download="attendance.csv">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
-                <span>خروجی CSV / اکسل</span>
+                <span>خروجی CSV</span>
               </a>
+              <button id="att-export-xls-btn" type="button" class="btn btn-primary">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-download"></use></svg>
+                <span>خروجی اکسل (.xlsx)</span>
+              </button>
+              <button id="att-print-btn" type="button" class="btn btn-ghost">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-file"></use></svg>
+                <span>چاپ گزارش</span>
+              </button>
               <button id="att-clear-btn" type="button" class="btn btn-danger">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-trash"></use></svg>
                 <span>پاکسازی تاریخچه</span>
@@ -289,8 +316,12 @@
               <select id="att-group-filter" class="select adm-filter-select" aria-label="فیلتر کلاس">
                 <option value="">همه کلاس‌ها</option>
               </select>
+              <div class="adm-att-views" role="group" aria-label="نمای گزارش">
+                <button id="att-view-log-btn" type="button" class="btn btn-sm btn-primary">گزارش ورود و خروج</button>
+                <button id="att-view-summary-btn" type="button" class="btn btn-sm btn-ghost">تحلیل حضور (حاضر / تأخیر / غایب)</button>
+              </div>
             </div>
-            <div class="adm-table-wrap">
+            <div id="att-log-wrap" class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
                   <tr>
@@ -306,12 +337,48 @@
                 <tbody id="att-tbody"></tbody>
               </table>
             </div>
+            <div id="att-summary-wrap" class="adm-table-wrap invisible">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>کلاس</th>
+                    <th>نام و نام خانوادگی</th>
+                    <th>نام کاربری</th>
+                    <th>نقش</th>
+                    <th>اولین ورود</th>
+                    <th>آخرین خروج</th>
+                    <th>جمع حضور (دقیقه)</th>
+                    <th>دفعات ورود</th>
+                    <th>وضعیت حضور</th>
+                  </tr>
+                </thead>
+                <tbody id="att-summary-tbody"></tbody>
+              </table>
+            </div>
             <p id="att-empty" class="adm-empty invisible">رکورد حضور و غیابی ثبت نشده است.</p>
+            <div id="att-pagination" class="adm-pagination invisible" aria-label="صفحه‌بندی گزارش حضور و غیاب">
+              <div class="adm-page-meta">
+                <span id="att-page-info" class="adm-muted tabular-nums"></span>
+                <label class="adm-page-size-label" for="att-page-size">در هر صفحه:
+                  <select id="att-page-size" class="select adm-page-size-select">
+                    <option value="20">۲۰</option>
+                    <option value="25" selected>۲۵</option>
+                    <option value="50">۵۰</option>
+                    <option value="100">۱۰۰</option>
+                  </select>
+                </label>
+              </div>
+              <div class="adm-page-controls">
+                <button id="att-page-prev" type="button" class="btn btn-sm btn-ghost">قبلی</button>
+                <div id="att-page-numbers" class="adm-page-numbers"></div>
+                <button id="att-page-next" type="button" class="btn btn-sm btn-ghost">بعدی</button>
+              </div>
+            </div>
           </section>
         </section>
 
         <!-- TAB 5: Recordings Management -->
-        <section id="pane-recordings" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-recordings" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-recordings">
           <div class="adm-toolbar">
             <h2>مدیریت فایل‌های ضبط‌شده</h2>
             <div class="adm-disk-summary">
@@ -330,6 +397,7 @@
                 <option value="">همه کلاس‌ها</option>
               </select>
             </div>
+            <p id="rec-mp4-missing" class="adm-card-hint invisible">برای تبدیل فایل‌های ضبط‌شده به MP4، ابزار <code>ffmpeg</code> روی سرور نصب نیست.</p>
             <div class="adm-table-wrap">
               <table class="adm-table">
                 <thead>
@@ -349,7 +417,7 @@
         </section>
 
         <!-- TAB 6: Global Settings & White-Label Branding -->
-        <section id="pane-settings" class="adm-pane invisible" role="tabpanel">
+        <section id="pane-settings" class="adm-pane invisible" role="tabpanel" aria-labelledby="tab-settings">
           <div class="adm-settings-grid">
             <section class="adm-card">
               <h2>تنظیمات ظرفیت و سرور</h2>
@@ -369,6 +437,28 @@
                   <input id="set-base-url" type="text" class="form-control bidi" placeholder="https://meet.example.com"/>
                   <span class="adm-card-hint">در صورت وارد کردن، باید با <code>http://</code> یا <code>https://</code> شروع شود.</span>
                 </div>
+                <div class="adm-field">
+                  <label for="set-max-per-ip">سقف اتصال هم‌زمان برای هر IP غیراپراتور (۰ = نامحدود)</label>
+                  <input id="set-max-per-ip" type="number" min="0" max="1000" class="form-control tabular-nums" value="4"/>
+                  <span class="adm-card-hint">برای جلوگیری از باز کردن تب‌های متعدد از یک سیستم. در شبکه‌های NAT دانشگاهی عدد بزرگ‌تر یا ۰ تنظیم کنید.</span>
+                </div>
+                <div class="adm-field">
+                  <label for="set-auto-downshift">آستانه کاهش خودکار کیفیت وبکم (۰ = غیرفعال)</label>
+                  <input id="set-auto-downshift" type="number" min="0" max="5000" class="form-control tabular-nums" value="50"/>
+                  <span class="adm-card-hint">وقتی تعداد حاضران از این عدد بیشتر شود، رزولوشن پیشنهادی وبکم ارائه‌دهنده خودکار به 480p (و بالای دو برابر به 360p) کاهش می‌یابد تا فشار روی CPU سرور کم بماند.</span>
+                </div>
+                <label class="adm-check">
+                  <input id="set-show-public" type="checkbox"/>
+                  <span>نمایش فهرست اتاق‌های عمومی فعال در صفحه اصلی</span>
+                </label>
+                <label class="adm-check">
+                  <input id="set-auto-convert-mp4" type="checkbox"/>
+                  <span>تبدیل خودکار فایل‌های ضبط‌شده به MP4 پس از توقف ضبط (سازگار با ویندوز، مک و آیفون)</span>
+                </label>
+                <label class="adm-check">
+                  <input id="set-delete-after-mp4" type="checkbox"/>
+                  <span>حذف خودکار فایل اصلی WebM/MKV پس از تبدیل موفق به MP4 (صرفه‌جویی در دیسک)</span>
+                </label>
                 <hr/>
                 <h2>برندینگ اختصاصی (White-Label)</h2>
                 <div class="adm-field">
@@ -389,6 +479,11 @@
                     <input id="brand-color-picker" type="color" class="adm-color-picker" value="#0d9488" aria-label="انتخاب رنگ برند"/>
                     <input id="brand-color-hex" type="text" class="form-control adm-mono" value="#0d9488" pattern="#[0-9a-fA-F]{6}"/>
                   </div>
+                  <div class="adm-color-presets" role="group" aria-label="پریست‌های رنگی آماده">
+                    <button type="button" class="btn btn-sm btn-ghost adm-preset-btn" data-brand-preset="#0d9488"><span class="adm-swatch is-teal" aria-hidden="true"></span>زمردی مات</button>
+                    <button type="button" class="btn btn-sm btn-ghost adm-preset-btn" data-brand-preset="#b45309"><span class="adm-swatch is-amber" aria-hidden="true"></span>کهربایی سوخته</button>
+                    <button type="button" class="btn btn-sm btn-ghost adm-preset-btn" data-brand-preset="#0369a1"><span class="adm-swatch is-ocean" aria-hidden="true"></span>آبی اقیانوسی</button>
+                  </div>
                 </div>
                 <button type="submit" class="btn btn-primary">ذخیره تنظیمات و برندینگ</button>
               </form>
@@ -399,15 +494,30 @@
               <form id="pw-form" class="adm-form">
                 <div class="adm-field">
                   <label for="pw-current">رمز عبور فعلی</label>
-                  <input id="pw-current" type="password" class="form-control" autocomplete="current-password" required/>
+                  <div class="sr-pw-wrap">
+                    <input id="pw-current" type="password" class="form-control" autocomplete="current-password" required/>
+                    <button type="button" class="sr-pw-toggle" data-pw-toggle="pw-current" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="adm-field">
                   <label for="pw-new">رمز عبور جدید (حداقل ۸ کاراکتر)</label>
-                  <input id="pw-new" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                  <div class="sr-pw-wrap">
+                    <input id="pw-new" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                    <button type="button" class="sr-pw-toggle" data-pw-toggle="pw-new" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="adm-field">
                   <label for="pw-new-confirm">تکرار رمز عبور جدید</label>
-                  <input id="pw-new-confirm" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                  <div class="sr-pw-wrap">
+                    <input id="pw-new-confirm" type="password" class="form-control" autocomplete="new-password" minlength="8" required/>
+                    <button type="button" class="sr-pw-toggle" data-pw-toggle="pw-new-confirm" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                    </button>
+                  </div>
                 </div>
                 <button type="submit" class="btn btn-warning">به‌روزرسانی رمز عبور مدیر کل</button>
               </form>
@@ -431,6 +541,14 @@
         </div>
         <form id="class-form">
           <div class="adm-modal-body">
+          <fieldset class="adm-fieldset">
+            <legend>قالب‌های آماده اتاق</legend>
+            <div class="adm-preset-row">
+              <button type="button" class="btn btn-sm btn-ghost" data-room-preset="class">کلاس آموزشی (۱۰۰ نفر)</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-room-preset="webinar">وبینار پرجمعیت (۵۰۰ نفر)</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-room-preset="meeting">جلسه تیمی خصوصی (۲۰ نفر)</button>
+            </div>
+          </fieldset>
           <div class="adm-two-col">
             <div class="adm-field">
               <label for="cls-display">عنوان کلاس</label>
@@ -471,15 +589,37 @@
             </div>
             <div id="cls-guest-pw-wrap" class="adm-field invisible">
               <label for="cls-guest-pw">رمز عمومی میهمان (در ویرایش اگر خالی بماند، رمز قبلی حفظ می‌شود)</label>
-              <input id="cls-guest-pw" type="password" class="form-control" autocomplete="new-password"/>
+              <div class="sr-pw-wrap">
+                <input id="cls-guest-pw" type="password" class="form-control" autocomplete="new-password"/>
+                <button type="button" class="sr-pw-toggle" data-pw-toggle="cls-guest-pw" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                </button>
+              </div>
             </div>
           </fieldset>
 
           <div class="adm-checks-row">
             <label class="adm-check"><input id="cls-recording" type="checkbox" checked/><span>اجازه ضبط جلسه</span></label>
             <label class="adm-check"><input id="cls-guest-chat" type="checkbox" checked/><span>امکان چت میهمان‌ها</span></label>
-            <label class="adm-check"><input id="cls-public" type="checkbox" checked/><span>نمایش در صفحه اصلی</span></label>
+            <label class="adm-check"><input id="cls-public" type="checkbox"/><span>نمایش در صفحه اصلی</span></label>
           </div>
+
+          <fieldset class="adm-fieldset">
+            <legend>تنظیمات ارتباط و گفت‌وگوی کلاس</legend>
+            <div class="adm-field">
+              <label for="cls-chat-mode">حالت پیش‌فرض گفت‌وگو</label>
+              <select id="cls-chat-mode" class="select">
+                <option value="mods-only" selected>فقط پیام به مدیران (پیشنهادی کلاس آموزشی)</option>
+                <option value="public">گفت‌وگوی عمومی</option>
+                <option value="both">عمومی و خصوصی به مدیران</option>
+                <option value="closed">گفت‌وگوی بسته (فقط مدیران)</option>
+              </select>
+            </div>
+            <label class="adm-check">
+              <input id="cls-allow-private-ops" type="checkbox" checked/>
+              <span>اجازه ارسال پیام خصوصی به مدیران</span>
+            </label>
+          </fieldset>
 
           <fieldset class="adm-fieldset">
             <legend>اختصاص کاربران ثبت‌نام‌شده به این کلاس</legend>
@@ -521,7 +661,13 @@
           <div class="adm-two-col">
             <div class="adm-field">
               <label for="usr-password">رمز عبور <small id="usr-pw-hint" class="adm-muted">(حداقل ۴ کاراکتر)</small></label>
-              <input id="usr-password" type="password" class="form-control" autocomplete="new-password"/>
+              <div class="sr-pw-wrap">
+                <input id="usr-password" type="password" class="form-control" autocomplete="new-password"/>
+                <button type="button" class="sr-pw-toggle" data-pw-toggle="usr-password" title="نمایش رمز عبور" aria-label="نمایش رمز عبور" aria-pressed="false">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-eye"></use></svg>
+                </button>
+              </div>
+              <button id="usr-gen-pw-btn" type="button" class="btn btn-sm btn-ghost">ساخت رمز تصادفی (بازنشانی)</button>
             </div>
             <div class="adm-field">
               <label for="usr-role">نقش پیش‌فرض</label>
@@ -671,6 +817,7 @@
     </div>
 
     <script src="/i18n-fa.js" defer></script>
-    <script src="/admin/admin.js" defer></script>
+    <script src="/skyroom-core.js" defer></script>
+    <script src="/admin/admin.js?v=20261231" defer></script>
   </body>
 </html>

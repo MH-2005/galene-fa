@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,10 +94,15 @@ type AdminRecord struct {
 
 // Settings is stored in data/settings.json.
 type Settings struct {
-	GlobalMaxClients   int      `json:"globalMaxClients"`
-	SafePublisherLimit int      `json:"safePublisherLimit"`
-	PublicBaseURL      string   `json:"publicBaseURL,omitempty"`
-	Branding           Branding `json:"branding"`
+	GlobalMaxClients       int      `json:"globalMaxClients"`
+	SafePublisherLimit     int      `json:"safePublisherLimit"`
+	PublicBaseURL          string   `json:"publicBaseURL,omitempty"`
+	ShowPublicRooms        bool     `json:"showPublicRooms"`
+	MaxConnsPerIP          int      `json:"maxConnsPerIP"`
+	AutoDownshiftThreshold int      `json:"autoDownshiftThreshold"`
+	AutoConvertMP4         bool     `json:"autoConvertMP4"`
+	DeleteSourceAfterMP4   bool     `json:"deleteSourceAfterMP4"`
+	Branding               Branding `json:"branding"`
 }
 
 // UserRecord is stored in data/users.json.
@@ -122,14 +128,22 @@ type Manager struct {
 	recordingsDir string
 	startedAt     time.Time
 
-	mu       sync.RWMutex
-	admin    *AdminRecord
-	settings Settings
-	users    map[string]UserRecord
+	mu        sync.RWMutex
+	admin     *AdminRecord
+	settings  Settings
+	users     map[string]UserRecord
+	classMeta map[string]time.Time
 
+	attFlushMu       sync.Mutex
 	attMu            sync.Mutex
 	attendance       []AttendanceRecord
 	attendanceActive map[string]AttendanceRecord
+	attPendingWAL    []AttendanceRecord
+	attWALCount      int
+	attDirty         bool
+	attStop          chan struct{}
+	attDone          chan struct{}
+	attCloseOnce     sync.Once
 
 	authMu   sync.Mutex
 	sessions map[string]*session
@@ -139,6 +153,14 @@ type Manager struct {
 	lastTotal uint64
 	lastIdle  uint64
 	hasCPU    bool
+
+	mp4Mu        sync.Mutex
+	mp4States    map[string]mp4JobState
+	mp4Queue     chan mp4Job
+	mp4Ctx       context.Context
+	mp4Cancel    context.CancelFunc
+	mp4Done      chan struct{}
+	mp4CloseOnce sync.Once
 }
 
 // New initializes the Admin Manager, loading data/*.json and optionally
@@ -159,14 +181,23 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		recordingsDir: filepath.Clean(filepath.Join(filepath.Dir(filepath.Clean(dataDir)), "recordings")),
 		startedAt:     time.Now(),
 		settings: Settings{
-			GlobalMaxClients:   defaultGlobalMaxClients,
-			SafePublisherLimit: defaultSafePublisherLimit(),
-			Branding:           defaultBranding(),
+			GlobalMaxClients:       defaultGlobalMaxClients,
+			SafePublisherLimit:     defaultSafePublisherLimit(),
+			ShowPublicRooms:        false,
+			MaxConnsPerIP:          4,
+			AutoDownshiftThreshold: 50,
+			Branding:               defaultBranding(),
 		},
 		users:            make(map[string]UserRecord),
+		classMeta:        make(map[string]time.Time),
 		attendanceActive: make(map[string]AttendanceRecord),
+		attStop:          make(chan struct{}),
+		attDone:          make(chan struct{}),
 		sessions:         make(map[string]*session),
 		attempts:         make(map[string]*attemptWindow),
+		mp4States:        make(map[string]mp4JobState),
+		mp4Queue:         make(chan mp4Job, mp4QueueSize),
+		mp4Done:          make(chan struct{}),
 	}
 
 	if err := m.loadAdmin(); err != nil {
@@ -176,6 +207,9 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		return nil, err
 	}
 	if err := m.loadUsers(); err != nil {
+		return nil, err
+	}
+	if err := m.loadClassMeta(); err != nil {
 		return nil, err
 	}
 	if err := m.loadAttendance(); err != nil {
@@ -189,7 +223,24 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 	}
 
 	group.SetGlobalMaxClients(m.settings.GlobalMaxClients)
+	group.SetMaxConnsPerIP(m.settings.MaxConnsPerIP)
+	m.startAttendanceFlusher()
+	m.startMP4Worker()
 	return m, nil
+}
+
+// Close stops background workers and flushes pending attendance records to disk.
+func (m *Manager) Close() {
+	m.mp4CloseOnce.Do(func() {
+		if m.mp4Cancel != nil {
+			m.mp4Cancel()
+			<-m.mp4Done
+		}
+	})
+	m.attCloseOnce.Do(func() {
+		close(m.attStop)
+		<-m.attDone
+	})
 }
 
 // Settings returns a copy of current global settings.
@@ -199,9 +250,17 @@ func (m *Manager) Settings() Settings {
 	return m.settings
 }
 
-func (m *Manager) adminPath() string    { return filepath.Join(m.dataDir, "admin.json") }
-func (m *Manager) settingsPath() string { return filepath.Join(m.dataDir, "settings.json") }
-func (m *Manager) usersPath() string    { return filepath.Join(m.dataDir, "users.json") }
+// ShowPublicRooms returns whether public rooms should be listed on the landing page.
+func (m *Manager) ShowPublicRooms() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.settings.ShowPublicRooms
+}
+
+func (m *Manager) adminPath() string     { return filepath.Join(m.dataDir, "admin.json") }
+func (m *Manager) settingsPath() string  { return filepath.Join(m.dataDir, "settings.json") }
+func (m *Manager) usersPath() string     { return filepath.Join(m.dataDir, "users.json") }
+func (m *Manager) classMetaPath() string { return filepath.Join(m.dataDir, "class_meta.json") }
 
 // ValidateSlug prevents path traversal and enforces clean URL room identifiers.
 func ValidateSlug(slug string) error {
@@ -220,7 +279,7 @@ func ValidateUsername(u string) error {
 	if n < 2 || n > 64 {
 		return ErrInvalidUsername
 	}
-	if strings.HasPrefix(u, ".") || strings.ContainsAny(u, "/\\\r\n\t\x00") {
+	if strings.HasPrefix(u, ".") || strings.ContainsAny(u, "/\\:\r\n\t\x00") {
 		return ErrInvalidUsername
 	}
 	if strings.TrimSpace(u) != u {
@@ -419,12 +478,23 @@ func (m *Manager) saveSettingsLocked() error {
 	return atomicWriteJSON(m.settingsPath(), m.settings, 0600)
 }
 
+// ValidatePassword enforces minimum UTF-8 rune count and bcrypt's 72-byte limit.
+func ValidatePassword(plain string, minRunes int) error {
+	if utf8.RuneCountInString(plain) < minRunes {
+		return fmt.Errorf("رمز عبور باید حداقل %d کاراکتر باشد", minRunes)
+	}
+	if len(plain) > 72 {
+		return errors.New("رمز عبور نباید بیشتر از ۷۲ بایت باشد")
+	}
+	return nil
+}
+
 func (m *Manager) createInitialAdmin(username, plainPass string) error {
 	if err := ValidateUsername(username); err != nil {
 		return err
 	}
-	if len(plainPass) < 8 {
-		return errors.New("رمز عبور ادمین باید حداقل ۸ کاراکتر باشد")
+	if err := ValidatePassword(plainPass, 8); err != nil {
+		return err
 	}
 	pw, err := hashPassword(plainPass, bcryptCostAdmin)
 	if err != nil {

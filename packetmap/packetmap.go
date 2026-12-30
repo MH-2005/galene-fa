@@ -5,7 +5,10 @@ import (
 	"sync"
 )
 
-const maxEntries = 128
+const (
+	maxEntries    = 128
+	maxEntryCount = 8192
+)
 
 type Map struct {
 	mu        sync.Mutex
@@ -77,8 +80,9 @@ func addMapping(m *Map, seqno, delta, pidDelta uint16) {
 	}
 
 	i := m.lastEntry
-	if delta == m.entries[i].delta && pidDelta == m.entries[i].pidDelta {
-		m.entries[m.lastEntry].count = seqno - m.entries[i].first + 1
+	if delta == m.entries[i].delta && pidDelta == m.entries[i].pidDelta &&
+		uint16(seqno-m.entries[i].first) < maxEntryCount {
+		m.entries[i].count = seqno - m.entries[i].first + 1
 		return
 	}
 

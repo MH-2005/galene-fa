@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jech/galene/group"
 )
@@ -22,9 +23,11 @@ type ClassDTO struct {
 	Public           bool              `json:"public"`
 	MaxClients       int               `json:"maxClients"`
 	AllowRecording   bool              `json:"allowRecording"`
-	AccessMode       string            `json:"accessMode"` // "open" | "password" | "private"
-	GuestChat        bool              `json:"guestChat"`
-	HasGuestPassword bool              `json:"hasGuestPassword"`
+	AccessMode        string            `json:"accessMode"` // "open" | "password" | "private"
+	GuestChat         bool              `json:"guestChat"`
+	ChatMode          string            `json:"chatMode"` // "public" | "mods-only" | "both" | "closed"
+	AllowPrivateToOps bool              `json:"allowPrivateToOps"`
+	HasGuestPassword  bool              `json:"hasGuestPassword"`
 	Members          map[string]string `json:"members"`
 	Online           int               `json:"online"`
 	Publishers       int               `json:"publishers"`
@@ -32,6 +35,7 @@ type ClassDTO struct {
 	Recording        bool              `json:"recording"`
 	Locked           bool              `json:"locked"`
 	JoinURL          string            `json:"joinUrl"`
+	CreatedAt        time.Time         `json:"createdAt"`
 }
 
 type classWriteReq struct {
@@ -42,9 +46,11 @@ type classWriteReq struct {
 	MaxClients     int               `json:"maxClients"`
 	AllowRecording bool              `json:"allowRecording"`
 	AccessMode     string            `json:"accessMode"`
-	GuestPassword  string            `json:"guestPassword"`
-	GuestChat      bool              `json:"guestChat"`
-	Members        map[string]string `json:"members"`
+	GuestPassword     string            `json:"guestPassword"`
+	GuestChat         bool              `json:"guestChat"`
+	ChatMode          string            `json:"chatMode"`
+	AllowPrivateToOps *bool             `json:"allowPrivateToOps,omitempty"`
+	Members           map[string]string `json:"members"`
 }
 
 type upCounter interface {
@@ -132,11 +138,21 @@ func rawUsersMap(raw map[string]any) map[string]any {
 
 func buildClassDTO(slug string, raw map[string]any, managedUsers map[string]UserRecord, base string) ClassDTO {
 	dto := ClassDTO{
-		Slug:       slug,
-		AccessMode: "private",
-		GuestChat:  true,
-		Members:    make(map[string]string),
-		JoinURL:    fmt.Sprintf("%s/group/%s/", base, slug),
+		Slug:              slug,
+		AccessMode:        "private",
+		GuestChat:         true,
+		ChatMode:          "public",
+		AllowPrivateToOps: true,
+		Members:           make(map[string]string),
+		JoinURL:           fmt.Sprintf("%s/group/%s/", base, slug),
+	}
+	if cm, ok := raw["chatMode"].(string); ok {
+		if valid, ok2 := group.ValidChatMode(cm); ok2 {
+			dto.ChatMode = valid
+		}
+	}
+	if ap, ok := raw["allowPrivateToOps"].(bool); ok {
+		dto.AllowPrivateToOps = ap
 	}
 	if v, ok := raw["displayName"].(string); ok {
 		dto.DisplayName = v
@@ -231,7 +247,9 @@ func (m *Manager) ListClasses(r *http.Request) ([]ClassDTO, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, buildClassDTO(slug, raw, m.users, base))
+		dto := buildClassDTO(slug, raw, m.users, base)
+		dto.CreatedAt = m.classCreatedAtLocked(slug)
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -275,6 +293,20 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 		delete(raw, "max-clients")
 	}
 	raw["allow-recording"] = req.AllowRecording
+	if req.ChatMode != "" {
+		validMode, ok := group.ValidChatMode(req.ChatMode)
+		if !ok {
+			return errors.New("حالت گفت‌وگوی کلاس نامعتبر است")
+		}
+		raw["chatMode"] = validMode
+	} else if !exists {
+		raw["chatMode"] = "mods-only"
+	}
+	if req.AllowPrivateToOps != nil {
+		raw["allowPrivateToOps"] = *req.AllowPrivateToOps
+	} else if !exists {
+		raw["allowPrivateToOps"] = true
+	}
 	if !exists {
 		raw["autolock"] = false
 		raw["autokick"] = false
@@ -301,8 +333,15 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 			}
 			pwObj = hashed
 		} else if wu, ok := raw["wildcard-user"].(map[string]any); ok && wu != nil {
-			if prevPW, ok := wu["password"].(map[string]any); ok && prevPW["type"] != "wildcard" {
-				pwObj = prevPW
+			switch prevPW := wu["password"].(type) {
+			case map[string]any:
+				if prevPW["type"] != "wildcard" {
+					pwObj = prevPW
+				}
+			case string:
+				if prevPW != "" {
+					pwObj = prevPW
+				}
 			}
 		}
 		if pwObj == nil {
@@ -350,6 +389,8 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 		raw["users"] = usersObj
 	}
 
+	prevGroupBytes, readPrevErr := os.ReadFile(p)
+	hadGroupFile := readPrevErr == nil
 	if err := m.writeRawGroupLocked(slug, raw); err != nil {
 		if prevUsers != nil {
 			m.users = prevUsers
@@ -359,6 +400,12 @@ func (m *Manager) upsertClassLocked(slug string, req classWriteReq, createOnly b
 	if usersChanged {
 		if err := m.saveUsersLocked(); err != nil {
 			m.users = prevUsers
+			// Roll back group file to match prior disk state
+			if hadGroupFile {
+				_ = os.WriteFile(p, prevGroupBytes, 0644)
+			} else {
+				_ = os.Remove(p)
+			}
 			return err
 		}
 	}
@@ -378,9 +425,13 @@ func (m *Manager) SaveClass(slug string, req classWriteReq, createOnly bool, r *
 	err := m.upsertClassLocked(slug, req, createOnly)
 	var dto ClassDTO
 	if err == nil {
+		if createOnly {
+			m.recordClassCreatedLocked(slug, time.Now())
+		}
 		raw, rErr := m.readRawGroupLocked(slug)
 		if rErr == nil {
 			dto = buildClassDTO(slug, raw, m.users, m.baseURLLocked(r))
+			dto.CreatedAt = m.classCreatedAtLocked(slug)
 		}
 	}
 	m.mu.Unlock()
@@ -453,7 +504,9 @@ func (m *Manager) DuplicateClass(srcSlug, dstSlug string, includeMembers bool, r
 			return ClassDTO{}, err
 		}
 	}
+	m.recordClassCreatedLocked(dstSlug, time.Now())
 	dto := buildClassDTO(dstSlug, clone, m.users, m.baseURLLocked(r))
+	dto.CreatedAt = m.classCreatedAtLocked(dstSlug)
 	m.mu.Unlock()
 
 	_, _ = group.Add(dstSlug, nil)
@@ -466,15 +519,29 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 		return err
 	}
 	if g := group.Get(slug); g != nil {
+		humans := g.HumanClientCount()
+		if humans > 0 && !force {
+			return errors.New("در حال حاضر کاربرانی داخل این کلاس حضور دارند")
+		}
 		if g.ClientCount() > 0 {
-			if !force {
-				return errors.New("در حال حاضر کاربرانی داخل این کلاس حضور دارند")
-			}
 			g.SetLocked(true, "این کلاس توسط مدیر حذف شد")
-			g.Range(func(c group.Client) bool {
+			// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick.
+			// Stop human clients first, then RECORDING so WebM headers/trailers finalize cleanly.
+			var sysClients []group.Client
+			for _, c := range g.GetClients(nil) {
+				if slices.Contains(c.Permissions(), "system") {
+					sysClients = append(sysClients, c)
+					continue
+				}
 				_ = c.Kick("", nil, "این کلاس توسط مدیر حذف شد")
-				return true
-			})
+			}
+			for _, sc := range sysClients {
+				_ = sc.Kick("", nil, "توقف ضبط برای حذف کلاس")
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for g.ClientCount() > 0 && time.Now().Before(deadline) {
+				time.Sleep(15 * time.Millisecond)
+			}
 		}
 	}
 
@@ -514,9 +581,45 @@ func (m *Manager) DeleteClass(slug string, force bool) error {
 		}
 		return err
 	}
-	m.mu.Unlock()
-
+	m.deleteClassMetaLocked(slug)
 	group.Delete(slug)
+	m.mu.Unlock()
+	return nil
+}
+
+// StopClassRecording explicitly stops the server-side RECORDING client and waits
+// briefly for the WebM writer to flush cleanly to disk.
+func (m *Manager) StopClassRecording(slug string) error {
+	if err := ValidateSlug(slug); err != nil {
+		return err
+	}
+	g := group.Get(slug)
+	if g == nil {
+		return nil
+	}
+	var stopped bool
+	for _, c := range g.GetClients(nil) {
+		if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+			_ = c.Kick("", nil, "توقف ضبط توسط مدیر")
+			stopped = true
+		}
+	}
+	if stopped {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			still := false
+			for _, c := range g.GetClients(nil) {
+				if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+					still = true
+					break
+				}
+			}
+			if !still {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
 	return nil
 }
 
@@ -554,17 +657,41 @@ func (m *Manager) CloseClass(slug string, includeOps bool, message string) error
 		message = "جلسه توسط مدیر به پایان رسید"
 	}
 	g.SetLocked(true, message)
-	g.Range(func(c group.Client) bool {
+	// Snapshot clients outside g.mu to avoid deadlocking with diskwriter.Client.Kick
+	var sysClients []group.Client
+	for _, c := range g.GetClients(nil) {
 		perms := c.Permissions()
 		if slices.Contains(perms, "system") {
-			return true
+			if c.Username() == "RECORDING" {
+				sysClients = append(sysClients, c)
+			}
+			continue
 		}
 		if !includeOps && slices.Contains(perms, "op") {
-			return true
+			continue
 		}
 		_ = c.Kick("", nil, message)
-		return true
-	})
+	}
+	// Stop active recording when ending the session so files finalize and do not keep recording an empty room.
+	if includeOps || g.HumanClientCount() == 0 {
+		for _, sc := range sysClients {
+			_ = sc.Kick("", nil, "توقف ضبط با اتمام جلسه")
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			still := false
+			for _, c := range g.GetClients(nil) {
+				if slices.Contains(c.Permissions(), "system") && c.Username() == "RECORDING" {
+					still = true
+					break
+				}
+			}
+			if !still {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
 	return nil
 }
 

@@ -685,7 +685,7 @@ func tokensHandler(w http.ResponseWriter, r *http.Request, g, pth string) {
 			httpError(w, err)
 			return
 		}
-		if old.Group != g {
+		if old != nil && old.Group != g {
 			http.NotFound(w, r)
 			return
 		}
@@ -708,7 +708,7 @@ func tokensHandler(w http.ResponseWriter, r *http.Request, g, pth string) {
 			httpError(w, err)
 			return
 		}
-		if old.Group != g {
+		if old != nil && old.Group != g {
 			http.Error(w, "token exists in different group",
 				http.StatusConflict)
 			return
@@ -748,7 +748,7 @@ func tokensHandler(w http.ResponseWriter, r *http.Request, g, pth string) {
 			httpError(w, err)
 			return
 		}
-		if old.Group != g {
+		if old != nil && old.Group != g {
 			http.NotFound(w, r)
 			return
 		}

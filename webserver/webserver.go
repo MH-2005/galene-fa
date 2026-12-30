@@ -42,6 +42,84 @@ var AdminHandler http.Handler
 // BrandingHandler serves public /branding.json for White-Label settings.
 var BrandingHandler http.Handler
 
+// ShowPublicRooms reports whether /public-groups.json should list active rooms.
+var ShowPublicRooms func() bool
+
+// MetricsHandler serves Prometheus-compatible /metrics when configured.
+var MetricsHandler http.Handler
+
+type ipRateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	entries map[string]*ipRateWindow
+}
+
+func newIPRateLimiter(limit int, window time.Duration) *ipRateLimiter {
+	return &ipRateLimiter{limit: limit, window: window, entries: make(map[string]*ipRateWindow)}
+}
+
+func (l *ipRateLimiter) allow(ip string) (bool, int) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.entries) >= 4096 {
+		for k, v := range l.entries {
+			if now.After(v.resetAt) {
+				delete(l.entries, k)
+			}
+		}
+		if len(l.entries) >= 4096 {
+			return false, int(l.window.Seconds())
+		}
+	}
+	w, ok := l.entries[ip]
+	if !ok || now.After(w.resetAt) {
+		l.entries[ip] = &ipRateWindow{count: 1, resetAt: now.Add(l.window)}
+		return true, 0
+	}
+	if w.count >= l.limit {
+		secs := int(time.Until(w.resetAt).Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		return false, secs
+	}
+	w.count++
+	return true, 0
+}
+
+func reqClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if isLoopbackPeer(r) {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if ip := net.ParseIP(realIP); ip != nil {
+				return ip.String()
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if ip := net.ParseIP(first); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return host
+}
+
+var (
+	statusRateLimiter = newIPRateLimiter(30, time.Minute)
+	wsRateLimiter     = newIPRateLimiter(20, time.Minute)
+)
+
 func Serve(address string, dataDir string) error {
 	var err error
 	staticRoot, err = os.OpenRoot(StaticRoot)
@@ -56,6 +134,10 @@ func Serve(address string, dataDir string) error {
 				"/recordings/", http.StatusPermanentRedirect)
 		})
 	http.HandleFunc("/recordings/", recordingsHandler)
+	initSlidesDir(dataDir)
+	http.HandleFunc("/slides/", slidesHandler)
+	http.HandleFunc("/slides-images/", slidesImagesHandler)
+	http.HandleFunc("/slides-session/", slidesSessionHandler)
 	http.HandleFunc("/ws", wsHandler)
 	http.HandleFunc("/public-groups.json", publicHandler)
 	http.HandleFunc("/galene-api/", apiHandler)
@@ -68,6 +150,9 @@ func Serve(address string, dataDir string) error {
 	}
 	if BrandingHandler != nil {
 		http.Handle("/branding.json", BrandingHandler)
+	}
+	if MetricsHandler != nil {
+		http.Handle("/metrics", MetricsHandler)
 	}
 
 	s := &http.Server{
@@ -113,7 +198,14 @@ func Serve(address string, dataDir string) error {
 	return nil
 }
 
-func cspHeader(w http.ResponseWriter, connect string) {
+func isHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return r.TLS != nil || (isLoopbackPeer(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+}
+
+func cspHeader(w http.ResponseWriter, r *http.Request, connect string) {
 	c := "connect-src ws: wss: 'self'; "
 	if connect != "" {
 		c = "connect-src " + connect + " ws: wss: 'self'; "
@@ -130,8 +222,8 @@ func cspHeader(w http.ResponseWriter, connect string) {
 	// Mitigate clickjacking
 	w.Header().Add("X-Frame-Options", "DENY")
 
-	// Enforce HTTPS on TLS deployments (skip on local -insecure HTTP)
-	if !Insecure {
+	// Enforce HTTPS on TLS or loopback HTTPS reverse-proxy deployments
+	if !Insecure || isHTTPSRequest(r) {
 		w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}
 }
@@ -201,11 +293,56 @@ var gzipPool = sync.Pool{
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gz *gzip.Writer
+	gz          *gzip.Writer
+	useGzip     bool
+	headerSent  bool
+	wroteBytes  bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.headerSent {
+		return
+	}
+	g.headerSent = true
+	if code == http.StatusOK {
+		g.useGzip = true
+		g.Header().Add("Vary", "Accept-Encoding")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Del("Content-Length")
+		// Convert strong ETag to weak ETag per RFC 9110 for transformed representation
+		if et := g.Header().Get("ETag"); et != "" && !strings.HasPrefix(et, "W/") {
+			g.Header().Set("ETag", "W/"+et)
+		}
+	}
+	g.ResponseWriter.WriteHeader(code)
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.headerSent {
+		g.WriteHeader(http.StatusOK)
+	}
+	if !g.useGzip {
+		return g.ResponseWriter.Write(b)
+	}
+	if g.gz == nil {
+		g.gz = gzipPool.Get().(*gzip.Writer)
+		g.gz.Reset(g.ResponseWriter)
+	}
+	if len(b) > 0 {
+		g.wroteBytes = true
+	}
 	return g.gz.Write(b)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		if g.wroteBytes {
+			_ = g.gz.Close()
+		}
+		g.gz.Reset(io.Discard)
+		gzipPool.Put(g.gz)
+		g.gz = nil
+	}
 }
 
 func isCompressibleExt(name string) bool {
@@ -217,25 +354,52 @@ func isCompressibleExt(name string) bool {
 	}
 }
 
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		enc := strings.ToLower(strings.TrimSpace(fields[0]))
+		if enc != "gzip" {
+			continue
+		}
+		q := 1.0
+		for _, param := range fields[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+				var parsed float64
+				if _, err := fmt.Sscanf(strings.TrimSpace(kv[1]), "%f", &parsed); err == nil {
+					q = parsed
+				}
+			}
+		}
+		return q > 0
+	}
+	return false
+}
+
 func serveCompressedContent(w http.ResponseWriter, r *http.Request, name string, modTime time.Time, rs io.ReadSeeker) {
 	if r.Method == http.MethodGet &&
 		r.Header.Get("Range") == "" &&
 		isCompressibleExt(name) &&
-		strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		w.Header().Add("Vary", "Accept-Encoding")
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Del("Content-Length")
-		gz := gzipPool.Get().(*gzip.Writer)
-		gz.Reset(w)
-		defer func() {
-			_ = gz.Close()
-			gz.Reset(io.Discard)
-			gzipPool.Put(gz)
-		}()
-		http.ServeContent(&gzipResponseWriter{ResponseWriter: w, gz: gz}, r, name, modTime, rs)
-		return
+		acceptsGzip(r) {
+		size, err := rs.Seek(0, io.SeekEnd)
+		_, _ = rs.Seek(0, io.SeekStart)
+		if err == nil && size > 0 {
+			gw := &gzipResponseWriter{ResponseWriter: w}
+			defer gw.Close()
+			http.ServeContent(gw, r, name, modTime, rs)
+			return
+		}
 	}
 	http.ServeContent(w, r, name, modTime, rs)
+}
+
+func isLoopbackPeer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func redirect(w http.ResponseWriter, r *http.Request) bool {
@@ -249,9 +413,10 @@ func redirect(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	u := url.URL{
-		Scheme: "https",
-		Host:   conf.CanonicalHost,
-		Path:   r.URL.Path,
+		Scheme:   "https",
+		Host:     conf.CanonicalHost,
+		Path:     r.URL.Path,
+		RawQuery: r.URL.RawQuery,
 	}
 	http.Redirect(w, r, u.String(), http.StatusMovedPermanently)
 	return true
@@ -286,7 +451,7 @@ func (fh *fileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cspHeader(w, "")
+	cspHeader(w, r, "")
 	if !strings.HasPrefix(r.URL.Path, "/") {
 		http.Error(w,
 			"internal server error", http.StatusInternalServerError)
@@ -445,8 +610,11 @@ func groupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Path != "/group/"+name+"/" {
-		http.Redirect(w, r, "/group/"+name+"/",
-			http.StatusPermanentRedirect)
+		target := "/group/" + name + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 		return
 	}
 
@@ -456,7 +624,7 @@ func groupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status := g.Status(false, nil)
-	cspHeader(w, status.AuthServer)
+	cspHeader(w, r, status.AuthServer)
 	serveFile(w, r, staticRoot, "galene.html")
 }
 
@@ -474,7 +642,11 @@ func baseURL(r *http.Request) (*url.URL, error) {
 	}
 	scheme := "https"
 	if r.TLS == nil {
-		scheme = "http"
+		if isHTTPSRequest(r) {
+			scheme = "https"
+		} else {
+			scheme = "http"
+		}
 	}
 	host := r.Host
 	path := ""
@@ -496,6 +668,11 @@ func baseURL(r *http.Request) (*url.URL, error) {
 }
 
 func groupStatusHandler(w http.ResponseWriter, r *http.Request) {
+	if ok, retry := statusRateLimiter.allow(reqClientIP(r)); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retry))
+		http.Error(w, "تعداد درخواست‌ها زیاد است. لطفاً کمی صبر کنید.", http.StatusTooManyRequests)
+		return
+	}
 	pth, kind, rest := splitPath(r.URL.Path)
 	if kind != ".status" || rest != "" {
 		internalError(w, "groupStatusHandler: this shouldn't happen")
@@ -531,16 +708,22 @@ func groupStatusHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func publicHandler(w http.ResponseWriter, r *http.Request) {
-	base, err := baseURL(r)
-	if err != nil {
-		log.Printf("couldn't determine group base: %v", err)
-		httpError(w, err)
-		return
-	}
 	w.Header().Set("content-type", "application/json")
 	w.Header().Set("cache-control", "no-cache")
 
 	if r.Method == "HEAD" {
+		return
+	}
+
+	if ShowPublicRooms != nil && !ShowPublicRooms() {
+		_, _ = w.Write([]byte("[]\n"))
+		return
+	}
+
+	base, err := baseURL(r)
+	if err != nil {
+		log.Printf("couldn't determine group base: %v", err)
+		httpError(w, err)
 		return
 	}
 
@@ -600,8 +783,12 @@ func CheckOrigin(w http.ResponseWriter, r *http.Request, admin bool) bool {
 	origin := origins[0]
 
 	ok := false
+	reqScheme := "http"
+	if isHTTPSRequest(r) {
+		reqScheme = "https"
+	}
 	o, err := url.Parse(origin)
-	if err == nil && strings.EqualFold(o.Host, r.Host) {
+	if err == nil && strings.EqualFold(o.Host, r.Host) && strings.EqualFold(o.Scheme, reqScheme) {
 		ok = true
 	} else {
 		conf, err := group.GetConfiguration()
@@ -632,13 +819,19 @@ func CheckOrigin(w http.ResponseWriter, r *http.Request, admin bool) bool {
 }
 
 var wsUpgrader = websocket.Upgrader{
-	HandshakeTimeout: 30 * time.Second,
+	HandshakeTimeout:  30 * time.Second,
+	EnableCompression: true,
 	CheckOrigin: func(r *http.Request) bool {
 		return CheckOrigin(nil, r, false)
 	},
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
+	if ok, retry := wsRateLimiter.allow(reqClientIP(r)); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retry))
+		http.Error(w, "تعداد درخواست‌های اتصال زیاد است. لطفاً کمی صبر کنید.", http.StatusTooManyRequests)
+		return
+	}
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("Websocket upgrade: %v", err)
@@ -646,10 +839,9 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var addr net.Addr
-	tcpaddr, err := net.ResolveTCPAddr("tcp", r.RemoteAddr)
-	if err != nil {
-		log.Printf("ResolveTCPAddr: %v", err)
-	} else {
+	if ip := net.ParseIP(reqClientIP(r)); ip != nil {
+		addr = &net.TCPAddr{IP: ip}
+	} else if tcpaddr, err := net.ResolveTCPAddr("tcp", r.RemoteAddr); err == nil {
 		addr = tcpaddr
 	}
 
@@ -753,6 +945,10 @@ func recordingsHandler(w http.ResponseWriter, r *http.Request) {
 func handleGroupAction(w http.ResponseWriter, r *http.Request, group string) {
 	if r.Method != "POST" {
 		methodNotAllowed(w, "POST")
+		return
+	}
+	if !CheckOrigin(w, r, false) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -862,7 +1058,7 @@ func serveGroupRecordings(w http.ResponseWriter, r *http.Request, f *os.File, gr
 	}
 
 	fmt.Fprintf(w, "<!DOCTYPE html>\n<html><head>\n")
-	fmt.Fprintf(w, "<title>Recordings for group %v</title>\n", group)
+	fmt.Fprintf(w, "<title>Recordings for group %v</title>\n", html.EscapeString(group))
 	fmt.Fprintf(w, "<link rel=\"stylesheet\" type=\"text/css\" href=\"/common.css\"/>")
 	fmt.Fprintf(w, "</head><body>\n")
 
@@ -895,5 +1091,7 @@ func Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	server.Shutdown(ctx)
+	// Allow brief grace window for WebSocket leave/attendance hooks to complete
+	time.Sleep(150 * time.Millisecond)
 	server = nil
 }

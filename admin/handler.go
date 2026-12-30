@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +14,10 @@ import (
 	"github.com/jech/galene/group"
 )
 
-const maxAdminBody = 2 * 1024 * 1024 // 2 MB (covers bulk CSV imports safely)
+const (
+	maxAdminBody      = 2 * 1024 * 1024 // 2 MB
+	maxBulkImportBody = 512 * 1024      // 512 KB cap for /admin/api/users/bulk-import
+)
 
 // Handler returns the HTTP handler mounted under /admin/.
 func (m *Manager) Handler() http.Handler {
@@ -38,7 +42,15 @@ func (m *Manager) BrandingHandler() http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		s := m.Settings()
-		writeJSON(w, http.StatusOK, s.Branding)
+		writeJSON(w, http.StatusOK, struct {
+			Branding
+			ShowPublicRooms        bool `json:"showPublicRooms"`
+			AutoDownshiftThreshold int  `json:"autoDownshiftThreshold"`
+		}{
+			Branding:               s.Branding,
+			ShowPublicRooms:        s.ShowPublicRooms,
+			AutoDownshiftThreshold: s.AutoDownshiftThreshold,
+		})
 	})
 }
 
@@ -134,6 +146,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		rateKey := "setup:" + clientIP(r)
+		if ok, retry := m.checkRateLimit(rateKey); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeErr(w, http.StatusTooManyRequests, "تعداد تلاش‌ها زیاد است. لطفاً کمی صبر کنید.")
+			return
+		}
 		var req struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
@@ -141,19 +159,44 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
+		uname := strings.TrimSpace(req.Username)
+		m.mu.RLock()
+		alreadyInit := m.admin != nil
+		m.mu.RUnlock()
+		if alreadyInit {
+			writeErr(w, http.StatusConflict, "حساب سوپرادمین قبلاً راه‌اندازی شده است.")
+			return
+		}
+		if err := ValidateUsername(uname); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := ValidatePassword(req.Password, 8); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		pw, err := hashPassword(req.Password, bcryptCostAdmin)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "خطا در رمزنگاری گذرواژه.")
+			return
+		}
+		now := time.Now().UTC()
+		rec := &AdminRecord{Username: uname, Password: pw, CreatedAt: now, UpdatedAt: now}
 		m.mu.Lock()
 		if m.admin != nil {
 			m.mu.Unlock()
 			writeErr(w, http.StatusConflict, "حساب سوپرادمین قبلاً راه‌اندازی شده است.")
 			return
 		}
-		err := m.createInitialAdmin(strings.TrimSpace(req.Username), req.Password)
-		m.mu.Unlock()
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+		if err := atomicWriteJSON(m.adminPath(), rec, 0600); err != nil {
+			m.mu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "خطا در ذخیره حساب مدیر کل.")
 			return
 		}
-		s, err := m.createSession(strings.TrimSpace(req.Username))
+		m.admin = rec
+		m.mu.Unlock()
+		m.clearLoginFailures(rateKey)
+		s, err := m.createSession(uname)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "خطا در ایجاد نشست.")
 			return
@@ -242,6 +285,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		rateKey := "pw:" + clientIP(r)
+		if ok, retry := m.checkRateLimit(rateKey); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeErr(w, http.StatusTooManyRequests, "تعداد تلاش‌های ناموفق زیاد است. لطفاً کمی صبر کنید.")
+			return
+		}
 		var req struct {
 			CurrentPassword string `json:"currentPassword"`
 			NewPassword     string `json:"newPassword"`
@@ -249,24 +298,32 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if len(req.NewPassword) < 8 {
-			writeErr(w, http.StatusBadRequest, "رمز جدید باید حداقل ۸ کاراکتر باشد.")
+		if err := ValidatePassword(req.NewPassword, 8); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		m.mu.Lock()
-		ok, err := m.admin.Password.Match(req.CurrentPassword)
+		// Run bcrypt Match and hashPassword outside m.mu so /branding.json & reads stay responsive
+		m.mu.RLock()
+		curAdmin := *m.admin
+		m.mu.RUnlock()
+		ok, err := curAdmin.Password.Match(req.CurrentPassword)
 		if err != nil || !ok {
-			m.mu.Unlock()
 			writeErr(w, http.StatusUnauthorized, "رمز عبور فعلی نادرست است.")
 			return
 		}
+		m.clearLoginFailures(rateKey)
 		hashed, err := hashPassword(req.NewPassword, bcryptCostAdmin)
 		if err != nil {
-			m.mu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "خطا در رمزنگاری گذرواژه.")
 			return
 		}
+		m.mu.Lock()
 		oldAdmin := *m.admin
+		if !m.admin.UpdatedAt.Equal(curAdmin.UpdatedAt) {
+			m.mu.Unlock()
+			writeErr(w, http.StatusConflict, "رمز عبور هم‌زمان تغییر کرده است؛ دوباره تلاش کنید.")
+			return
+		}
 		m.admin.Password = hashed
 		m.admin.UpdatedAt = time.Now().UTC()
 		err = atomicWriteJSON(m.adminPath(), m.admin, 0600)
@@ -287,6 +344,9 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		m.handleDashboard(w, r)
 
+	case "events":
+		m.handleEvents(w, r)
+
 	case "settings":
 		m.handleSettings(w, r)
 
@@ -301,10 +361,17 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBulkImportBody)
 		var req struct {
 			CSV string `json:"csv"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var mberr *http.MaxBytesError
+			if errors.As(err, &mberr) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "حجم فایل ورود گروهی نباید بیشتر از ۵۱۲ کیلوبایت باشد.")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, "قالب درخواست نامعتبر است.")
 			return
 		}
 		writeJSON(w, http.StatusOK, m.ParseBulkCSV(req.CSV))
@@ -314,14 +381,30 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBulkImportBody)
 		var req struct {
-			CSV     string   `json:"csv"`
-			Classes []string `json:"classes"`
+			CSV     string        `json:"csv"`
+			Rows    []BulkJSONRow `json:"rows"`
+			Classes []string      `json:"classes"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var mberr *http.MaxBytesError
+			if errors.As(err, &mberr) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "حجم فایل ورود گروهی نباید بیشتر از ۵۱۲ کیلوبایت باشد.")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, "قالب درخواست نامعتبر است.")
 			return
 		}
-		res, err := m.BulkImport(req.CSV, req.Classes)
+		var (
+			res BulkImportResult
+			err error
+		)
+		if len(req.Rows) > 0 {
+			res, err = m.BulkImportRows(req.Rows, req.Classes)
+		} else {
+			res, err = m.BulkImport(req.CSV, req.Classes)
+		}
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -331,7 +414,12 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case "attendance":
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, http.StatusOK, m.ListAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q")))
+			rows := m.ListAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q"))
+			if paged, page, pageSize := parsePaginationQuery(r); paged {
+				writeJSON(w, http.StatusOK, paginateSlice(rows, page, pageSize))
+				return
+			}
+			writeJSON(w, http.StatusOK, rows)
 		case http.MethodDelete:
 			if err := m.ClearAttendance(r.URL.Query().Get("group")); err != nil {
 				writeErr(w, http.StatusInternalServerError, "خطا در پاکسازی گزارش حضور و غیاب.")
@@ -341,6 +429,45 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
 		}
+
+	case "attendance/summary":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		lateMins := 10
+		if v := r.URL.Query().Get("lateMinutes"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 240 {
+				lateMins = n
+			}
+		}
+		summary := m.SummarizeAttendance(r.URL.Query().Get("group"), r.URL.Query().Get("q"), lateMins)
+		if paged, page, pageSize := parsePaginationQuery(r); paged {
+			writeJSON(w, http.StatusOK, paginateSlice(summary, page, pageSize))
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
+
+	case "attendance/export.xlsx":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		lateMins := 10
+		if v := r.URL.Query().Get("lateMinutes"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 240 {
+				lateMins = n
+			}
+		}
+		data, err := m.ExportAttendanceXLSX(r.URL.Query().Get("group"), r.URL.Query().Get("q"), lateMins)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "خطا در تولید فایل اکسل.")
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		w.Header().Set("Content-Disposition", `attachment; filename="attendance.xlsx"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 
 	case "attendance/export.csv":
 		if r.Method != http.MethodGet {
@@ -420,6 +547,37 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, rest string) {
 	parts := strings.Split(rest, "/")
+	if len(parts) == 3 && parts[2] == "convert-mp4" {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		delSrc := m.Settings().DeleteSourceAfterMP4
+		mp4Name, err := m.EnqueueMP4Conversion(parts[0], parts[1], delSrc)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":          true,
+			"status":      "queued",
+			"mp4Filename": mp4Name,
+		})
+		return
+	}
+	if len(parts) == 3 && parts[2] == "offload" {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		remoteURL, err := m.OffloadRecordingToS3(parts[0], parts[1])
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"url": remoteURL})
+		return
+	}
 	if len(parts) != 2 {
 		writeErr(w, http.StatusBadRequest, "مسیر فایل ضبط نامعتبر است.")
 		return
@@ -437,7 +595,11 @@ func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, re
 			writeErr(w, http.StatusNotFound, ErrNotFound.Error())
 			return
 		}
-		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(filename, `"`, "")+`"`)
+		cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+		if cd == "" {
+			cd = `attachment; filename="recording"`
+		}
+		w.Header().Set("Content-Disposition", cd)
 		http.ServeFile(w, r, target)
 	case http.MethodDelete:
 		if err := m.DeleteRecording(slug, filename); err != nil {
@@ -450,51 +612,74 @@ func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, re
 	}
 }
 
+type pagedResponse[T any] struct {
+	Items      []T `json:"items"`
+	Total      int `json:"total"`
+	Page       int `json:"page"`
+	PageSize   int `json:"pageSize"`
+	TotalPages int `json:"totalPages"`
+}
+
+func parsePaginationQuery(r *http.Request) (paged bool, page, pageSize int) {
+	q := r.URL.Query()
+	if q.Get("paged") != "1" && q.Get("page") == "" && q.Get("pageSize") == "" {
+		return false, 1, 25
+	}
+	page = 1
+	pageSize = 25
+	if v := q.Get("page"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			page = n
+		}
+	}
+	if v := q.Get("pageSize"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 200 {
+			pageSize = n
+		}
+	}
+	return true, page, pageSize
+}
+
+func paginateSlice[T any](all []T, page, pageSize int) pagedResponse[T] {
+	if pageSize < 1 {
+		pageSize = 25
+	}
+	total := len(all)
+	totalPages := (total + pageSize - 1) / pageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page < 1 {
+		page = 1
+	} else if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	items := make([]T, end-start)
+	copy(items, all[start:end])
+	return pagedResponse[T]{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		PageSize:   pageSize,
+		TotalPages: totalPages,
+	}
+}
+
 func (m *Manager) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	classes, err := m.ListClasses(r)
+	payload, _, err := m.dashboardSnapshot(r)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "خطا در خواندن وضعیت کلاس‌ها.")
 		return
 	}
-	settings := m.Settings()
-	totalPubs := 0
-	totalStreams := 0
-	type roomSummary struct {
-		Slug        string `json:"slug"`
-		DisplayName string `json:"displayName"`
-		Online      int    `json:"online"`
-		MaxClients  int    `json:"maxClients"`
-		Publishers  int    `json:"publishers"`
-		Recording   bool   `json:"recording"`
-		Locked      bool   `json:"locked"`
-		JoinURL     string `json:"joinUrl"`
-	}
-	rooms := make([]roomSummary, 0, len(classes))
-	for _, c := range classes {
-		totalPubs += c.Publishers
-		totalStreams += c.UpStreams
-		rooms = append(rooms, roomSummary{
-			Slug:        c.Slug,
-			DisplayName: c.DisplayName,
-			Online:      c.Online,
-			MaxClients:  c.MaxClients,
-			Publishers:  c.Publishers,
-			Recording:   c.Recording,
-			Locked:      c.Locked,
-			JoinURL:     c.JoinURL,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"totalClients":       group.TotalClients(),
-		"globalMaxClients":   group.GlobalMaxClients(),
-		"activePublishers":   totalPubs,
-		"activeUpStreams":    totalStreams,
-		"safePublisherLimit": settings.SafePublisherLimit,
-		"publisherWarning":   totalStreams > settings.SafePublisherLimit,
-		"activeRoomsCount":   len(rooms),
-		"health":             m.readHealth(),
-		"rooms":              rooms,
-	})
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -512,6 +697,14 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.SafePublisherLimit <= 0 {
 			req.SafePublisherLimit = defaultSafePublisherLimit()
+		}
+		if req.MaxConnsPerIP < 0 || req.MaxConnsPerIP > 1000 {
+			writeErr(w, http.StatusBadRequest, "سقف اتصال هم‌زمان برای هر IP باید بین ۰ (نامحدود) تا ۱۰۰۰ باشد.")
+			return
+		}
+		if req.AutoDownshiftThreshold < 0 || req.AutoDownshiftThreshold > 5000 {
+			writeErr(w, http.StatusBadRequest, "آستانه کاهش خودکار کیفیت باید بین ۰ (غیرفعال) تا ۵۰۰۰ باشد.")
+			return
 		}
 		baseURL, err := ValidatePublicBaseURL(req.PublicBaseURL)
 		if err != nil {
@@ -553,6 +746,7 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Unlock()
 		group.SetGlobalMaxClients(req.GlobalMaxClients)
+		group.SetMaxConnsPerIP(req.MaxConnsPerIP)
 		writeJSON(w, http.StatusOK, req)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
@@ -614,6 +808,18 @@ func (m *Manager) handleClassItem(w http.ResponseWriter, r *http.Request, rest s
 			writeJSON(w, http.StatusOK, map[string]bool{"locked": req.Locked})
 			return
 
+		case "stop-recording":
+			if r.Method != http.MethodPost {
+				writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+				return
+			}
+			if err := m.StopClassRecording(slug); err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+
 		case "close":
 			if r.Method != http.MethodPost {
 				writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
@@ -623,7 +829,11 @@ func (m *Manager) handleClassItem(w http.ResponseWriter, r *http.Request, rest s
 				IncludeOps bool   `json:"includeOps"`
 				Message    string `json:"message"`
 			}
-			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdminBody)).Decode(&req)
+			if r.Body != nil && r.ContentLength != 0 {
+				if !decodeJSON(w, r, &req) {
+					return
+				}
+			}
 			if err := m.CloseClass(slug, req.IncludeOps, req.Message); err != nil {
 				writeDomainErr(w, err)
 				return
@@ -741,6 +951,8 @@ func (m *Manager) handleUserItem(w http.ResponseWriter, r *http.Request, usernam
 
 func writeDomainErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrMP4Unavailable):
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrConflict):

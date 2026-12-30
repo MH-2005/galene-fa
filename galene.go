@@ -19,6 +19,7 @@ import (
 	"github.com/jech/galene/group"
 	"github.com/jech/galene/ice"
 	"github.com/jech/galene/limit"
+	"github.com/jech/galene/rtpconn"
 	"github.com/jech/galene/token"
 	"github.com/jech/galene/turnserver"
 	"github.com/jech/galene/webserver"
@@ -152,8 +153,12 @@ func main() {
 		log.Fatalf("Admin init: %v", err)
 	}
 	adminMgr.SetRecordingsDir(diskwriter.Directory)
+	diskwriter.OnFileClosed = adminMgr.HandleRecordingClosed
+	defer adminMgr.Close()
 	webserver.AdminHandler = adminMgr.Handler()
 	webserver.BrandingHandler = adminMgr.BrandingHandler()
+	webserver.ShowPublicRooms = adminMgr.ShowPublicRooms
+	webserver.MetricsHandler = adminMgr.MetricsHandler()
 	webserver.OnUserPasswordChanged = adminMgr.SyncUserPassword
 	group.OnClientEvent = adminMgr.RecordClientEvent
 
@@ -170,15 +175,21 @@ func main() {
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 
+	expiryTicker := time.NewTicker(30 * time.Second)
+	defer expiryTicker.Stop()
+
 	slowTicker := time.NewTicker(12 * time.Hour)
 	defer slowTicker.Stop()
 
 	for {
 		select {
+		case <-expiryTicker.C:
+			rtpconn.KickExpiredTokenClients()
 		case <-ticker.C:
 			go func() {
 				group.Update()
 				token.Expire()
+				webserver.CleanupExpiredSlides()
 			}()
 		case <-slowTicker.C:
 			go relayTest()

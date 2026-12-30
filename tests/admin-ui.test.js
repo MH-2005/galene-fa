@@ -53,13 +53,22 @@ test('admin-ui: all SVG icon references exist in static/icons.svg', () => {
     }
 });
 
-test('admin-ui: JS avoids innerHTML and sends required CSRF/security headers', () => {
+test('admin-ui: JS avoids unsafe HTML sinks and sends required CSRF/security headers', () => {
     const js = read('static/admin/admin.js');
-    assert.doesNotMatch(js, /\.innerHTML\s*=/, 'avoid innerHTML to prevent XSS');
+    assert.doesNotMatch(js, /\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML\s*\(/, 'avoid unsafe HTML sinks to prevent XSS');
     assert.match(js, /X-Requested-With/);
     assert.match(js, /FastRoomAdmin/);
     assert.match(js, /X-CSRF-Token/);
     assert.match(js, /visibilitychange/);
+});
+
+test('admin-ui: external anchor hrefs only allow mr-hk.ir', () => {
+    const html = read('static/admin/index.html');
+    for (const m of html.matchAll(/<a\b[^>]*\bhref="(https?:\/\/[^"]+)"/gi)) {
+        const u = new URL(m[1]);
+        assert.ok(u.hostname === 'mr-hk.ir' || u.hostname.endsWith('.mr-hk.ir'),
+            `Unexpected external link in admin HTML: ${m[1]}`);
+    }
 });
 
 test('admin-ui: HTML pattern attributes compile cleanly in strict unicode/v-compatible mode', () => {

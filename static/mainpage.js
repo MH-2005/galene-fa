@@ -32,6 +32,7 @@
         });
     }
 
+    let publicRoomsLoaded = false;
     function applyBrandingToPortal(b) {
         if (!b || typeof b !== 'object')
             return;
@@ -47,6 +48,16 @@
         if (b.welcomeText) {
             const w = document.getElementById('welcome-text');
             if (w) w.textContent = b.welcomeText;
+        }
+        const div = document.getElementById('public-groups');
+        if (b.showPublicRooms === true) {
+            if (!publicRoomsLoaded) {
+                publicRoomsLoaded = true;
+                listPublicGroups();
+            }
+        } else if (div) {
+            div.classList.remove('groups');
+            div.classList.add('nogroups');
         }
     }
     if (window['FastRoomBranding'])
@@ -128,6 +139,7 @@
                 throw new Error(String(r.status));
             groups = await r.json();
         } catch (err) {
+            publicRoomsLoaded = false;
             listEl.textContent = 'امکان دریافت فهرست اتاق‌ها وجود ندارد.';
             div.classList.remove('nogroups');
             div.classList.add('groups');
@@ -186,5 +198,5 @@
         listEl.appendChild(frag);
     }
 
-    listPublicGroups();
+    // Public rooms list stays hidden by default unless enabled in Admin Settings (branding.showPublicRooms === true).
 })();
