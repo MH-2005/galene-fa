@@ -301,6 +301,9 @@ func ValidatePublicBaseURL(raw string) (string, error) {
 	if err != nil || parsed.Host == "" || parsed.User != nil {
 		return "", errors.New("آدرس عمومی سرور باید با http:// یا https:// شروع شود")
 	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", errors.New("آدرس عمومی سرور نباید شامل query یا fragment باشد")
+	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "http" && scheme != "https" {
 		return "", errors.New("فقط پروتکل‌های http:// و https:// برای آدرس عمومی مجاز هستند")

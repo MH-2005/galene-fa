@@ -32,7 +32,7 @@ func sqrt(n int) int {
 		return n
 	}
 
-	s := sqrt(n/2) * 2
+	s := sqrt(n/4) * 2
 	l := s + 1
 	if l*l > n {
 		return s

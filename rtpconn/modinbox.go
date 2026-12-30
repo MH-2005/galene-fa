@@ -9,6 +9,8 @@ const (
 	maxModThreadsPerGroup = 100
 	maxModMsgsPerThread   = 100
 	maxModMsgRunes        = 2000
+	maxModMsgsPerWindow   = 10
+	modMsgRateWindow      = 5 * time.Second
 )
 
 type modMessageRecord struct {

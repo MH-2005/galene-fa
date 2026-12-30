@@ -30,6 +30,10 @@
         pollTimer: null,
         recPollTimer: null,
     };
+    let dashReqSeq = 0;
+    let attReqSeq = 0;
+    let recReqSeq = 0;
+    let inviteReqSeq = 0;
 
     const ROLE_LABELS = {
         op: { text: 'اپراتور', cls: 'is-blue' },
@@ -421,10 +425,13 @@
 
     async function refreshDashboard() {
         if (!STATE.authenticated) return;
+        const seq = ++dashReqSeq;
         try {
             const d = await api('GET', '/admin/api/dashboard');
+            if (seq !== dashReqSeq) return;
             applyDashboardData(d);
         } catch (err) {
+            if (seq !== dashReqSeq) return;
             if (err.status !== 401)
                 showToast(err.message, 'error');
         }
@@ -1072,9 +1079,11 @@
             $('att-view-summary-btn').classList.toggle('btn-ghost', !isSummary);
         }
         const pageQs = '&paged=1&page=' + encodeURIComponent(String(attPage)) + '&pageSize=' + encodeURIComponent(String(attPageSize));
+        const seq = ++attReqSeq;
         try {
             if (isSummary) {
                 const payload = await api('GET', '/admin/api/attendance/summary?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q) + pageQs);
+                if (seq !== attReqSeq) return;
                 const summary = (payload && Array.isArray(payload.items)) ? payload.items : (Array.isArray(payload) ? payload : []);
                 const total = (payload && typeof payload.total === 'number') ? payload.total : summary.length;
                 const page = (payload && typeof payload.page === 'number') ? payload.page : 1;
@@ -1107,6 +1116,7 @@
                 return;
             }
             const payload = await api('GET', '/admin/api/attendance?group=' + encodeURIComponent(g) + '&q=' + encodeURIComponent(q) + pageQs);
+            if (seq !== attReqSeq) return;
             const rows = (payload && Array.isArray(payload.items)) ? payload.items : (Array.isArray(payload) ? payload : []);
             const total = (payload && typeof payload.total === 'number') ? payload.total : rows.length;
             const page = (payload && typeof payload.page === 'number') ? payload.page : 1;
@@ -1141,8 +1151,10 @@
     async function loadRecordings() {
         if (!STATE.authenticated) return;
         const g = $('rec-group-filter') ? $('rec-group-filter').value : '';
+        const seq = ++recReqSeq;
         try {
             const sum = await api('GET', '/admin/api/recordings?group=' + encodeURIComponent(g));
+            if (seq !== recReqSeq) return;
             const items = (sum && sum.items) || [];
             const mp4Available = !!(sum && sum.mp4Available);
             if ($('rec-mp4-missing'))
@@ -1259,8 +1271,10 @@
     }
 
     async function loadInvites(slug) {
+        const seq = ++inviteReqSeq;
         try {
             const list = await api('GET', '/admin/api/invites?group=' + encodeURIComponent(slug)) || [];
+            if (seq !== inviteReqSeq) return;
             const tbody = $('inv-tbody');
             tbody.replaceChildren();
             $('inv-empty').classList.toggle('invisible', list.length > 0);

@@ -769,7 +769,7 @@
             clearDeck(true);
             return;
         }
-        if (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < 100) {
+        if (evt.action !== 'addSlide' && typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < 100) {
             while (evt.slideIndex >= slides.length)
                 slides.push(newSlide(BG_WHITE));
             slideIndex = evt.slideIndex;
@@ -804,7 +804,7 @@
                 cur.bgImageUrl = evt.bgImageUrl;
             else if (evt.bgImageUrl === '')
                 cur.bgImageUrl = null;
-            if (Array.isArray(evt.commands) && evt.commands.length > 0 && evt.commands.length <= MAX_UNDO) {
+            if (Array.isArray(evt.commands) && evt.commands.length <= MAX_UNDO) {
                 cur.commands = evt.commands.slice();
                 cur.redo = [];
                 cur.committedCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
@@ -840,13 +840,28 @@
             renderCurrentSlide(null);
             syncToolbar();
         } else if (evt.action === 'addSlide') {
-            slides.push(newSlide(evt.bg === BG_BOARD ? BG_BOARD : BG_WHITE));
-            slideIndex = slides.length - 1;
+            const bgVal = evt.bg === BG_BOARD ? BG_BOARD : BG_WHITE;
+            if (typeof evt.slideIndex === 'number' && evt.slideIndex >= 0 && evt.slideIndex < 100) {
+                while (slides.length <= evt.slideIndex)
+                    slides.push(newSlide(bgVal));
+                slideIndex = evt.slideIndex;
+            } else {
+                slides.push(newSlide(bgVal));
+                slideIndex = slides.length - 1;
+            }
             renderCurrentSlide(null);
             syncToolbar();
         } else if (evt.action === 'slide') {
+            if (evt.bg === BG_WHITE || evt.bg === BG_BOARD)
+                slide.bg = evt.bg;
             if (isValidSlideUrl(evt.bgImageUrl))
                 slide.bgImageUrl = evt.bgImageUrl;
+            if (Array.isArray(evt.commands) && evt.commands.length <= MAX_UNDO) {
+                slide.commands = evt.commands.slice();
+                slide.redo = [];
+                slide.committedCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+                rebuildBaseLayer(slide);
+            }
             renderCurrentSlide(null);
             syncToolbar();
         }

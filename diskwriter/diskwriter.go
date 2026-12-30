@@ -296,7 +296,9 @@ func (conn *diskConn) close() []*diskTrack {
 	tracks := make([]*diskTrack, 0, len(conn.tracks))
 	for _, t := range conn.tracks {
 		// Never open a new file while flushing buffered frames during close.
-		t.writeBuffered(true, false)
+		if err := t.writeBuffered(true, false); err != nil {
+			log.Printf("diskwriter flush: %v", err)
+		}
 		if t.writer != nil {
 			hadWriter = true
 			if err := t.writer.Close(); err != nil {

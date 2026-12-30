@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -111,6 +112,17 @@ func signS3Put(req *http.Request, cfg S3Config, payloadHash string, now time.Tim
 	req.Header.Set("Authorization", auth)
 }
 
+func s3ContentTypeForFilename(filename string) string {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".mp4":
+		return "video/mp4"
+	case ".mkv":
+		return "video/x-matroska"
+	default:
+		return "video/webm"
+	}
+}
+
 // OffloadRecordingToS3 uploads a completed recording file to configured S3/MinIO storage.
 func (m *Manager) OffloadRecordingToS3(slug, filename string) (string, error) {
 	cfg := loadS3Config()
@@ -156,7 +168,7 @@ func (m *Manager) OffloadRecordingToS3(slug, filename string) (string, error) {
 	}
 	req.ContentLength = size
 	req.Host = baseURL.Host
-	req.Header.Set("Content-Type", "video/webm")
+	req.Header.Set("Content-Type", s3ContentTypeForFilename(filename))
 	signS3Put(req, cfg, payloadHash, time.Now())
 
 	client := &http.Client{

@@ -1150,6 +1150,7 @@ func (track *rtpDownTrack) updateRate(loss uint8, now uint64) {
 
 func rtcpDownListener(track *rtpDownTrack) {
 	lastFirSeqno := uint8(0)
+	hasLastFir := false
 
 	buf := make([]byte, 1500)
 
@@ -1189,7 +1190,9 @@ func rtcpDownListener(track *rtpDownTrack) {
 					continue
 				}
 
-				if seqno != lastFirSeqno {
+				if !hasLastFir || seqno != lastFirSeqno {
+					hasLastFir = true
+					lastFirSeqno = seqno
 					track.remote.RequestKeyframe()
 				}
 			case *rtcp.ReceiverEstimatedMaximumBitrate:

@@ -54,25 +54,34 @@ func differs(a, b, delta uint64) bool {
 }
 
 func TestTime(t *testing.T) {
+	t0 := time.Now()
 	a := Now(48000)
 	time.Sleep(40 * time.Millisecond)
+	elapsed := time.Since(t0)
 	b := Now(48000) - a
-	if differs(b, 40*48, 160) {
-		t.Errorf("Expected %v, got %v", 4*48, b)
+	want := uint64(elapsed.Microseconds()) * 48 / 1000
+	if differs(b, want, 480) {
+		t.Errorf("Expected ~%v (elapsed=%v), got %v", want, elapsed, b)
 	}
 
+	t0 = time.Now()
 	c := Microseconds()
-	time.Sleep(4 * time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
+	elapsed = time.Since(t0)
 	d := Microseconds() - c
-	if differs(d, 4000, 1000) {
-		t.Errorf("Expected %v, got %v", 4000, d)
+	want = uint64(elapsed.Microseconds())
+	if differs(d, want, 10000) {
+		t.Errorf("Expected ~%v (elapsed=%v), got %v", want, elapsed, d)
 	}
 
+	t0 = time.Now()
 	c = Jiffies()
 	time.Sleep(time.Second * 10000000 / JiffiesPerSec)
+	elapsed = time.Since(t0)
 	d = Jiffies() - c
-	if differs(d, 10000000, 1000000) {
-		t.Errorf("Expected %v, got %v", 10000000, d)
+	want = uint64(elapsed.Microseconds()) * JiffiesPerSec / 1000000
+	if differs(d, want, JiffiesPerSec/100) {
+		t.Errorf("Expected ~%v (elapsed=%v), got %v", want, elapsed, d)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -231,8 +232,10 @@ func TestWritableGroups(t *testing.T) {
 	if err != nil {
 		t.Errorf("Stat: %v", err)
 	}
-	if mode := fi.Mode(); mode != 0o600 {
-		t.Errorf("Mode is 0o%03o (expected 0o600)\n", mode)
+	if runtime.GOOS != "windows" {
+		if mode := fi.Mode(); mode != 0o600 {
+			t.Errorf("Mode is 0o%03o (expected 0o600)\n", mode)
+		}
 	}
 
 	desc, token, err := GetSanitisedDescription("test")
