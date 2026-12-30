@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/jech/galene/conn"
@@ -32,6 +33,8 @@ func NewWhipClient(g *group.Group, id string, token string, addr net.Addr) *Whip
 }
 
 func (c *WhipClient) Group() *group.Group {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.group
 }
 
@@ -48,18 +51,22 @@ func (c *WhipClient) Token() string {
 }
 
 func (c *WhipClient) Username() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.username
 }
 
 func (c *WhipClient) Init(username string, perms []string) {
+	c.mu.Lock()
 	c.username = username
-	c.permissions = perms
+	c.permissions = slices.Clone(perms)
+	c.mu.Unlock()
 }
 
 func (c *WhipClient) Permissions() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.permissions
+	return slices.Clone(c.permissions)
 }
 
 func (c *WhipClient) Data() map[string]interface{} {
@@ -83,14 +90,11 @@ func (c *WhipClient) PushConn(g *group.Group, id string, conn conn.Up, tracks []
 }
 
 func (c *WhipClient) RequestConns(target group.Client, g *group.Group, id string) error {
-	if g != c.group {
-		return nil
-	}
-
 	c.mu.Lock()
+	cg := c.group
 	up := c.connection
 	c.mu.Unlock()
-	if up == nil {
+	if g == nil || g != cg || up == nil {
 		return nil
 	}
 	tracks := up.getTracks()

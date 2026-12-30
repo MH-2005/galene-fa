@@ -198,8 +198,17 @@ func (m *Manager) FlushAttendanceWAL(compact bool) error {
 		m.attMu.Unlock()
 		return err
 	}
-	_ = os.Remove(m.attendanceWALPath())
+	removeOrTruncateWAL(m.attendanceWALPath())
 	return nil
+}
+
+func removeOrTruncateWAL(walPath string) {
+	if err := os.Remove(walPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("attendance: failed to remove WAL %s: %v; truncating instead", walPath, err)
+		if truncErr := os.WriteFile(walPath, nil, 0600); truncErr != nil {
+			log.Printf("attendance: failed to truncate WAL %s: %v", walPath, truncErr)
+		}
+	}
 }
 
 // appendAttendanceWALBatch appends completed records to attendance.ndjson without rewriting history.

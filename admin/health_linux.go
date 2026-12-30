@@ -81,18 +81,17 @@ func readProcMemInfo() (totalKB, availKB uint64, ok bool) {
 	return totalKB, availKB, totalKB > 0
 }
 
-func (m *Manager) sampleProcCPU() (float64, bool) {
-	b, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0, false
-	}
-	line, _, _ := strings.Cut(string(b), "\n")
+func parseProcStatLine(line string) (total, idle uint64, ok bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 5 || fields[0] != "cpu" {
-		return 0, false
+		return 0, 0, false
 	}
-	var total, idle uint64
-	for i := 1; i < len(fields); i++ {
+	// Sum columns 1..8 (user..steal); guest (9) and guest_nice (10) are already included in user/nice.
+	limit := 9
+	if len(fields) < limit {
+		limit = len(fields)
+	}
+	for i := 1; i < limit; i++ {
 		v, err := strconv.ParseUint(fields[i], 10, 64)
 		if err != nil {
 			continue
@@ -101,6 +100,19 @@ func (m *Manager) sampleProcCPU() (float64, bool) {
 		if i == 4 || i == 5 { // idle + iowait
 			idle += v
 		}
+	}
+	return total, idle, true
+}
+
+func (m *Manager) sampleProcCPU() (float64, bool) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, false
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	total, idle, ok := parseProcStatLine(line)
+	if !ok {
+		return 0, false
 	}
 	m.cpuMu.Lock()
 	defer m.cpuMu.Unlock()

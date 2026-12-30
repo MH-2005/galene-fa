@@ -74,12 +74,29 @@ type webClient struct {
 	writerDone   chan struct{}
 	actions      *unbounded.Channel[any]
 
-	mu           sync.Mutex
-	tokenID      string
-	tokenExpires *time.Time
-	down         map[string]*rtpDownConnection
-	up           map[string]*rtpUpConnection
-	upCount      atomic.Int32
+	mu                sync.Mutex
+	tokenID           string
+	tokenExpires      *time.Time
+	modMsgWindowStart time.Time
+	modMsgCount       int
+	down              map[string]*rtpDownConnection
+	up                map[string]*rtpUpConnection
+	upCount           atomic.Int32
+}
+
+func (c *webClient) allowModMessage(now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.modMsgWindowStart.IsZero() || now.Sub(c.modMsgWindowStart) >= modMsgRateWindow {
+		c.modMsgWindowStart = now
+		c.modMsgCount = 1
+		return true
+	}
+	if c.modMsgCount >= maxModMsgsPerWindow {
+		return false
+	}
+	c.modMsgCount++
+	return true
 }
 
 type activePollMeta struct {
@@ -1666,7 +1683,8 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 		}
 		down := getDownConn(c, m.Id)
 		if down == nil {
-			return ErrUnknownId
+			// Stream closed while the answer was in flight; keep WebSocket alive.
+			return nil
 		}
 		if down.negotiationNeeded > negotiationUnneeded {
 			err := negotiate(
@@ -1736,6 +1754,9 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			case "modmsg":
 				if !slices.Contains(perms, "op") && !g.AllowPrivateToOps() {
 					return c.error(group.UserError("ارسال پیام خصوصی به مدیران در این کلاس غیرفعال است."))
+				}
+				if !c.allowModMessage(time.Now()) {
+					return c.error(group.UserError("تعداد پیام‌های ارسالی زیاد است؛ لطفاً چند لحظه صبر کنید."))
 				}
 				vm, ok := m.Value.(map[string]any)
 				if !ok {
@@ -1809,9 +1830,15 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 						threadID = strings.TrimSpace(tv)
 					}
 				}
+				if !c.allowModMessage(time.Now()) {
+					return c.error(group.UserError("تعداد پیام‌های ارسالی زیاد است؛ لطفاً چند لحظه صبر کنید."))
+				}
 				rawText, _ := vm["text"].(string)
 				text := strings.TrimSpace(rawText)
-				if threadID == "" || text == "" {
+				if threadID == "" {
+					return c.error(group.UserError("شناسه مکالمه خصوصی نامعتبر است."))
+				}
+				if text == "" {
 					return nil
 				}
 				if len([]rune(text)) > maxModMsgRunes {
@@ -1820,6 +1847,10 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				target := g.GetClient(threadID)
 				if target == nil {
 					return c.error(group.UserError("کاربر مورد نظر در کلاس حضور ندارد."))
+				}
+				twc, isHuman := target.(*webClient)
+				if !isHuman || slices.Contains(twc.Permissions(), "system") {
+					return c.error(group.UserError("امکان ارسال پاسخ به این شناسه وجود ندارد."))
 				}
 				ops := g.GetOps()
 				opIDs := make([]string, 0, len(ops))
@@ -1855,10 +1886,8 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 				}
 				// Deliver ONLY to target attendee and online operators (shared moderator thread)
 				seen := make(map[string]bool, len(ops)+1)
-				if twc, ok := target.(*webClient); ok {
-					seen[twc.id] = true
-					twc.write(out)
-				}
+				seen[twc.id] = true
+				twc.write(out)
 				for _, oc := range ops {
 					if owc, ok := oc.(*webClient); ok && !seen[owc.id] {
 						seen[owc.id] = true
