@@ -1238,8 +1238,11 @@ function syncRecordingIndicator() {
     let btn = document.getElementById('recordbutton');
     let icon = document.getElementById('record-icon');
     let label = document.getElementById('record-label');
-    if(btn)
+    if(btn) {
         btn.classList.toggle('is-recording', recording);
+        btn.title = recording ? 'توقف ضبط جلسه روی سرور' : 'ضبط جلسه روی سرور';
+        btn.setAttribute('aria-label', btn.title);
+    }
     if(icon)
         icon.setAttribute('href', recording ? '/icons.svg#icon-stop-square' : '/icons.svg#icon-record');
     if(label)
@@ -6821,86 +6824,105 @@ function startLocalRecording() {
         displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
         return;
     }
-    localRecChunks = [];
+    const sessionName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+    let sessionChunks = [];
+    let sessionOpfsDir = null;
+    let sessionOpfsWritable = null;
+    let sessionWriteChain = Promise.resolve();
+    const sessionAudioCtx = audioCtx;
+    const sessionStream = stream;
+    let sessionOpfsFailed = false;
+
+    localRecChunks = sessionChunks;
     localRecOpfsDir = null;
     localRecOpfsWritable = null;
-    localRecOpfsName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
-    localRecWriteChain = Promise.resolve();
-    localRecAudioCtx = audioCtx;
-    localRecStream = stream;
-    let opfsFailed = false;
+    localRecOpfsName = sessionName;
+    localRecWriteChain = sessionWriteChain;
+    localRecAudioCtx = sessionAudioCtx;
+    localRecStream = sessionStream;
 
     // Stream chunks to OPFS when available so multi-hour recordings do not exhaust browser RAM
     const opfsReady = (navigator.storage && typeof navigator.storage.getDirectory === 'function')
         ? navigator.storage.getDirectory().then(async function(dir) {
-            const fh = await dir.getFileHandle(localRecOpfsName, { create: true });
+            const fh = await dir.getFileHandle(sessionName, { create: true });
             if(typeof fh.createWritable !== 'function') {
-                opfsFailed = true;
+                sessionOpfsFailed = true;
                 displayWarning('مرورگر از ذخیره مستقیم OPFS پشتیبانی نمی‌کند؛ ضبط موقتاً در حافظه رم نگهداری می‌شود.');
                 return;
             }
             const wr = await fh.createWritable();
-            localRecOpfsDir = dir;
-            localRecOpfsWritable = wr;
+            sessionOpfsDir = dir;
+            sessionOpfsWritable = wr;
+            if(localMediaRecorder === rec) {
+                localRecOpfsDir = dir;
+                localRecOpfsWritable = wr;
+            }
         }).catch(function() {
-            opfsFailed = true;
+            sessionOpfsFailed = true;
             displayWarning('دسترسی به فضای OPFS ممکن نشد؛ ضبط موقتاً در حافظه رم نگهداری می‌شود.');
         })
         : Promise.resolve().then(function() {
-            opfsFailed = true;
+            sessionOpfsFailed = true;
             displayWarning('ذخیره مستقیم OPFS در دسترس نیست؛ برای جلسات خیلی طولانی ممکن است مصرف رم بالا برود.');
         });
 
     rec.ondataavailable = function(ev) {
         if(!ev.data || ev.data.size === 0) return;
         const chunk = ev.data;
-        localRecWriteChain = localRecWriteChain.then(async function() {
+        sessionWriteChain = sessionWriteChain.then(async function() {
             await opfsReady;
-            if(!opfsFailed && localRecOpfsWritable) {
+            if(!sessionOpfsFailed && sessionOpfsWritable) {
                 try {
-                    await localRecOpfsWritable.write(chunk);
+                    await sessionOpfsWritable.write(chunk);
                     return;
                 } catch(e) {
-                    opfsFailed = true;
-                    try { await localRecOpfsWritable.close(); } catch(err) { /* ignore */ }
+                    sessionOpfsFailed = true;
+                    try { await sessionOpfsWritable.close(); } catch(err) { /* ignore */ }
                     try {
-                        if(localRecOpfsDir) {
-                            const fh = await localRecOpfsDir.getFileHandle(localRecOpfsName);
+                        if(sessionOpfsDir) {
+                            const fh = await sessionOpfsDir.getFileHandle(sessionName);
                             const existing = await fh.getFile();
-                            if(existing.size > 0) localRecChunks.unshift(existing);
-                            await localRecOpfsDir.removeEntry(localRecOpfsName);
+                            if(existing.size > 0) sessionChunks.unshift(existing);
+                            await sessionOpfsDir.removeEntry(sessionName);
                         }
                     } catch(err) { /* ignore */ }
-                    localRecOpfsWritable = null;
-                    localRecOpfsDir = null;
+                    sessionOpfsWritable = null;
+                    sessionOpfsDir = null;
+                    if(localMediaRecorder === rec) {
+                        localRecOpfsWritable = null;
+                        localRecOpfsDir = null;
+                    }
                     displayWarning('فضای دیسک مرورگر پر شد؛ ادامه ضبط به حافظه رم منتقل شد.');
                 }
             }
-            localRecChunks.push(chunk);
+            sessionChunks.push(chunk);
         });
+        if(localMediaRecorder === rec)
+            localRecWriteChain = sessionWriteChain;
     };
     rec.onerror = function(ev) {
         displayError('خطا در ضبط محلی: ' + ((ev && ev.error && ev.error.message) || 'خطای ناشناخته'));
-        stopLocalRecording();
+        if(localMediaRecorder === rec)
+            stopLocalRecording();
     };
     rec.onstop = async function() {
-        await localRecWriteChain;
+        await sessionWriteChain;
         let blob = null;
-        if(!opfsFailed && localRecOpfsWritable && localRecOpfsDir) {
+        if(!sessionOpfsFailed && sessionOpfsWritable && sessionOpfsDir) {
             try {
-                await localRecOpfsWritable.close();
-                const fh = await localRecOpfsDir.getFileHandle(localRecOpfsName);
+                await sessionOpfsWritable.close();
+                const fh = await sessionOpfsDir.getFileHandle(sessionName);
                 blob = await fh.getFile();
             } catch(e) {
-                blob = localRecChunks.length > 0 ? new Blob(localRecChunks, { type: rec.mimeType || 'video/webm' }) : null;
+                blob = sessionChunks.length > 0 ? new Blob(sessionChunks, { type: rec.mimeType || 'video/webm' }) : null;
             }
-            try { await localRecOpfsDir.removeEntry(localRecOpfsName); } catch(e) { /* ignore */ }
-            localRecOpfsWritable = null;
-            localRecOpfsDir = null;
+            try { await sessionOpfsDir.removeEntry(sessionName); } catch(e) { /* ignore */ }
+            sessionOpfsWritable = null;
+            sessionOpfsDir = null;
         } else {
-            blob = new Blob(localRecChunks, { type: rec.mimeType || 'video/webm' });
+            blob = new Blob(sessionChunks, { type: rec.mimeType || 'video/webm' });
         }
-        localRecChunks = [];
+        sessionChunks = [];
         if(blob && blob.size > 0) {
             if(lastLocalRecBlobUrl) {
                 try { URL.revokeObjectURL(lastLocalRecBlobUrl); } catch(e) { /* ignore */ }
@@ -6912,26 +6934,31 @@ function startLocalRecording() {
             let dlText = document.getElementById('local-rec-download-text');
             if(dlLink) {
                 dlLink.href = url;
-                dlLink.download = localRecOpfsName;
+                dlLink.download = sessionName;
             }
             if(dlText) dlText.textContent = `فایل ضبط محلی (${SR_I18N.formatBytesFa(blob.size)}) آماده است:`;
             if(bar) bar.classList.remove('invisible');
             let a = document.createElement('a');
             a.href = url;
-            a.download = localRecOpfsName;
+            a.download = sessionName;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            displaySuccess(`فایل ضبط محلی در پوشه Downloads ذخیره شد (${localRecOpfsName}). اگر دانلود شروع نشد از دکمه پایین صفحه استفاده کنید.`);
+            displaySuccess(`فایل ضبط محلی در پوشه Downloads ذخیره شد (${sessionName}). اگر دانلود شروع نشد از دکمه پایین صفحه استفاده کنید.`);
         } else {
             displayWarning('فایل ضبط محلی خالی بود؛ مطمئن شوید میکروفون، دوربین یا اشتراک صفحه فعال بوده است.');
         }
-        if(localRecAudioCtx) {
-            try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
-            localRecAudioCtx = null;
+        if(sessionAudioCtx) {
+            try { sessionAudioCtx.close(); } catch(e) { /* ignore */ }
         }
-        localRecStream = null;
-        localMediaRecorder = null;
+        if(localMediaRecorder === rec) {
+            localRecOpfsWritable = null;
+            localRecOpfsDir = null;
+            localRecChunks = [];
+            localRecAudioCtx = null;
+            localRecStream = null;
+            localMediaRecorder = null;
+        }
     };
     localMediaRecorder = rec;
     try {

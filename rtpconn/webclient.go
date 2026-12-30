@@ -2076,7 +2076,7 @@ func handleClientMessage(c *webClient, m clientMessage) error {
 			}
 			requestConns(disk, c.group, "")
 		case "unrecord":
-			if !slices.Contains(c.permissions, "record") {
+			if !slices.Contains(c.Permissions(), "record") {
 				return c.error(group.UserError("not authorised"))
 			}
 			for _, cc := range g.GetClients(c) {

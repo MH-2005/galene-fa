@@ -72,7 +72,7 @@ test('audit3: whiteboard, camera-test, filter, and galene.js edge-case fixes sta
 
     const gjs = read('static/galene.js');
     assert.match(gjs, /rec\.onerror = function/);
-    assert.match(gjs, /opfsFailed = true;/);
+    assert.match(gjs, /sessionOpfsFailed = true;/);
     assert.match(gjs, /if\(isFirefox\(\) && !getSettings\(\)\.hasOwnProperty\('simulcast'\)\)/);
     assert.match(gjs, /setParameters failed:/);
     assert.match(gjs, /if\(!media\)\s*return;/);

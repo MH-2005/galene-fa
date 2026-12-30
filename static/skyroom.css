@@ -16,7 +16,7 @@
     --z-popover: 60;
     --z-header: 70;
     --z-dropdown: 80;
-    --z-whiteboard: 90;
+    --z-whiteboard: 65;
     --z-banner: 95;
     --z-login: 100;
     --z-modal: 120;
@@ -1184,7 +1184,7 @@ body.galene {
     position: absolute;
     bottom: 0.85rem;
     inset-inline-end: 0.85rem;
-    z-index: 45;
+    z-index: var(--z-banner);
     display: flex;
     align-items: center;
     gap: 0.55rem;

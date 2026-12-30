@@ -3,7 +3,7 @@
 
 'use strict';
 
-const CACHE_NAME = 'fastroom-shell-v5';
+const CACHE_NAME = 'fastroom-shell-v6';
 const SHELL_ASSETS = [
     '/common.css',
     '/skyroom.css',

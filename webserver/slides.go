@@ -323,6 +323,19 @@ func detectSlideFormat(ext string, magic []byte) (string, bool) {
 	return "", false
 }
 
+func buildOfficeProfileURI(profileDir string) (string, string, error) {
+	absProfile, err := filepath.Abs(profileDir)
+	if err != nil {
+		return "", "", err
+	}
+	slashPath := filepath.ToSlash(absProfile)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	uri := (&url.URL{Scheme: "file", Path: slashPath}).String()
+	return uri, absProfile, nil
+}
+
 func runLowPriority(ctx context.Context, env []string, memLimitKB int, bin string, args ...string) ([]byte, error) {
 	cmdBin := bin
 	cmdArgs := args
@@ -339,6 +352,7 @@ func runLowPriority(ctx context.Context, env []string, memLimitKB int, bin strin
 		}
 	}
 	cmd := exec.CommandContext(ctx, cmdBin, cmdArgs...)
+	configureSlideCmd(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}
@@ -353,11 +367,21 @@ func defaultConvertOfficeToPDF(ctx context.Context, srcPath, outDir string) (str
 			return "", errOfficeUnavailable
 		}
 	}
-	profileDir := filepath.Join(outDir, "lo-profile")
+	absSrc, err := filepath.Abs(srcPath)
+	if err != nil {
+		return "", err
+	}
+	absOutDir, err := filepath.Abs(outDir)
+	if err != nil {
+		return "", err
+	}
+	profileURI, profileDir, err := buildOfficeProfileURI(filepath.Join(absOutDir, "lo-profile"))
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return "", err
 	}
-	profileURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(profileDir)}).String()
 	// Service accounts like fastroom often have no writable $HOME; redirect LibreOffice state into tmpDir.
 	env := append(os.Environ(),
 		"HOME="+profileDir,
@@ -370,17 +394,17 @@ func defaultConvertOfficeToPDF(ctx context.Context, srcPath, outDir string) (str
 		"--nofirststartwizard",
 		"-env:UserInstallation="+profileURI,
 		"--convert-to", "pdf",
-		"--outdir", outDir,
-		srcPath,
+		"--outdir", absOutDir,
+		absSrc,
 	)
 	if err != nil {
 		log.Printf("slides: office convert failed: %v (%s)", err, string(out))
 		return "", fmt.Errorf("تبدیل فایل PowerPoint ناموفق بود.")
 	}
-	base := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
-	pdfPath := filepath.Join(outDir, base+".pdf")
+	base := strings.TrimSuffix(filepath.Base(absSrc), filepath.Ext(absSrc))
+	pdfPath := filepath.Join(absOutDir, base+".pdf")
 	if st, err := os.Stat(pdfPath); err != nil || st.Size() == 0 {
-		matches, _ := filepath.Glob(filepath.Join(outDir, "*.pdf"))
+		matches, _ := filepath.Glob(filepath.Join(absOutDir, "*.pdf"))
 		if len(matches) == 0 {
 			return "", fmt.Errorf("خروجی PDF از فایل PowerPoint ساخته نشد.")
 		}
