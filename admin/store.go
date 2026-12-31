@@ -102,6 +102,8 @@ type Settings struct {
 	AutoDownshiftThreshold int      `json:"autoDownshiftThreshold"`
 	AutoConvertMP4         bool     `json:"autoConvertMP4"`
 	DeleteSourceAfterMP4   bool     `json:"deleteSourceAfterMP4"`
+	AutoMergeSessionMP4    bool     `json:"autoMergeSessionMP4"`
+	DeleteRawAfterMerge    bool     `json:"deleteRawAfterMerge"`
 	Branding               Branding `json:"branding"`
 }
 
@@ -156,6 +158,7 @@ type Manager struct {
 
 	mp4Mu        sync.Mutex
 	mp4States    map[string]mp4JobState
+	mergeStates  map[string]mergeJobState
 	mp4Queue     chan mp4Job
 	mp4Ctx       context.Context
 	mp4Cancel    context.CancelFunc
@@ -186,6 +189,7 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 			ShowPublicRooms:        false,
 			MaxConnsPerIP:          4,
 			AutoDownshiftThreshold: 50,
+			AutoMergeSessionMP4:    true,
 			Branding:               defaultBranding(),
 		},
 		users:            make(map[string]UserRecord),
@@ -196,6 +200,7 @@ func New(dataDir, groupsDir, staticDir, adminUser, adminPass string) (*Manager, 
 		sessions:         make(map[string]*session),
 		attempts:         make(map[string]*attemptWindow),
 		mp4States:        make(map[string]mp4JobState),
+		mergeStates:      make(map[string]mergeJobState),
 		mp4Queue:         make(chan mp4Job, mp4QueueSize),
 		mp4Done:          make(chan struct{}),
 	}
@@ -416,7 +421,7 @@ func (m *Manager) loadSettings() error {
 	if err != nil {
 		return err
 	}
-	var s Settings
+	s := Settings{AutoMergeSessionMP4: true}
 	if err := json.Unmarshal(b, &s); err != nil {
 		return fmt.Errorf("invalid settings.json: %w", err)
 	}

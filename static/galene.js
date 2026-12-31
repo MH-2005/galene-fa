@@ -123,6 +123,10 @@ let localRecOpfsName = '';
 let localRecWriteChain = Promise.resolve();
 /** @type {AudioContext|null} */
 let localRecAudioCtx = null;
+/** @type {MediaStreamAudioDestinationNode|null} */
+let localRecMixedDest = null;
+/** @type {WeakSet<MediaStream>} */
+let localRecAudioSources = new WeakSet();
 /** @type {MediaStream|null} */
 let localRecStream = null;
 /** @type {IntersectionObserver|null} */
@@ -2543,6 +2547,7 @@ async function setMedia(c, mirror, video) {
 
     if(!video && media.srcObject !== c.stream)
         media.srcObject = c.stream;
+    attachStreamToLocalRecorder(c.stream);
 
     if(!c.up) {
         media.onfullscreenchange = function(e) {
@@ -6742,7 +6747,17 @@ if(pollCloseBtn) {
     });
 }
 
-// Optional Client-Side Local Recording (keeps server-side recording intact!)
+// Optional Client-Side Local Recording (live canvas compositor + dynamic audio mix!)
+function attachStreamToLocalRecorder(stream) {
+    if(!localRecAudioCtx || !localRecMixedDest || !stream) return;
+    if(typeof stream.getAudioTracks !== 'function' || stream.getAudioTracks().length === 0) return;
+    if(localRecAudioSources.has(stream)) return;
+    try {
+        let src = localRecAudioCtx.createMediaStreamSource(stream);
+        src.connect(localRecMixedDest);
+        localRecAudioSources.add(stream);
+    } catch(e) { /* ignore incompatible stream */ }
+}
 function stopLocalRecording() {
     let btn = document.getElementById('local-rec-btn');
     let lbl = document.getElementById('local-rec-label');
@@ -6751,6 +6766,8 @@ function stopLocalRecording() {
     } else if(localRecAudioCtx) {
         try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
         localRecAudioCtx = null;
+        localRecMixedDest = null;
+        localRecAudioSources = new WeakSet();
         localRecStream = null;
     }
     if(btn) btn.classList.remove('is-active');
@@ -6762,14 +6779,18 @@ function startLocalRecording() {
         displayError('مرورگر شما از ضبط محلی پشتیبانی نمی‌کند.');
         return;
     }
-    let tracks = [];
+    const AudioCtx = window.AudioContext || window['webkitAudioContext'];
+    /** @type {AudioContext|null} */
     let audioCtx = null;
+    /** @type {MediaStreamAudioDestinationNode|null} */
     let mixedAudioDest = null;
+    let fallbackAudioTrack = null;
+    const sourcesSet = new WeakSet();
     const addAudioFrom = function(stream) {
-        if(!stream || stream.getAudioTracks().length === 0) return;
-        const AudioCtx = window.AudioContext || window['webkitAudioContext'];
+        if(!stream || stream.getAudioTracks().length === 0 || sourcesSet.has(stream)) return;
         if(!AudioCtx) {
-            tracks.push(stream.getAudioTracks()[0]);
+            if(!fallbackAudioTrack) fallbackAudioTrack = stream.getAudioTracks()[0];
+            sourcesSet.add(stream);
             return;
         }
         if(!audioCtx) {
@@ -6781,40 +6802,118 @@ function startLocalRecording() {
         try {
             let src = audioCtx.createMediaStreamSource(stream);
             src.connect(mixedAudioDest);
+            sourcesSet.add(stream);
         } catch(e) { /* ignore */ }
     };
-    let primaryVideo = null;
     const inspectMap = function(map) {
         for(let id in map) {
             let st = map[id];
-            if(!st || !st.stream) continue;
-            addAudioFrom(st.stream);
-            let vts = st.stream.getVideoTracks();
-            if(vts.length > 0 && (!primaryVideo || st.label === 'screenshare'))
-                primaryVideo = vts[0];
+            if(st && st.stream) addAudioFrom(st.stream);
         }
     };
     if(serverConnection) {
         inspectMap(serverConnection.up);
         inspectMap(serverConnection.down);
     }
-    if(primaryVideo) {
-        tracks.push(primaryVideo);
-        primaryVideo.addEventListener('ended', function() {
-            if(localMediaRecorder && localMediaRecorder.state !== 'inactive')
-                displayWarning('ترک ویدیوی در حال ضبط محلی متوقف شد؛ فقط صدا ادامه دارد.');
-        }, { once: true });
+    // Always initialize audio mixer so late speakers/unmutes are captured live!
+    if(AudioCtx && !audioCtx) {
+        try {
+            audioCtx = new AudioCtx();
+            if(audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function')
+                audioCtx.resume().catch(function() { /* ignore */ });
+            mixedAudioDest = audioCtx.createMediaStreamDestination();
+        } catch(e) {
+            audioCtx = null;
+            mixedAudioDest = null;
+        }
+    }
+
+    const compW = 1280, compH = 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = compW;
+    canvas.height = compH;
+    const ctx = canvas.getContext('2d');
+    const drawContain = function(el, x, y, w, h) {
+        const vw = el.videoWidth || w;
+        const vh = el.videoHeight || h;
+        if(!vw || !vh) return;
+        const scale = Math.min(w / vw, h / vh);
+        const dw = Math.max(1, Math.round(vw * scale));
+        const dh = Math.max(1, Math.round(vh * scale));
+        const dx = Math.round(x + (w - dw) / 2);
+        const dy = Math.round(y + (h - dh) / 2);
+        try { ctx.drawImage(el, dx, dy, dw, dh); } catch(e) { /* ignore */ }
+    };
+    const drawFrame = function() {
+        if(!ctx) return;
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, compW, compH);
+        const stageVids = [];
+        const camVids = [];
+        document.querySelectorAll('video.media').forEach(function(node) {
+            const v = /** @type {HTMLVideoElement} */(node);
+            if(v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+            const srcObj = v.srcObject;
+            if(srcObj && 'getAudioTracks' in srcObj) addAudioFrom(/** @type {MediaStream} */(srcObj));
+            const lid = v.id && v.id.startsWith('media-') ? v.id.slice(6) : '';
+            const sc = serverConnection && lid ? (serverConnection.up[lid] || serverConnection.down[lid]) : null;
+            if(sc && (sc.label === 'screenshare' || sc.label === 'video'))
+                stageVids.push(v);
+            else if(v.closest && v.closest('#stage-area, .sr-stage-videos'))
+                stageVids.push(v);
+            else
+                camVids.push(v);
+        });
+        if(stageVids.length > 0) {
+            drawContain(stageVids[0], 0, 0, compW, compH);
+            camVids.slice(0, 4).forEach(function(cv, i) {
+                const pw = 240, ph = 135;
+                const px = 16;
+                const py = compH - ph - 16 - i * (ph + 12);
+                ctx.fillStyle = '#0f172a';
+                ctx.fillRect(px - 2, py - 2, pw + 4, ph + 4);
+                drawContain(cv, px, py, pw, ph);
+            });
+        } else if(camVids.length === 1) {
+            drawContain(camVids[0], 0, 0, compW, compH);
+        } else if(camVids.length === 2) {
+            drawContain(camVids[0], 0, 0, compW / 2, compH);
+            drawContain(camVids[1], compW / 2, 0, compW / 2, compH);
+        } else if(camVids.length >= 3) {
+            camVids.slice(0, 4).forEach(function(cv, i) {
+                const col = i % 2, row = Math.floor(i / 2);
+                drawContain(cv, col * (compW / 2), row * (compH / 2), compW / 2, compH / 2);
+            });
+        } else {
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '600 28px Vazirmatn, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('در حال ضبط صدای جلسه…', compW / 2, compH / 2);
+        }
+    };
+    let tracks = [];
+    let sessionCanvasStream = null;
+    let hasVideo = false;
+    if(ctx && typeof canvas.captureStream === 'function') {
+        drawFrame();
+        sessionCanvasStream = canvas.captureStream(15);
+        sessionCanvasStream.getVideoTracks().forEach(function(t) {
+            tracks.push(t);
+            hasVideo = true;
+        });
     }
     if(mixedAudioDest)
         mixedAudioDest.stream.getAudioTracks().forEach(t => tracks.push(t));
+    else if(fallbackAudioTrack)
+        tracks.push(fallbackAudioTrack);
     if(tracks.length === 0) {
-        displayWarning('هیچ استریم صوتی یا تصویری فعالی برای ضبط محلی یافت نشد.');
+        displayWarning('مرورگر امکان ساخت استریم ضبط محلی را نداشت.');
         if(audioCtx) audioCtx.close().catch(() => {});
         return;
     }
     let stream = new MediaStream(tracks);
-    const hasVideo = !!primaryVideo;
-    const hasAudio = !!mixedAudioDest || tracks.some(t => t.kind === 'audio');
+    const hasAudio = !!mixedAudioDest || !!fallbackAudioTrack;
     const candidates = hasVideo
         ? (hasAudio
             ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp8,opus']
@@ -6835,10 +6934,12 @@ function startLocalRecording() {
     try {
         rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
     } catch(err) {
+        if(sessionCanvasStream) sessionCanvasStream.getTracks().forEach(t => { try { t.stop(); } catch(e) {} });
         if(audioCtx) audioCtx.close().catch(() => {});
         displayError('شروع ضبط محلی ناموفق بود: ' + SR_I18N.translateError(err));
         return;
     }
+    const sessionDrawTimer = sessionCanvasStream ? window.setInterval(drawFrame, 67) : null;
     const sessionName = `fastroom-local-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
     let sessionChunks = [];
     let sessionOpfsDir = null;
@@ -6854,6 +6955,8 @@ function startLocalRecording() {
     localRecOpfsName = sessionName;
     localRecWriteChain = sessionWriteChain;
     localRecAudioCtx = sessionAudioCtx;
+    localRecMixedDest = mixedAudioDest;
+    localRecAudioSources = sourcesSet;
     localRecStream = sessionStream;
 
     // Stream chunks to OPFS when available so multi-hour recordings do not exhaust browser RAM
@@ -6963,6 +7066,10 @@ function startLocalRecording() {
         } else {
             displayWarning('فایل ضبط محلی خالی بود؛ مطمئن شوید میکروفون، دوربین یا اشتراک صفحه فعال بوده است.');
         }
+        if(sessionDrawTimer !== null)
+            clearInterval(sessionDrawTimer);
+        if(sessionCanvasStream)
+            sessionCanvasStream.getTracks().forEach(t => { try { t.stop(); } catch(e) {} });
         if(sessionAudioCtx) {
             try { sessionAudioCtx.close(); } catch(e) { /* ignore */ }
         }
@@ -6971,6 +7078,8 @@ function startLocalRecording() {
             localRecOpfsDir = null;
             localRecChunks = [];
             localRecAudioCtx = null;
+            localRecMixedDest = null;
+            localRecAudioSources = new WeakSet();
             localRecStream = null;
             localMediaRecorder = null;
         }
@@ -6979,8 +7088,14 @@ function startLocalRecording() {
     try {
         rec.start(2000);
     } catch(err) {
+        if(sessionDrawTimer !== null)
+            clearInterval(sessionDrawTimer);
+        if(sessionCanvasStream)
+            sessionCanvasStream.getTracks().forEach(t => { try { t.stop(); } catch(e) {} });
         localMediaRecorder = null;
         localRecStream = null;
+        localRecMixedDest = null;
+        localRecAudioSources = new WeakSet();
         if(localRecAudioCtx) {
             try { localRecAudioCtx.close(); } catch(e) { /* ignore */ }
             localRecAudioCtx = null;

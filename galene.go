@@ -154,6 +154,7 @@ func main() {
 	}
 	adminMgr.SetRecordingsDir(diskwriter.Directory)
 	diskwriter.OnFileClosed = adminMgr.HandleRecordingClosed
+	diskwriter.OnSessionClosed = adminMgr.HandleSessionClosed
 	defer adminMgr.Close()
 	webserver.AdminHandler = adminMgr.Handler()
 	webserver.BrandingHandler = adminMgr.BrandingHandler()

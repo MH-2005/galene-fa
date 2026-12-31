@@ -160,10 +160,20 @@ func TestCloseNeverReopensOrCreatesOrphanFile(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadDir(recDir)
-	if err != nil {
-		t.Fatal(err)
+	readMediaFiles := func() []os.DirEntry {
+		all, err := os.ReadDir(recDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []os.DirEntry
+		for _, e := range all {
+			if !e.IsDir() {
+				out = append(out, e)
+			}
+		}
+		return out
 	}
+	before := readMediaFiles()
 	if len(before) != 1 {
 		t.Fatalf("expected 1 recording file after close, got %d", len(before))
 	}
@@ -174,10 +184,7 @@ func TestCloseNeverReopensOrCreatesOrphanFile(t *testing.T) {
 			t.Fatalf("late write %d returned error (should be dropped silently): %v", i, err)
 		}
 	}
-	after, err := os.ReadDir(recDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	after := readMediaFiles()
 	if len(after) != len(before) {
 		t.Fatalf("expected %d files after late packets, got %d", len(before), len(after))
 	}
@@ -245,9 +252,15 @@ func TestRecordingWritesSeekableDurationAndCues(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(recDir)
+	allEntries, err := os.ReadDir(recDir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var entries []os.DirEntry
+	for _, e := range allEntries {
+		if !e.IsDir() {
+			entries = append(entries, e)
+		}
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 recorded file, got %d", len(entries))

@@ -26,11 +26,12 @@ type RecordingItem struct {
 
 // RecordingsSummary summarizes recordings across classes.
 type RecordingsSummary struct {
-	TotalFiles   int             `json:"totalFiles"`
-	TotalBytes   int64           `json:"totalBytes"`
-	S3Enabled    bool            `json:"s3Enabled"`
-	MP4Available bool            `json:"mp4Available"`
-	Items        []RecordingItem `json:"items"`
+	TotalFiles   int                      `json:"totalFiles"`
+	TotalBytes   int64                    `json:"totalBytes"`
+	S3Enabled    bool                     `json:"s3Enabled"`
+	MP4Available bool                     `json:"mp4Available"`
+	MergeJobs    map[string]mergeJobState `json:"mergeJobs,omitempty"`
+	Items        []RecordingItem          `json:"items"`
 }
 
 func (m *Manager) SetRecordingsDir(dir string) {
@@ -151,6 +152,16 @@ func (m *Manager) ListRecordings(groupFilter string) (RecordingsSummary, error) 
 	sort.Slice(sum.Items, func(i, j int) bool {
 		return sum.Items[i].ModTime.After(sum.Items[j].ModTime)
 	})
+	m.mp4Mu.Lock()
+	if len(m.mergeStates) > 0 {
+		sum.MergeJobs = make(map[string]mergeJobState, len(m.mergeStates))
+		for k, v := range m.mergeStates {
+			if gf == "" || k == gf {
+				sum.MergeJobs[k] = v
+			}
+		}
+	}
+	m.mp4Mu.Unlock()
 	return sum, nil
 }
 
@@ -178,8 +189,8 @@ func (m *Manager) DeleteRecording(slug, filename string) error {
 	if isRoomActivelyRecording(slug) {
 		return fmt.Errorf("%w: ضبط این کلاس در حال انجام است؛ ابتدا ضبط را متوقف کنید", ErrConflict)
 	}
-	if m.isMP4Active(slug, filename) {
-		return fmt.Errorf("%w: تبدیل این فایل به MP4 در حال انجام است؛ لطفاً صبر کنید", ErrConflict)
+	if m.isMP4Active(slug, filename) || m.isMergeActiveForGroup(slug) {
+		return fmt.Errorf("%w: تبدیل یا ادغام این فایل در حال انجام است؛ لطفاً صبر کنید", ErrConflict)
 	}
 	if err := os.Remove(p); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

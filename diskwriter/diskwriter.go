@@ -4,6 +4,7 @@ import (
 	"bufio"
 	crand "crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -93,20 +94,56 @@ var Directory string
 // flushed and closed on disk.
 var OnFileClosed func(groupName, filename string)
 
+// SessionTrack describes a single recorded stream within a recording session.
+type SessionTrack struct {
+	Filename    string `json:"filename"`
+	Username    string `json:"username"`
+	StreamLabel string `json:"streamLabel"`
+	HasAudio    bool   `json:"hasAudio"`
+	HasVideo    bool   `json:"hasVideo"`
+	OffsetMs    int64  `json:"offsetMs"`
+	DurationMs  int64  `json:"durationMs"`
+}
+
+// SessionManifest records all tracks captured during one Start->Stop recording.
+type SessionManifest struct {
+	SessionID string         `json:"sessionId"`
+	Group     string         `json:"group"`
+	StartedAt time.Time      `json:"startedAt"`
+	EndedAt   time.Time      `json:"endedAt"`
+	Tracks    []SessionTrack `json:"tracks"`
+}
+
+// OnSessionClosed is invoked asynchronously after a recording session finishes
+// closing all tracks and writes its .sessions/<sessionId>.json manifest.
+var OnSessionClosed func(groupName, sessionID string, tracks []SessionTrack)
+
 type Client struct {
-	group *group.Group
-	id    string
-	root  *os.Root
+	group     *group.Group
+	id        string
+	sessionID string
+	startedAt time.Time
+	dir       string
+	root      *os.Root
 
 	mu     sync.Mutex
 	down   map[string]*diskConn
 	closed atomic.Bool
+
+	sessionMu     sync.Mutex
+	sessionTracks []SessionTrack
 }
 
 func newId() string {
 	b := make([]byte, 16)
 	crand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func newSessionID(started time.Time) string {
+	var b [2]byte
+	_, _ = crand.Read(b[:])
+	return started.Format("2006-01-02T15-04-05") + "-" + hex.EncodeToString(b[:])
 }
 
 func New(g *group.Group) (*Client, error) {
@@ -121,7 +158,15 @@ func New(g *group.Group) (*Client, error) {
 		return nil, err
 	}
 
-	return &Client{group: g, id: newId(), root: root}, nil
+	started := time.Now().UTC()
+	return &Client{
+		group:     g,
+		id:        newId(),
+		sessionID: newSessionID(started),
+		startedAt: started,
+		dir:       directory,
+		root:      root,
+	}, nil
 }
 
 func (client *Client) Group() *group.Group {
@@ -157,7 +202,9 @@ func (client *Client) RequestConns(target group.Client, g *group.Group, id strin
 }
 
 func (client *Client) Close() error {
-	client.closed.Store(true)
+	if client.closed.Swap(true) {
+		return nil
+	}
 	client.mu.Lock()
 	conns := client.down
 	client.down = nil
@@ -169,7 +216,64 @@ func (client *Client) Close() error {
 	if root != nil {
 		root.Close()
 	}
+
+	client.sessionMu.Lock()
+	tracks := append([]SessionTrack(nil), client.sessionTracks...)
+	client.sessionMu.Unlock()
+	if len(tracks) > 0 && client.dir != "" && client.sessionID != "" {
+		manifest := SessionManifest{
+			SessionID: client.sessionID,
+			Group:     client.group.Name(),
+			StartedAt: client.startedAt,
+			EndedAt:   time.Now().UTC(),
+			Tracks:    tracks,
+		}
+		writeSessionManifest(client.dir, manifest)
+		if OnSessionClosed != nil {
+			go OnSessionClosed(client.group.Name(), client.sessionID, tracks)
+		}
+	}
 	return nil
+}
+
+func writeSessionManifest(groupDir string, m SessionManifest) {
+	sessionsDir := filepath.Join(groupDir, ".sessions")
+	if err := os.MkdirAll(sessionsDir, 0700); err != nil {
+		log.Printf("diskwriter manifest mkdir: %v", err)
+		return
+	}
+	target := filepath.Join(sessionsDir, m.SessionID+".json")
+	tmp, err := os.CreateTemp(sessionsDir, ".manifest-*.tmp")
+	if err != nil {
+		log.Printf("diskwriter manifest tmp: %v", err)
+		return
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	enc := json.NewEncoder(tmp)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(m); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	_ = os.Chmod(tmpPath, 0600)
+	if err := os.Rename(tmpPath, target); err != nil {
+		log.Printf("diskwriter manifest rename: %v", err)
+		return
+	}
+	cleanup = false
 }
 
 func (client *Client) Kick(id string, user *string, message string) error {
@@ -236,13 +340,17 @@ func (client *Client) PushConn(g *group.Group, id string, up conn.Up, tracks []c
 }
 
 type diskConn struct {
-	client   *Client
-	username string
-	hasVideo bool
+	client      *Client
+	username    string
+	streamLabel string
+	hasAudio    bool
+	hasVideo    bool
 
 	mu                sync.Mutex
 	file              *os.File
 	filename          string
+	openedAt          time.Time
+	openOffsetMs      int64
 	remote            conn.Up
 	tracks            []*diskTrack
 	width, height     uint32
@@ -275,8 +383,15 @@ func (conn *diskConn) open(extension string) error {
 		return err
 	}
 
+	now := time.Now().UTC()
+	offsetMs := now.Sub(conn.client.startedAt).Milliseconds()
+	if offsetMs < 0 {
+		offsetMs = 0
+	}
 	conn.file = file
 	conn.filename = filename
+	conn.openedAt = now
+	conn.openOffsetMs = offsetMs
 	return nil
 }
 
@@ -292,6 +407,8 @@ func (conn *diskConn) close() []*diskTrack {
 	conn.originRemote = 0
 
 	closedFilename := conn.filename
+	openedAt := conn.openedAt
+	openOffsetMs := conn.openOffsetMs
 	hadWriter := false
 	tracks := make([]*diskTrack, 0, len(conn.tracks))
 	for _, t := range conn.tracks {
@@ -311,8 +428,28 @@ func (conn *diskConn) close() []*diskTrack {
 	}
 	conn.file = nil
 	conn.filename = ""
-	if hadWriter && closedFilename != "" && OnFileClosed != nil {
-		go OnFileClosed(conn.client.group.Name(), closedFilename)
+	if hadWriter && closedFilename != "" {
+		durMs := int64(0)
+		if !openedAt.IsZero() {
+			durMs = time.Since(openedAt).Milliseconds()
+			if durMs < 0 {
+				durMs = 0
+			}
+		}
+		conn.client.sessionMu.Lock()
+		conn.client.sessionTracks = append(conn.client.sessionTracks, SessionTrack{
+			Filename:    closedFilename,
+			Username:    conn.username,
+			StreamLabel: conn.streamLabel,
+			HasAudio:    conn.hasAudio,
+			HasVideo:    conn.hasVideo,
+			OffsetMs:    openOffsetMs,
+			DurationMs:  durMs,
+		})
+		conn.client.sessionMu.Unlock()
+		if OnFileClosed != nil {
+			go OnFileClosed(conn.client.group.Name(), closedFilename)
+		}
 	}
 	return tracks
 }
@@ -446,10 +583,12 @@ func newDiskConn(client *Client, up conn.Up, remoteTracks []conn.UpTrack) (*disk
 
 	_, username := up.User()
 	conn := diskConn{
-		client:   client,
-		username: username,
-		tracks:   make([]*diskTrack, 0, len(tracks)),
-		remote:   up,
+		client:      client,
+		username:    username,
+		streamLabel: up.Label(),
+		hasAudio:    audio != nil,
+		tracks:      make([]*diskTrack, 0, len(tracks)),
+		remote:      up,
 	}
 
 	for _, remote := range tracks {
