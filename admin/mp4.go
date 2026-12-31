@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jech/galene/diskwriter"
 )
 
 const (
@@ -25,8 +27,11 @@ var (
 )
 
 type mp4Job struct {
+	isMerge      bool
 	slug         string
 	filename     string
+	sessionID    string
+	tracks       []diskwriter.SessionTrack
 	deleteSource bool
 }
 
@@ -64,7 +69,11 @@ func (m *Manager) startMP4Worker() {
 			case <-m.mp4Ctx.Done():
 				return
 			case job := <-m.mp4Queue:
-				m.runMP4Job(m.mp4Ctx, job)
+				if job.isMerge {
+					m.runMergeJob(m.mp4Ctx, job)
+				} else {
+					m.runMP4Job(m.mp4Ctx, job)
+				}
 			}
 		}
 	}()
@@ -74,7 +83,8 @@ func (m *Manager) startMP4Worker() {
 // closing a recording file. It enqueues MP4 conversion only when enabled.
 func (m *Manager) HandleRecordingClosed(slug, filename string) {
 	s := m.Settings()
-	if !s.AutoConvertMP4 {
+	// When unified session merge is active, skip per-track auto-conversion to save CPU.
+	if !s.AutoConvertMP4 || s.AutoMergeSessionMP4 {
 		return
 	}
 	if !isConvertibleRecording(filename) {

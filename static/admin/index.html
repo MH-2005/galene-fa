@@ -382,6 +382,11 @@
           <div class="adm-toolbar">
             <h2>مدیریت فایل‌های ضبط‌شده</h2>
             <div class="adm-disk-summary">
+              <button id="rec-merge-btn" type="button" class="btn btn-primary btn-sm" disabled>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="/icons.svg#icon-video"></use></svg>
+                <span id="rec-merge-label">ادغام در یک MP4</span>
+              </button>
+              <span id="rec-merge-status" class="adm-pill is-amber invisible"></span>
               <span id="rec-total-files" class="adm-pill tabular-nums">۰ فایل</span>
               <span id="rec-total-size" class="adm-pill is-blue tabular-nums">۰ بایت</span>
               <button id="rec-refresh-btn" type="button" class="btn btn-ghost btn-sm">
@@ -402,6 +407,7 @@
               <table class="adm-table">
                 <thead>
                   <tr>
+                    <th><input id="rec-select-all" type="checkbox" aria-label="انتخاب همه فایل‌های قابل ادغام"/></th>
                     <th>کلاس</th>
                     <th>نام فایل</th>
                     <th>حجم</th>
@@ -450,6 +456,14 @@
                 <label class="adm-check">
                   <input id="set-show-public" type="checkbox"/>
                   <span>نمایش فهرست اتاق‌های عمومی فعال در صفحه اصلی</span>
+                </label>
+                <label class="adm-check">
+                  <input id="set-auto-merge-mp4" type="checkbox" checked/>
+                  <span>ادغام خودکار همه ویدیوها و صداها در یک فایل MP4 یکپارچه پس از توقف ضبط</span>
+                </label>
+                <label class="adm-check">
+                  <input id="set-delete-raw-merge" type="checkbox"/>
+                  <span>حذف فایل‌های خام WebM/MKV پس از ساخت موفق ویدیوی یکپارچه (صرفه‌جویی در دیسک)</span>
                 </label>
                 <label class="adm-check">
                   <input id="set-auto-convert-mp4" type="checkbox"/>
@@ -818,6 +832,6 @@
 
     <script src="/i18n-fa.js" defer></script>
     <script src="/skyroom-core.js" defer></script>
-    <script src="/admin/admin.js?v=20261231b" defer></script>
+    <script src="/admin/admin.js?v=20261231c" defer></script>
   </body>
 </html>

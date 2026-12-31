@@ -170,8 +170,9 @@ func TestMP4ConvertAudioOnlyAndDeleteSource(t *testing.T) {
 	defer mgr.Close()
 	mgr.SetRecordingsDir(recDir)
 
-	// Enable auto-convert + delete source on settings.
+	// Enable single-file auto-convert (disable unified merge for this unit test).
 	mgr.mu.Lock()
+	mgr.settings.AutoMergeSessionMP4 = false
 	mgr.settings.AutoConvertMP4 = true
 	mgr.settings.DeleteSourceAfterMP4 = true
 	mgr.mu.Unlock()

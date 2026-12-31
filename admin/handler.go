@@ -547,6 +547,29 @@ func (m *Manager) handleAPI(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleRecordingItem(w http.ResponseWriter, r *http.Request, rest string) {
 	parts := strings.Split(rest, "/")
+	if len(parts) == 2 && parts[1] == "merge-mp4" {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")
+			return
+		}
+		var req struct {
+			Files []string `json:"files"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		outName, err := m.EnqueueManualMerge(parts[0], req.Files)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":             true,
+			"status":         "queued",
+			"outputFilename": outName,
+		})
+		return
+	}
 	if len(parts) == 3 && parts[2] == "convert-mp4" {
 		if r.Method != http.MethodPost {
 			writeErr(w, http.StatusMethodNotAllowed, "روش مجاز نیست.")

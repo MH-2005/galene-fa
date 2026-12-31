@@ -34,6 +34,21 @@
     let attReqSeq = 0;
     let recReqSeq = 0;
     let inviteReqSeq = 0;
+    let recSelectedGroup = '';
+    let recMP4Available = false;
+    const recSelectedFiles = new Set();
+
+    function syncRecMergeButton(mp4Available) {
+        const btn = $('rec-merge-btn');
+        const lbl = $('rec-merge-label');
+        const count = recSelectedFiles.size;
+        if (lbl) {
+            lbl.textContent = count > 0
+                ? 'ادغام ' + i18n.toPersianDigits(count) + ' فایل در یک MP4'
+                : 'ادغام در یک MP4';
+        }
+        if (btn) btn.disabled = count === 0 || !mp4Available;
+    }
 
     const ROLE_LABELS = {
         op: { text: 'اپراتور', cls: 'is-blue' },
@@ -1157,17 +1172,75 @@
             if (seq !== recReqSeq) return;
             const items = (sum && sum.items) || [];
             const mp4Available = !!(sum && sum.mp4Available);
+            recMP4Available = mp4Available;
+            const mergeJobs = (sum && sum.mergeJobs) || {};
             if ($('rec-mp4-missing'))
                 $('rec-mp4-missing').classList.toggle('invisible', mp4Available);
+            const presentKeys = new Set();
+            items.forEach(function(it) {
+                if (/\.(webm|mkv)$/i.test(it.filename)) presentKeys.add(it.group + '/' + it.filename);
+            });
+            Array.from(recSelectedFiles).forEach(function(key) {
+                if (!presentKeys.has(key)) recSelectedFiles.delete(key);
+            });
+            if (recSelectedFiles.size === 0) recSelectedGroup = '';
+            syncRecMergeButton(mp4Available);
+            const selectAllEl = $('rec-select-all');
+            if (selectAllEl) selectAllEl.checked = false;
+            let hasActiveMerge = false;
+            let mergePillText = '';
+            let mergePillCls = 'is-amber';
+            Object.keys(mergeJobs).forEach(function(slug) {
+                const mj = mergeJobs[slug];
+                if (!mj) return;
+                if (mj.status === 'queued' || mj.status === 'merging') {
+                    hasActiveMerge = true;
+                    mergePillText = mj.status === 'merging' ? 'در حال ساخت ویدیوی یکپارچه (' + slug + ')...' : 'در صف ادغام (' + slug + ')...';
+                    mergePillCls = 'is-amber';
+                } else if (!mergePillText && mj.status === 'failed') {
+                    mergePillText = 'خطای ادغام (' + slug + ')';
+                    mergePillCls = 'is-red';
+                }
+            });
+            const mergeStatusEl = $('rec-merge-status');
+            if (mergeStatusEl) {
+                mergeStatusEl.textContent = mergePillText;
+                mergeStatusEl.className = 'adm-pill ' + mergePillCls + (mergePillText ? '' : ' invisible');
+            }
             $('rec-total-files').textContent = i18n.toPersianDigits((sum && sum.totalFiles) || 0) + ' فایل';
             $('rec-total-size').textContent = formatBytesFa((sum && sum.totalBytes) || 0);
             const tbody = $('rec-tbody');
             tbody.replaceChildren();
             $('rec-empty').classList.toggle('invisible', items.length > 0);
             const frag = document.createDocumentFragment();
-            let hasActiveConvert = false;
+            let hasActiveConvert = hasActiveMerge;
             items.forEach(function(it) {
                 const tr = document.createElement('tr');
+                const cSel = document.createElement('td');
+                const isConvertible = /\.(webm|mkv)$/i.test(it.filename);
+                if (isConvertible) {
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.setAttribute('aria-label', 'انتخاب ' + it.filename);
+                    const key = it.group + '/' + it.filename;
+                    cb.checked = recSelectedFiles.has(key);
+                    cb.addEventListener('change', function() {
+                        if (cb.checked) {
+                            if (recSelectedGroup && recSelectedGroup !== it.group) {
+                                cb.checked = false;
+                                showToast('فقط فایل‌های یک کلاس را می‌توان با هم ادغام کرد.', 'error');
+                                return;
+                            }
+                            recSelectedGroup = it.group;
+                            recSelectedFiles.add(key);
+                        } else {
+                            recSelectedFiles.delete(key);
+                            if (recSelectedFiles.size === 0) recSelectedGroup = '';
+                        }
+                        syncRecMergeButton(mp4Available);
+                    });
+                    cSel.appendChild(cb);
+                }
                 const c1 = document.createElement('td'); c1.className = 'adm-mono'; c1.textContent = it.group;
                 const c2 = document.createElement('td'); c2.className = 'adm-mono'; c2.textContent = it.filename;
                 const c3 = document.createElement('td'); c3.className = 'tabular-nums'; c3.textContent = formatBytesFa(it.size);
@@ -1185,7 +1258,6 @@
                 dl.appendChild(makeIcon('icon-download'));
                 const sp = document.createElement('span'); sp.textContent = 'دانلود'; dl.appendChild(sp);
                 acts.appendChild(dl);
-                const isConvertible = /\.(webm|mkv)$/i.test(it.filename);
                 if (isConvertible) {
                     if (it.mp4Status === 'queued' || it.mp4Status === 'converting') {
                         hasActiveConvert = true;
@@ -1246,7 +1318,7 @@
                     delBtn.disabled = true;
                 acts.appendChild(delBtn);
                 c5.appendChild(acts);
-                tr.append(c1, c2, c3, c4, c5);
+                tr.append(cSel, c1, c2, c3, c4, c5);
                 frag.appendChild(tr);
             });
             tbody.appendChild(frag);
@@ -1331,6 +1403,8 @@
             if ($('set-max-per-ip')) $('set-max-per-ip').value = String(typeof s.maxConnsPerIP === 'number' ? s.maxConnsPerIP : 4);
             if ($('set-auto-downshift')) $('set-auto-downshift').value = String(typeof s.autoDownshiftThreshold === 'number' ? s.autoDownshiftThreshold : 50);
             if ($('set-show-public')) $('set-show-public').checked = !!s.showPublicRooms;
+            if ($('set-auto-merge-mp4')) $('set-auto-merge-mp4').checked = s.autoMergeSessionMP4 !== false;
+            if ($('set-delete-raw-merge')) $('set-delete-raw-merge').checked = !!s.deleteRawAfterMerge;
             if ($('set-auto-convert-mp4')) $('set-auto-convert-mp4').checked = !!s.autoConvertMP4;
             if ($('set-delete-after-mp4')) $('set-delete-after-mp4').checked = !!s.deleteSourceAfterMP4;
             const b = s.branding || {};
@@ -1821,6 +1895,50 @@
 
         $('rec-group-filter').addEventListener('change', loadRecordings);
         $('rec-refresh-btn').addEventListener('click', loadRecordings);
+        if ($('rec-select-all')) {
+            $('rec-select-all').addEventListener('change', function() {
+                const checked = !!$('rec-select-all').checked;
+                recSelectedFiles.clear();
+                recSelectedGroup = '';
+                document.querySelectorAll('#rec-tbody input[type="checkbox"]').forEach(function(el) {
+                    const cb = /** @type {HTMLInputElement} */(el);
+                    const tr = cb.closest('tr');
+                    const grp = tr && tr.children[1] ? tr.children[1].textContent : '';
+                    const fn = tr && tr.children[2] ? tr.children[2].textContent : '';
+                    if (checked && grp && fn) {
+                        if (!recSelectedGroup) recSelectedGroup = grp;
+                        if (grp === recSelectedGroup) {
+                            cb.checked = true;
+                            recSelectedFiles.add(grp + '/' + fn);
+                        } else {
+                            cb.checked = false;
+                        }
+                    } else {
+                        cb.checked = false;
+                    }
+                });
+                syncRecMergeButton(recMP4Available);
+            });
+        }
+        if ($('rec-merge-btn')) {
+            $('rec-merge-btn').addEventListener('click', async function() {
+                if (!recSelectedGroup || recSelectedFiles.size === 0) return;
+                const files = Array.from(recSelectedFiles).map(function(k) {
+                    return k.slice(recSelectedGroup.length + 1);
+                });
+                $('rec-merge-btn').disabled = true;
+                try {
+                    const res = await api('POST', '/admin/api/recordings/' + encodeURIComponent(recSelectedGroup) + '/merge-mp4', { files: files });
+                    showToast('ویدیوی یکپارچه در صف ساخت قرار گرفت: ' + (res.outputFilename || ''), 'success');
+                    recSelectedFiles.clear();
+                    recSelectedGroup = '';
+                    loadRecordings();
+                } catch (e) {
+                    showToast(e.message, 'error');
+                    syncRecMergeButton(recMP4Available);
+                }
+            });
+        }
 
         $('invite-modal-close').addEventListener('click', function() { $('invite-modal').classList.add('invisible'); });
         $('invite-modal-done').addEventListener('click', function() { $('invite-modal').classList.add('invisible'); });
@@ -1897,6 +2015,8 @@
                     showPublicRooms: !!($('set-show-public') && $('set-show-public').checked),
                     autoConvertMP4: !!($('set-auto-convert-mp4') && $('set-auto-convert-mp4').checked),
                     deleteSourceAfterMP4: !!($('set-delete-after-mp4') && $('set-delete-after-mp4').checked),
+                    autoMergeSessionMP4: $('set-auto-merge-mp4') ? !!$('set-auto-merge-mp4').checked : true,
+                    deleteRawAfterMerge: !!($('set-delete-raw-merge') && $('set-delete-raw-merge').checked),
                     branding: {
                         brandName: $('brand-name').value.trim(),
                         homeTitle: $('brand-home-title').value.trim(),
